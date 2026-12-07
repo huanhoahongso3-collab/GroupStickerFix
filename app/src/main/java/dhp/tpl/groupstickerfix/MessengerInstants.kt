@@ -1,0 +1,174 @@
+package dhp.tpl.groupstickerfix
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.io.File
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+object MessengerInstants {
+    private const val VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment"
+    private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
+    private const val BTN_TAG = "gsf_instants_dl"
+
+    @Volatile
+    private var lastMediaUrl: String? = null
+
+    fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
+        val cl = lpparam.classLoader
+
+        try {
+            val mediaCls = XposedHelpers.findClass(MEDIA_MODEL, cl)
+            XposedBridge.hookAllConstructors(mediaCls, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)) return
+                    val url = extractUrl(param.thisObject)
+                    if (url != null) lastMediaUrl = url
+                }
+            })
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapMedia hook failed: $t")
+        }
+
+        try {
+            val fragCls = XposedHelpers.findClass(VIEWER_FRAG, cl)
+            XposedBridge.hookAllMethods(fragCls, "onViewCreated", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)) return
+                    val root = param.args.firstOrNull() as? ViewGroup ?: return
+                    if (root.findViewWithTag<View>(BTN_TAG) != null) return
+                    addDownloadButton(root)
+                }
+            })
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapViewerFragment hook failed: $t")
+        }
+    }
+
+    private fun extractUrl(obj: Any?): String? {
+        if (obj == null) return null
+        for (f in obj.javaClass.declaredFields) {
+            try {
+                f.isAccessible = true
+                val v = f.get(obj) ?: continue
+                val s = when (v) {
+                    is String -> v
+                    is Uri -> v.toString()
+                    else -> null
+                } ?: continue
+                if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("file://") || s.startsWith("/")) {
+                    return s
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    private fun addDownloadButton(root: ViewGroup) {
+        val ctx = root.context
+        val dp = ctx.resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+
+        val btn = TextView(ctx).apply {
+            tag = BTN_TAG
+            text = "⬇"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x99000000.toInt())
+            }
+            setPadding(px(12), px(8), px(12), px(8))
+            setOnClickListener {
+                val url = lastMediaUrl
+                if (url == null) {
+                    Toast.makeText(ctx, "No Instant media found yet", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                Toast.makeText(ctx, "Downloading Instant...", Toast.LENGTH_SHORT).show()
+                downloadAndSave(ctx.applicationContext, url)
+            }
+        }
+
+        val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.TOP or Gravity.END).apply {
+            topMargin = px(56)
+            marginEnd = px(16)
+        }
+        root.addView(btn, lp)
+    }
+
+    private fun downloadAndSave(ctx: Context, source: String) {
+        Thread {
+            try {
+                val isVideo = source.contains(".mp4", ignoreCase = true)
+                val ext = if (isVideo) "mp4" else "jpg"
+                val mime = if (isVideo) "video/mp4" else "image/jpeg"
+                val name = "Instant_${System.currentTimeMillis()}.$ext"
+
+                val input: InputStream = if (source.startsWith("http://") || source.startsWith("https://")) {
+                    val conn = (URL(source).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 15000
+                    }
+                    conn.inputStream
+                } else {
+                    val path = if (source.startsWith("file://")) Uri.parse(source).path!! else source
+                    File(path).inputStream()
+                }
+
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val dir = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/GroupStickerFix")
+                    }
+                }
+
+                val collection = if (isVideo) {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+
+                val uri = ctx.contentResolver.insert(collection, values)
+                    ?: throw IllegalStateException("MediaStore insert failed")
+
+                ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                    input.use { it.copyTo(out) }
+                } ?: throw IllegalStateException("Cannot open output stream")
+
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(ctx, "Saved $name", Toast.LENGTH_SHORT).show()
+                }
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: Instant download failed: $t")
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(ctx, "Download failed: ${t.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+}
