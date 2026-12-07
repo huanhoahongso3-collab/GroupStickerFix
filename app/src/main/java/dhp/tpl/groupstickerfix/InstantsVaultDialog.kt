@@ -1,0 +1,435 @@
+package dhp.tpl.groupstickerfix
+
+import android.app.AlertDialog
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.FrameLayout
+import android.widget.GridView
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import android.widget.VideoView
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+
+/**
+ * In-Messenger Mod Vault UI: 3-column grid of all archived Instants (even if watched,
+ * expired, or deleted), plus a full-screen card-style viewer with Save to Gallery and Delete.
+ */
+object InstantsVaultDialog {
+    private val thumbExec = Executors.newFixedThreadPool(2)
+    private val thumbCache = LruCache<String, Bitmap>(64)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun show(ctx: Context) {
+        val dp = ctx.resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+
+        val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val entries = InstantsVault.listEntries(ctx).toMutableList()
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF101010.toInt())
+        }
+
+        // Top bar
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(16), px(40), px(12), px(12))
+            setBackgroundColor(0xFF181818.toInt())
+        }
+
+        val titleCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleTv = TextView(ctx).apply {
+            text = "Instants Vault"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val subTv = TextView(ctx).apply {
+            textSize = 12f
+            setTextColor(0xAAFFFFFF.toInt())
+        }
+        titleCol.addView(titleTv)
+        titleCol.addView(subTv)
+
+        fun updateSubtitle() {
+            val totalMb = entries.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
+            subTv.text = String.format(Locale.US, "%d saved · %.1f MB", entries.size, totalMb)
+        }
+        updateSubtitle()
+
+        val emptyTv = TextView(ctx).apply {
+            text = "No archived Instants yet.\nViewed or received Instants will be saved here automatically."
+            textSize = 14f
+            setTextColor(0x99FFFFFF.toInt())
+            gravity = Gravity.CENTER
+            setPadding(px(32), px(64), px(32), px(64))
+            visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+        }
+
+        lateinit var adapter: BaseAdapter
+        val clearBtn = TextView(ctx).apply {
+            text = "Clear all"
+            textSize = 13f
+            setTextColor(0xFFFF6B6B.toInt())
+            setPadding(px(12), px(8), px(12), px(8))
+            setOnClickListener {
+                if (entries.isEmpty()) return@setOnClickListener
+                AlertDialog.Builder(ctx)
+                    .setTitle("Clear Instants Vault?")
+                    .setMessage("Delete all ${entries.size} archived Instants from the vault?")
+                    .setPositiveButton("Clear all") { _, _ ->
+                        InstantsVault.clearAll(ctx)
+                        entries.clear()
+                        thumbCache.evictAll()
+                        updateSubtitle()
+                        emptyTv.visibility = View.VISIBLE
+                        adapter.notifyDataSetChanged()
+                        Toast.makeText(ctx, "Vault cleared", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+
+        val closeBtn = ImageButton(ctx).apply {
+            setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
+            setColorFilter(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(px(8), px(8), px(8), px(8))
+            setOnClickListener { dialog.dismiss() }
+        }
+
+        header.addView(titleCol)
+        header.addView(clearBtn)
+        header.addView(closeBtn)
+        root.addView(header)
+
+        val dateFmt = SimpleDateFormat("MMM d", Locale.getDefault())
+        val cellSize = (ctx.resources.displayMetrics.widthPixels - px(16)) / 3
+
+        adapter = object : BaseAdapter() {
+            override fun getCount(): Int = entries.size
+            override fun getItem(position: Int): Any = entries[position]
+            override fun getItemId(position: Int): Long = position.toLong()
+
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val entry = entries[position]
+                val cell = (convertView as? FrameLayout) ?: FrameLayout(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(cellSize, cellSize)
+                    setBackgroundColor(0xFF222222.toInt())
+                    addView(
+                        ImageView(ctx).apply {
+                            tag = "img"
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                        },
+                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                    )
+                    addView(
+                        TextView(ctx).apply {
+                            tag = "badge"
+                            text = "▶"
+                            textSize = 14f
+                            setTextColor(Color.WHITE)
+                            setPadding(px(6), px(2), px(6), px(2))
+                            background = GradientDrawable().apply {
+                                cornerRadius = px(8).toFloat()
+                                setColor(0x99000000.toInt())
+                            }
+                        },
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.TOP or Gravity.END,
+                        ).apply {
+                            topMargin = px(6)
+                            marginEnd = px(6)
+                        },
+                    )
+                    addView(
+                        TextView(ctx).apply {
+                            tag = "date"
+                            textSize = 10f
+                            setTextColor(Color.WHITE)
+                            setPadding(px(6), px(2), px(6), px(2))
+                            setBackgroundColor(0x88000000.toInt())
+                        },
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM or Gravity.START,
+                        ).apply {
+                            bottomMargin = px(4)
+                            marginStart = px(4)
+                        },
+                    )
+                }
+
+                val iv = cell.findViewWithTag<ImageView>("img")
+                val badge = cell.findViewWithTag<TextView>("badge")
+                val dateTv = cell.findViewWithTag<TextView>("date")
+
+                badge.visibility = if (entry.isVideo) View.VISIBLE else View.GONE
+                dateTv.text = dateFmt.format(Date(entry.savedAt))
+
+                val file = InstantsVault.fileFor(ctx, entry)
+                iv.setTag(0x47530002, entry.id)
+                val cached = thumbCache.get(entry.id)
+                if (cached != null) {
+                    iv.setImageBitmap(cached)
+                } else {
+                    iv.setImageBitmap(null)
+                    thumbExec.execute {
+                        val bmp = decodeThumb(file, entry.isVideo, cellSize)
+                        if (bmp != null) {
+                            thumbCache.put(entry.id, bmp)
+                            mainHandler.post {
+                                if (iv.getTag(0x47530002) == entry.id) {
+                                    iv.setImageBitmap(bmp)
+                                }
+                            }
+                        }
+                    }
+                }
+                return cell
+            }
+        }
+
+        val grid = GridView(ctx).apply {
+            numColumns = 3
+            horizontalSpacing = px(4)
+            verticalSpacing = px(4)
+            setPadding(px(4), px(4), px(4), px(16))
+            clipToPadding = false
+            this.adapter = adapter
+            setOnItemClickListener { _, _, pos, _ ->
+                if (pos in entries.indices) {
+                    showFullScreen(ctx, entries, pos) {
+                        updateSubtitle()
+                        emptyTv.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+                        adapter.notifyDataSetChanged()
+                    }
+                }
+            }
+        }
+
+        root.addView(emptyTv)
+        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        dialog.setContentView(root)
+        dialog.show()
+    }
+
+    private fun showFullScreen(
+        ctx: Context,
+        entries: MutableList<InstantsVault.Entry>,
+        startIndex: Int,
+        onChanged: () -> Unit,
+    ) {
+        val dp = ctx.resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+        val fullDateFmt = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
+
+        var idx = startIndex
+        val viewer = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val root = FrameLayout(ctx).apply { setBackgroundColor(Color.BLACK) }
+
+        val imageView = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val videoView = VideoView(ctx)
+
+        root.addView(
+            imageView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER),
+        )
+        root.addView(
+            videoView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER),
+        )
+
+        // Top overlay bar: close + timestamp
+        val topBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(12), px(40), px(16), px(12))
+            setBackgroundColor(0x66000000)
+        }
+        val backBtn = ImageButton(ctx).apply {
+            setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
+            setColorFilter(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(px(8), px(8), px(8), px(8))
+            setOnClickListener {
+                try { videoView.stopPlayback() } catch (_: Throwable) {}
+                viewer.dismiss()
+            }
+        }
+        val infoTv = TextView(ctx).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setPadding(px(8), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        topBar.addView(backBtn)
+        topBar.addView(infoTv)
+        root.addView(
+            topBar,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP),
+        )
+
+        fun circleBtn(iconRes: Int, onClick: () -> Unit): ImageButton = ImageButton(ctx).apply {
+            setImageResource(iconRes)
+            setColorFilter(Color.WHITE)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x99000000.toInt())
+            }
+            setPadding(px(10), px(10), px(10), px(10))
+            setOnClickListener { onClick() }
+        }
+
+        // Bottom controls: Prev, Next, Save to Gallery, Delete
+        val bottomBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(16), px(12), px(16), px(36))
+        }
+
+        lateinit var renderCurrent: () -> Unit
+
+        val prevBtn = circleBtn(android.R.drawable.ic_media_previous) {
+            if (idx > 0) {
+                idx--
+                renderCurrent()
+            }
+        }
+        val nextBtn = circleBtn(android.R.drawable.ic_media_next) {
+            if (idx < entries.size - 1) {
+                idx++
+                renderCurrent()
+            }
+        }
+        val spacer = View(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        val saveBtn = circleBtn(android.R.drawable.stat_sys_download) {
+            val e = entries.getOrNull(idx) ?: return@circleBtn
+            val file = InstantsVault.fileFor(ctx, e)
+            if (!file.exists()) {
+                Toast.makeText(ctx, "File missing", Toast.LENGTH_SHORT).show()
+                return@circleBtn
+            }
+            Toast.makeText(ctx, "Saving to Gallery...", Toast.LENGTH_SHORT).show()
+            MessengerInstants.saveLocalFileToGallery(ctx.applicationContext, file, e.isVideo)
+        }
+        val delBtn = circleBtn(android.R.drawable.ic_menu_delete) {
+            val e = entries.getOrNull(idx) ?: return@circleBtn
+            InstantsVault.deleteEntry(ctx, e.id)
+            thumbCache.remove(e.id)
+            entries.removeAt(idx)
+            onChanged()
+            if (entries.isEmpty()) {
+                try { videoView.stopPlayback() } catch (_: Throwable) {}
+                viewer.dismiss()
+            } else {
+                if (idx >= entries.size) idx = entries.size - 1
+                renderCurrent()
+            }
+            Toast.makeText(ctx, "Deleted from Vault", Toast.LENGTH_SHORT).show()
+        }
+
+        val btnSize = px(44)
+        bottomBar.addView(prevBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = px(10) })
+        bottomBar.addView(nextBtn, LinearLayout.LayoutParams(btnSize, btnSize))
+        bottomBar.addView(spacer)
+        bottomBar.addView(saveBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = px(10) })
+        bottomBar.addView(delBtn, LinearLayout.LayoutParams(btnSize, btnSize))
+
+        root.addView(
+            bottomBar,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
+        )
+
+        renderCurrent = {
+            val e = entries[idx]
+            val file = InstantsVault.fileFor(ctx, e)
+            infoTv.text = "${idx + 1}/${entries.size} · ${fullDateFmt.format(Date(e.savedAt))}"
+            prevBtn.alpha = if (idx > 0) 1f else 0.35f
+            nextBtn.alpha = if (idx < entries.size - 1) 1f else 0.35f
+
+            if (e.isVideo) {
+                imageView.visibility = View.GONE
+                videoView.visibility = View.VISIBLE
+                try {
+                    videoView.stopPlayback()
+                    videoView.setVideoURI(Uri.fromFile(file))
+                    videoView.setOnPreparedListener { mp ->
+                        mp.isLooping = true
+                        videoView.start()
+                    }
+                    videoView.setOnClickListener {
+                        if (videoView.isPlaying) videoView.pause() else videoView.start()
+                    }
+                } catch (_: Throwable) {
+                }
+            } else {
+                try { videoView.stopPlayback() } catch (_: Throwable) {}
+                videoView.visibility = View.GONE
+                imageView.visibility = View.VISIBLE
+                val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                imageView.setImageBitmap(bmp)
+            }
+        }
+
+        renderCurrent()
+        viewer.setContentView(root)
+        viewer.show()
+    }
+
+    private fun decodeThumb(file: File, isVideo: Boolean, size: Int): Bitmap? = try {
+        if (!file.exists()) return null
+        if (isVideo) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(file.absolutePath)
+                mmr.getFrameAtTime(0)
+            } finally {
+                mmr.release()
+            }
+        } else {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            var sample = 1
+            while (opts.outWidth / (sample * 2) >= size && opts.outHeight / (sample * 2) >= size) sample *= 2
+            BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+    } catch (_: Throwable) {
+        null
+    }
+}

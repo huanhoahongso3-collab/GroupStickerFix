@@ -1,0 +1,201 @@
+package dhp.tpl.groupstickerfix
+
+import android.content.Context
+import android.net.Uri
+import de.robv.android.xposed.XposedBridge
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.Executors
+
+/**
+ * Persistent local vault for Messenger Instants inside Messenger's private filesDir.
+ * Stores the actual photo/video bytes so Instants remain viewable forever even after
+ * being watched, expired (>24h), or deleted by the sender.
+ */
+object InstantsVault {
+    private const val DIR_NAME = "gsf_instants_vault"
+    private const val INDEX_NAME = "index.json"
+
+    private val io = Executors.newSingleThreadExecutor()
+    private val inFlight = Collections.synchronizedSet(HashSet<String>())
+    private val lock = Any()
+
+    data class Entry(
+        val id: String,
+        val fileName: String,
+        val isVideo: Boolean,
+        val savedAt: Long,
+        val sizeBytes: Long,
+    )
+
+    fun vaultDir(ctx: Context): File = File(ctx.filesDir, DIR_NAME).apply { mkdirs() }
+
+    fun fileFor(ctx: Context, entry: Entry): File = File(vaultDir(ctx), entry.fileName)
+
+    /** Derive a stable ID from an optional mediaId or the URL path (ignoring expiring query tokens). */
+    fun stableId(mediaId: String?, sourceUrl: String): String {
+        val raw = if (!mediaId.isNullOrBlank()) {
+            mediaId.trim()
+        } else {
+            sourceUrl.substringBefore('?')
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+        return digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    /** Downloads and archives an Instant asynchronously if not already in the vault. */
+    fun archiveAsync(ctx: Context, mediaId: String?, sourceUrl: String, isVideo: Boolean) {
+        val appCtx = ctx.applicationContext
+        val id = stableId(mediaId, sourceUrl)
+        if (!inFlight.add(id)) return
+
+        io.execute {
+            try {
+                val dir = vaultDir(appCtx)
+                val ext = if (isVideo) "mp4" else "jpg"
+                val finalFile = File(dir, "$id.$ext")
+                if (finalFile.exists() && finalFile.length() > 1024L) {
+                    ensureInIndex(dir, Entry(id, finalFile.name, isVideo, finalFile.lastModified(), finalFile.length()))
+                    return@execute
+                }
+
+                val tmpFile = File(dir, "$id.$ext.tmp")
+                val input: InputStream = when {
+                    sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://") -> {
+                        val conn = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15000
+                            readTimeout = 30000
+                        }
+                        if (conn.responseCode !in 200..299) {
+                            conn.disconnect()
+                            return@execute
+                        }
+                        conn.inputStream
+                    }
+                    sourceUrl.startsWith("content://") -> {
+                        appCtx.contentResolver.openInputStream(Uri.parse(sourceUrl)) ?: return@execute
+                    }
+                    else -> {
+                        val path = if (sourceUrl.startsWith("file://")) Uri.parse(sourceUrl).path!! else sourceUrl
+                        val f = File(path)
+                        if (!f.exists()) return@execute
+                        f.inputStream()
+                    }
+                }
+
+                tmpFile.outputStream().use { out ->
+                    input.use { it.copyTo(out) }
+                }
+
+                if (tmpFile.length() < 1024L) {
+                    tmpFile.delete()
+                    return@execute
+                }
+
+                if (!tmpFile.renameTo(finalFile)) {
+                    tmpFile.copyTo(finalFile, overwrite = true)
+                    tmpFile.delete()
+                }
+
+                val entry = Entry(id, finalFile.name, isVideo, System.currentTimeMillis(), finalFile.length())
+                ensureInIndex(dir, entry)
+                XposedBridge.log("${Resolver.TAG}: vaulted Instant ${finalFile.name} (${finalFile.length()}B)")
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: vault archive failed: $t")
+            } finally {
+                inFlight.remove(id)
+            }
+        }
+    }
+
+    fun listEntries(ctx: Context): List<Entry> = synchronized(lock) {
+        val dir = vaultDir(ctx)
+        val entries = readIndexLocked(dir).filter { File(dir, it.fileName).exists() }
+        entries.sortedByDescending { it.savedAt }
+    }
+
+    fun deleteEntry(ctx: Context, id: String) = synchronized(lock) {
+        val dir = vaultDir(ctx)
+        val current = readIndexLocked(dir)
+        val removed = current.filter { it.id == id }
+        for (e in removed) {
+            try { File(dir, e.fileName).delete() } catch (_: Throwable) {}
+        }
+        writeIndexLocked(dir, current.filter { it.id != id })
+    }
+
+    fun clearAll(ctx: Context) = synchronized(lock) {
+        val dir = vaultDir(ctx)
+        dir.listFiles()?.forEach { f ->
+            try { f.delete() } catch (_: Throwable) {}
+        }
+    }
+
+    fun totalBytes(ctx: Context): Long = listEntries(ctx).sumOf { it.sizeBytes }
+
+    private fun ensureInIndex(dir: File, entry: Entry) = synchronized(lock) {
+        val list = readIndexLocked(dir).toMutableList()
+        if (list.any { it.id == entry.id }) return@synchronized
+        list.add(entry)
+        writeIndexLocked(dir, list)
+    }
+
+    private fun readIndexLocked(dir: File): List<Entry> {
+        val indexFile = File(dir, INDEX_NAME)
+        if (!indexFile.exists()) return emptyList()
+        return try {
+            val arr = JSONArray(indexFile.readText())
+            val out = ArrayList<Entry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                val fileName = o.optString("fileName")
+                if (id.isBlank() || fileName.isBlank()) continue
+                out.add(
+                    Entry(
+                        id = id,
+                        fileName = fileName,
+                        isVideo = o.optBoolean("isVideo", false),
+                        savedAt = o.optLong("savedAt", 0L),
+                        sizeBytes = o.optLong("sizeBytes", 0L),
+                    ),
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun writeIndexLocked(dir: File, entries: List<Entry>) {
+        try {
+            val arr = JSONArray()
+            for (e in entries) {
+                arr.put(
+                    JSONObject().apply {
+                        put("id", e.id)
+                        put("fileName", e.fileName)
+                        put("isVideo", e.isVideo)
+                        put("savedAt", e.savedAt)
+                        put("sizeBytes", e.sizeBytes)
+                    },
+                )
+            }
+            val tmp = File(dir, "$INDEX_NAME.tmp")
+            val dst = File(dir, INDEX_NAME)
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: vault index write failed: $t")
+        }
+    }
+}

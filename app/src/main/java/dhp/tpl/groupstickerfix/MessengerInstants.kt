@@ -1,6 +1,7 @@
 package dhp.tpl.groupstickerfix
 
 import android.app.Activity
+import android.app.Application
 import android.app.Dialog
 import android.content.ContentValues
 import android.content.Context
@@ -79,6 +80,7 @@ object MessengerInstants {
     private const val MEDIA_RESOURCE = "com.facebook.ui.media.attachments.model.MediaResource"
     private const val MESSAGE_CLASS = "com.facebook.messaging.model.messages.Message"
     private const val BTN_TAG = "gsf_instants_dl"
+    private const val VAULT_BTN_TAG = "gsf_instants_vault"
     private const val EPHEMERAL_BTN_TAG = "gsf_ephemeral_dl"
     private const val UPLOAD_BTN_TAG = "gsf_instants_ul"
     private const val GALLERY_PREVIEW_TAG = "gsf_gallery_preview"
@@ -128,6 +130,14 @@ object MessengerInstants {
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         val cl = lpparam.classLoader
+        try {
+            XposedBridge.hookAllMethods(Application::class.java, "onCreate", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    (param.thisObject as? Context)?.applicationContext?.let { appContext = it }
+                }
+            })
+        } catch (_: Throwable) {
+        }
         installInstantsDownload(cl)
         installInstantsUpload(lpparam, modulePath)
         installViewOnce(cl)
@@ -142,8 +152,15 @@ object MessengerInstants {
             val mediaCls = XposedHelpers.findClass(MEDIA_MODEL, cl)
             XposedBridge.hookAllConstructors(mediaCls, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)) return
+                    val dlOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)
+                    val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
+                    if (!dlOn && !vaultOn) return
                     lastQuicksnapMedia = param.thisObject
+                    if (vaultOn) {
+                        val ctx = appContext ?: return
+                        val info = extractMediaInfo(param.thisObject) ?: return
+                        InstantsVault.archiveAsync(ctx, info.id, info.url, info.isVideo)
+                    }
                 }
             })
         } catch (t: Throwable) {
@@ -155,18 +172,31 @@ object MessengerInstants {
                 val fragCls = XposedHelpers.findClass(fragName, cl)
                 XposedBridge.hookAllMethods(fragCls, "onViewCreated", object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)) return
+                        val dlOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)
+                        val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
+                        if (!dlOn && !vaultOn) return
                         val frag = param.thisObject
                         val root = getOverlayRoot(frag)
                             ?: (param.args.firstOrNull() as? ViewGroup)
                             ?: return
-                        if (root.findViewWithTag<View>(BTN_TAG) != null) return
-                        addDownloadButton(
-                            root,
-                            BTN_TAG,
-                            urlProvider = { pickQuicksnapOriginalUrl(frag) },
-                            bitmapProvider = { null },
-                        )
+                        appContext = root.context.applicationContext
+                        if (dlOn && root.findViewWithTag<View>(BTN_TAG) == null) {
+                            addDownloadButton(
+                                root,
+                                BTN_TAG,
+                                urlProvider = { pickQuicksnapOriginalUrl(frag) },
+                                bitmapProvider = { null },
+                            )
+                        }
+                        if (vaultOn) {
+                            // Also archive the active media in case it was constructed before appContext was ready
+                            findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
+                                ?.let { extractMediaInfo(it) }
+                                ?.let { InstantsVault.archiveAsync(root.context.applicationContext, it.id, it.url, it.isVideo) }
+                            if (root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
+                                addVaultButton(root, nextToDownload = dlOn)
+                            }
+                        }
                     }
                 })
             } catch (t: Throwable) {
@@ -175,15 +205,18 @@ object MessengerInstants {
         }
     }
 
+    private data class MediaInfo(val id: String?, val url: String, val isVideo: Boolean)
+
     private fun pickQuicksnapOriginalUrl(frag: Any): String? {
         val found = findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
             ?: lastQuicksnapMedia
             ?: return null
-        return extractOriginalFromMediaModel(found)
+        return extractMediaInfo(found)?.url
     }
 
-    private fun extractOriginalFromMediaModel(media: Any): String? {
+    private fun extractMediaInfo(media: Any): MediaInfo? {
         var isVideo = false
+        var mediaId: String? = null
         val urls = mutableListOf<String>()
         for (f in media.javaClass.declaredFields) {
             if (Modifier.isStatic(f.modifiers)) continue
@@ -192,8 +225,12 @@ object MessengerInstants {
                 val v = f.get(media) ?: continue
                 if (v is Enum<*> && v.javaClass.name == MEDIA_TYPE) {
                     isVideo = v.ordinal == 1 || v.name.contains("VIDEO", ignoreCase = true)
-                } else if (v is String && isUrlOrPath(v)) {
-                    urls.add(v)
+                } else if (v is String && v.isNotBlank()) {
+                    if (isUrlOrPath(v)) {
+                        urls.add(v)
+                    } else if (mediaId == null && v.length in 6..64 && !v.contains(' ')) {
+                        mediaId = v
+                    }
                 }
             } catch (_: Throwable) {
             }
@@ -207,9 +244,8 @@ object MessengerInstants {
                 (l.contains("scontent") || l.contains("fbcdn")) &&
                     !l.contains("thumb") && !l.contains("preview") && !l.contains("frame")
             } ?: urls.firstOrNull()
-        }
-        XposedBridge.log("${Resolver.TAG}: quicksnap media isVideo=$isVideo urls=${urls.size} -> chosen=${chosen?.take(80)}")
-        return chosen
+        } ?: return null
+        return MediaInfo(mediaId, chosen, isVideo)
     }
 
     private fun findInstanceByClassName(obj: Any?, targetClass: String, depth: Int, seen: IdentityHashMap<Any, Boolean>): Any? {
@@ -1080,6 +1116,42 @@ object MessengerInstants {
             marginEnd = px(16)
         }
         root.addView(btn, lp)
+    }
+
+    private fun addVaultButton(root: ViewGroup, nextToDownload: Boolean) {
+        val ctx = root.context
+        val dp = ctx.resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+
+        val btn = ImageButton(ctx).apply {
+            tag = VAULT_BTN_TAG
+            setImageResource(android.R.drawable.ic_menu_recent_history)
+            setColorFilter(Color.WHITE)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x99000000.toInt())
+            }
+            setPadding(px(10), px(10), px(10), px(10))
+            setOnClickListener {
+                try {
+                    InstantsVaultDialog.show(ctx)
+                } catch (t: Throwable) {
+                    XposedBridge.log("${Resolver.TAG}: InstantsVaultDialog failed: $t")
+                    Toast.makeText(ctx, "Vault error: ${t.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = px(40)
+            marginEnd = if (nextToDownload) px(68) else px(16)
+        }
+        root.addView(btn, lp)
+    }
+
+    fun saveLocalFileToGallery(ctx: Context, file: File, isVideo: Boolean) {
+        downloadAndSave(ctx, (if (isVideo) "VIDEO::" else "") + file.absolutePath)
     }
 
     private fun addUploadButton(root: ViewGroup) {

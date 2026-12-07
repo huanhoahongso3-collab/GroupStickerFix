@@ -80,13 +80,14 @@ apktool d -r -f --no-debug-info -o smali_out target.apk
 
 ---
 
-### C. Instants Download (`MessengerInstants.kt`)
+### C. Instants Download & Persistent Vault (`MessengerInstants.kt`, `InstantsVault.kt`, `InstantsVaultDialog.kt`)
 Meta's internal name for **Instants** (*Ảnh tức thì*) is **`quicksnap`**.
 - **Target classes:**
   - Viewer: `com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment`
   - Recents/Archive card viewer: `com.facebook.messaging.quicksnap.consumption.archive.cardviewer.MsgrQuicksnapArchiveCardLazyListFragment`
   - Media model: `com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia`
   - Media type enum: `com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMediaType` (ordinal `1` = video)
+- **Vault storage:** `InstantsVault` hooks `MsgrQuicksnapMedia` construction (and active viewer media) to automatically download the original media bytes into `filesDir/gsf_instants_vault/` with an `index.json` manifest, so Instants survive being watched, 24h expiry, or sender deletion. The Vault button sits next to Download in the viewer and opens `InstantsVaultDialog`.
 - **How to re-find if renamed:**
   ```bash
   grep -rn "quicksnap_viewer\|quicksnap_archive\|quicksnap_" smali_out/
