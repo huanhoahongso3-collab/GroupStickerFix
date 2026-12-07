@@ -77,6 +77,7 @@ object MessengerInstants {
     private const val CAPTION_VIEW = "com.facebook.messaging.quicksnap.creation.ui.MsgrQuicksnapCornerArcCaptionView"
     private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
     private const val MEDIA_TYPE = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMediaType"
+    private const val BUCKET_MAPPER = "com.facebook.messaging.quicksnap.repository.consumption.MsgrQuicksnapBucketMapper"
     private const val EPHEMERAL_FRAG = "com.facebook.messaging.media.ephemeralmedia.viewer.EphemeralMediaViewerFragment"
     private const val MEDIA_VIEW_FRAG = "com.facebook.messaging.media.viewer.fragment.mediaview.MediaViewFragment"
     private const val MEDIA_MSG_ITEM = "com.facebook.messaging.photos.service.MediaMessageItem"
@@ -223,6 +224,29 @@ object MessengerInstants {
             }
         }
 
+        // Hook MsgrQuicksnapBucketMapper so background prefetches also capture sender names even when never opened
+        try {
+            val mapperCls = XposedHelpers.findClass(BUCKET_MAPPER, cl)
+            for (m in mapperCls.declaredMethods) {
+                if (Modifier.isStatic(m.modifiers) || m.isSynthetic) continue
+                if (m.parameterTypes.size >= 3 && m.returnType == Any::class.java) {
+                    XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)) return
+                            val res = param.result ?: return
+                            if (res.javaClass.name.contains("CoroutineSingletons")) return
+                            val ctx = appContext ?: AndroidAppHelper.currentApplication()?.applicationContext ?: return
+                            appContext = ctx
+                            archiveBucketsFromObject(ctx, res, "", 0, IdentityHashMap())
+                        }
+                    })
+                    XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants bucket mapper (${m.name})")
+                }
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapBucketMapper hook failed: $t")
+        }
+
         // Also show Vault button on the Instants Archive Grid screen
         try {
             val gridCls = XposedHelpers.findClass(ARCHIVE_GRID_FRAG, cl)
@@ -238,6 +262,75 @@ object MessengerInstants {
                 }
             })
         } catch (_: Throwable) {
+        }
+    }
+
+    /** Walks mapped consumption buckets structurally, pairing each bucket's sender name with its MsgrQuicksnapMedia items. */
+    private fun archiveBucketsFromObject(
+        ctx: Context,
+        obj: Any?,
+        inheritedSender: String,
+        depth: Int,
+        seen: IdentityHashMap<Any, Boolean>,
+    ) {
+        if (obj == null || depth > 5) return
+        if (obj is String || obj is Number || obj is Boolean || obj is Char || obj is View || obj is Context || obj is ClassLoader) return
+        val n = obj.javaClass.name
+        if (n == MEDIA_MODEL) {
+            val info = extractMediaInfo(obj) ?: return
+            InstantsVault.archiveAsync(ctx, info.id, info.url, info.isVideo, inheritedSender)
+            return
+        }
+        if (seen.put(obj, true) != null) return
+        if (obj is Iterable<*>) {
+            for (e in obj) archiveBucketsFromObject(ctx, e, inheritedSender, depth + 1, seen)
+            return
+        }
+        if (obj is Map<*, *>) {
+            for (e in obj.values) archiveBucketsFromObject(ctx, e, inheritedSender, depth + 1, seen)
+            return
+        }
+        if (!(n.startsWith("com.facebook") || n.startsWith("X."))) return
+
+        // Check if this object itself carries a sender display name (e.g. a bucket with ThreadKey or author name)
+        var currentSender = inheritedSender
+        if (currentSender.isBlank()) {
+            val localNames = mutableListOf<String>()
+            var hasThreadKeyOrMedia = false
+            var c: Class<*>? = obj.javaClass
+            while (c != null && c != Any::class.java) {
+                for (f in c.declaredFields) {
+                    if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                    try {
+                        f.isAccessible = true
+                        val v = f.get(obj) ?: continue
+                        when {
+                            v.javaClass.name.endsWith("ThreadKey") || v.javaClass.name == MEDIA_MODEL || v is Iterable<*> -> {
+                                hasThreadKeyOrMedia = true
+                            }
+                            v is String && isLikelyDisplayName(v) -> localNames.add(v)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                c = c.superclass
+            }
+            if (hasThreadKeyOrMedia && localNames.isNotEmpty()) {
+                currentSender = localNames.first()
+            }
+        }
+
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                try {
+                    f.isAccessible = true
+                    archiveBucketsFromObject(ctx, f.get(obj), currentSender, depth + 1, seen)
+                } catch (_: Throwable) {
+                }
+            }
+            c = c.superclass
         }
     }
 
