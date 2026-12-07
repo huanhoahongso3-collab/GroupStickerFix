@@ -20,11 +20,14 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -47,6 +50,7 @@ object MessengerInstants {
     private const val ARCHIVE_VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.archive.cardviewer.MsgrQuicksnapArchiveCardLazyListFragment"
     private const val COMPOSER_FRAG = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragment"
     private const val UPLOAD_STEP = "com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapUploadStep"
+    private const val PUBLISH_REMOTE = "com.facebook.messaging.quicksnap.creation.engine.datasource.MsgrQuicksnapSendPublishRemoteDataSourceImpl"
     private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
     private const val EPHEMERAL_FRAG = "com.facebook.messaging.media.ephemeralmedia.viewer.EphemeralMediaViewerFragment"
     private const val MEDIA_VIEW_FRAG = "com.facebook.messaging.media.viewer.fragment.mediaview.MediaViewFragment"
@@ -74,6 +78,12 @@ object MessengerInstants {
 
     @Volatile
     private var pendingSince = 0L
+
+    @Volatile
+    private var savedCaption: String? = null
+
+    @Volatile
+    private var savedCaptionSince = 0L
 
     @Volatile
     private var composerRootRef: WeakReference<ViewGroup>? = null
@@ -224,8 +234,15 @@ object MessengerInstants {
                         ?: return
                     appContext = root.context.applicationContext
                     composerRootRef = WeakReference(root)
+                    watchComposerCaption(root)
                     if (root.findViewWithTag<View>(UPLOAD_BTN_TAG) != null) return
                     addUploadButton(root)
+                }
+            })
+            XposedBridge.hookAllMethods(compCls, "onResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                    restoreCaptionIfNeeded()
                 }
             })
             XposedBridge.hookAllMethods(compCls, "onDestroyView", object : XC_MethodHook() {
@@ -256,6 +273,7 @@ object MessengerInstants {
                         pendingGalleryFile = outFile
                         pendingSince = System.currentTimeMillis()
                         showGalleryPreview(outFile)
+                        restoreCaptionIfNeeded()
                         Toast.makeText(act, "Gallery photo ready — tap Capture to send", Toast.LENGTH_SHORT).show()
                     } catch (t: Throwable) {
                         XposedBridge.log("${Resolver.TAG}: Instant gallery copy failed: $t")
@@ -297,6 +315,99 @@ object MessengerInstants {
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapUploadStep hook failed: $t")
         }
+
+        // Preserve caption at GraphQL publish time (X.Qkv.A01 = caption) if Messenger cleared it
+        try {
+            val pubCls = XposedHelpers.findClass(PUBLISH_REMOTE, cl)
+            XposedBridge.hookAllMethods(pubCls, "A01", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                    val cap = savedCaption?.takeIf { it.isNotBlank() } ?: return
+                    if (System.currentTimeMillis() - savedCaptionSince > PENDING_TTL_MS) {
+                        savedCaption = null
+                        return
+                    }
+                    val qkv = param.args.firstOrNull() ?: return
+                    try {
+                        val f = qkv.javaClass.getDeclaredField("A01")
+                        f.isAccessible = true
+                        val existing = f.get(qkv) as? String
+                        if (existing.isNullOrBlank()) {
+                            f.set(qkv, cap)
+                            XposedBridge.log("${Resolver.TAG}: restored Instant caption at publish")
+                        }
+                        savedCaption = null
+                    } catch (_: Throwable) {
+                    }
+                }
+            })
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapSendPublishRemoteDataSourceImpl hook failed: $t")
+        }
+    }
+
+    private fun watchComposerCaption(root: ViewGroup) {
+        Handler(Looper.getMainLooper()).postDelayed({
+            try {
+                val et = findCaptionEditText(root) ?: return@postDelayed
+                if (et.getTag(0x47530001) != null) return@postDelayed
+                et.setTag(0x47530001, true)
+                et.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        val txt = s?.toString()
+                        if (!txt.isNullOrBlank()) {
+                            savedCaption = txt
+                            savedCaptionSince = System.currentTimeMillis()
+                        }
+                    }
+                })
+            } catch (_: Throwable) {
+            }
+        }, 300)
+    }
+
+    private fun captureCurrentCaption() {
+        try {
+            val root = composerRootRef?.get() ?: return
+            val et = findCaptionEditText(root) ?: return
+            val txt = et.text?.toString()
+            if (!txt.isNullOrBlank()) {
+                savedCaption = txt
+                savedCaptionSince = System.currentTimeMillis()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun restoreCaptionIfNeeded() {
+        val cap = savedCaption?.takeIf { it.isNotBlank() } ?: return
+        if (System.currentTimeMillis() - savedCaptionSince > PENDING_TTL_MS) return
+        val handler = Handler(Looper.getMainLooper())
+        for (delay in longArrayOf(150L, 450L)) {
+            handler.postDelayed({
+                try {
+                    val root = composerRootRef?.get() ?: return@postDelayed
+                    val et = findCaptionEditText(root) ?: return@postDelayed
+                    if (et.text.isNullOrBlank()) {
+                        et.setText(cap)
+                        et.setSelection(cap.length)
+                    }
+                } catch (_: Throwable) {
+                }
+            }, delay)
+        }
+    }
+
+    private fun findCaptionEditText(v: View): EditText? {
+        if (v is EditText) return v
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) {
+                findCaptionEditText(v.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun showGalleryPreview(file: File) {
@@ -791,6 +902,7 @@ object MessengerInstants {
             setPadding(px(10), px(10), px(10), px(10))
             setOnClickListener {
                 try {
+                    captureCurrentCaption()
                     val act = findActivity(ctx)
                     val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                         type = "image/*"
