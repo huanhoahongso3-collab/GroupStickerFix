@@ -7,14 +7,18 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -47,7 +51,6 @@ object InstagramInstants {
     private const val VAULT_VIEWER_BTN_TAG = "gsf_ig_instant_vault_viewer"
     private const val UPLOAD_BTN_TAG = "gsf_ig_instant_upload"
     private const val VAULT_CAMERA_BTN_TAG = "gsf_ig_instant_vault_camera"
-    private const val PREVIEW_VIEW_TAG = "gsf_ig_instant_preview"
     private const val REQ_PICK_IG_INSTANT = 0x4754
 
     private data class QuickSnapItem(
@@ -62,9 +65,11 @@ object InstagramInstants {
     @Volatile private var currentUserId: String? = null
     @Volatile private var currentItem: QuickSnapItem? = null
     @Volatile private var pendingGalleryFile: File? = null
+    @Volatile private var previewBitmap: Bitmap? = null
     @Volatile private var recentSwapFile: File? = null
     @Volatile private var recentSwapAtMs: Long = 0L
     @Volatile private var cameraPreviewHostRef: WeakReference<ViewGroup>? = null
+    @Volatile private var coverPathField: Field? = null
 
     private val seenArchivedKeys = Collections.synchronizedSet(HashSet<String>())
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -196,6 +201,40 @@ object InstagramInstants {
             XposedBridge.log("${Resolver.TAG}: QuickSnapCoverFrameLayout not found")
             return
         }
+        coverPathField = coverLayout.declaredFields.firstOrNull {
+            !Modifier.isStatic(it.modifiers) && it.type == Path::class.java
+        }?.apply { isAccessible = true }
+
+        // Draw the gallery preview directly inside QuickSnapCoverFrameLayout's squircle clip Path
+        // so it bypasses Jetpack Compose AndroidView layout quirks and always renders on top.
+        XposedHelpers.findAndHookMethod(
+            coverLayout,
+            "dispatchDraw",
+            Canvas::class.java,
+            object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val bmp = previewBitmap ?: return
+                    if (bmp.isRecycled) return
+                    val v = param.thisObject as? ViewGroup ?: return
+                    val canvas = param.args[0] as? Canvas ?: return
+                    val size = (runCatching { XposedHelpers.callMethod(v, "getPreviewSizePx") as? Int }.getOrNull() ?: 0)
+                        .takeIf { it > 0 } ?: minOf(v.width, v.height)
+                    if (size <= 0) return
+                    val left = runCatching { XposedHelpers.callMethod(v, "getHorizontalMarginPx") as? Float }.getOrNull()
+                        ?: ((v.width - size) / 2f)
+                    val top = runCatching { XposedHelpers.callMethod(v, "getVerticalCropOffsetPx") as? Float }.getOrNull()
+                        ?: ((v.height - size) / 2f)
+                    val path = runCatching { coverPathField?.get(v) as? Path }.getOrNull()
+
+                    val save = canvas.save()
+                    if (path != null && !path.isEmpty) {
+                        canvas.clipPath(path)
+                    }
+                    canvas.drawBitmap(bmp, null, RectF(left, top, left + size, top + size), null)
+                    canvas.restoreToCount(save)
+                }
+            },
+        )
 
         XposedHelpers.findAndHookMethod(
             View::class.java,
@@ -326,38 +365,33 @@ object InstagramInstants {
     }
 
     private fun showCameraPreview(file: File) {
+        val bmp = decodeCroppedBitmap(file, 1080, 1080) ?: return
+        previewBitmap = bmp
         mainHandler.post {
             val host = cameraPreviewHostRef?.get() ?: return@post
-            try {
-                val bmp = decodeOrientedBitmap(file, 1080, 1080) ?: return@post
-                var iv = host.findViewWithTag<ImageView>(PREVIEW_VIEW_TAG)
-                if (iv == null) {
-                    iv = ImageView(host.context).apply {
-                        tag = PREVIEW_VIEW_TAG
-                        scaleType = ImageView.ScaleType.CENTER_CROP
-                        isClickable = false
-                        isFocusable = false
-                    }
-                    host.addView(
-                        iv,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        ),
-                    )
-                }
-                iv.setImageBitmap(bmp)
-                iv.visibility = View.VISIBLE
-            } catch (t: Throwable) {
-                XposedBridge.log("${Resolver.TAG}: IG camera preview failed: $t")
-            }
+            setSurfaceViewsVisible(host, false)
+            host.invalidate()
         }
     }
 
     private fun clearCameraPreview() {
+        previewBitmap = null
         mainHandler.post {
             val host = cameraPreviewHostRef?.get() ?: return@post
-            removeTag(host, PREVIEW_VIEW_TAG)
+            setSurfaceViewsVisible(host, true)
+            host.invalidate()
+        }
+    }
+
+    private fun setSurfaceViewsVisible(root: View, visible: Boolean) {
+        if (root is SurfaceView) {
+            root.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+            return
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                setSurfaceViewsVisible(root.getChildAt(i), visible)
+            }
         }
     }
 
