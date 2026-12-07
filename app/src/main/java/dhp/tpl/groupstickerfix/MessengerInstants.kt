@@ -210,13 +210,13 @@ object MessengerInstants {
 
         // Also resolve the obfuscated onPhotoCaptureFinished coroutine via DexKit to swap File/String/Uri args
         try {
-            Resolver.resolve(lpparam, modulePath, "instants_capture", 1) {
-                findMethod {
+            Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_capture") { bridge ->
+                bridge.findMethod {
                     matcher {
                         usingStrings("onPhotoCaptureFinished")
                     }
                 }
-            }?.firstOrNull()?.let { method ->
+            }?.forEach { method ->
                 XposedBridge.hookMethod(method, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
