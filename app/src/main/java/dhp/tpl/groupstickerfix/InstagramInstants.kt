@@ -70,6 +70,7 @@ object InstagramInstants {
     @Volatile private var previewBitmap: Bitmap? = null
     @Volatile private var recentSwapFile: File? = null
     @Volatile private var recentSwapAtMs: Long = 0L
+    @Volatile private var lastMismatchToastMs: Long = 0L
     @Volatile private var cameraPreviewHostRef: WeakReference<ViewGroup>? = null
     @Volatile private var coverPathField: Field? = null
 
@@ -494,6 +495,31 @@ object InstagramInstants {
             }
             XposedBridge.log("${Resolver.TAG}: hooked $hooked ${clsName.substringAfterLast('.')} constructor(s)")
         }
+
+        // Block video recording upload when a photo is queued (hook invokeSuspend on onVideoRecorded$2)
+        val outerVideoRecClass = findClassOrNull(
+            "com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel\$onVideoRecorded\$2",
+            cl,
+        )
+        if (outerVideoRecClass != null) {
+            runCatching {
+                XposedHelpers.findAndHookMethod(
+                    outerVideoRecClass,
+                    "invokeSuspend",
+                    Any::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
+                            if (pendingGalleryFile != null && !pendingIsVideo) {
+                                param.result = Unit
+                                showMismatchToast("Photo ready — tap shutter to send!")
+                                XposedBridge.log("${Resolver.TAG}: blocked video send while photo is queued")
+                            }
+                        }
+                    },
+                )
+            }
+        }
     }
 
     private fun makeVideoUploadHook(
@@ -503,8 +529,8 @@ object InstagramInstants {
         label: String,
         consume: Boolean,
     ): XC_MethodHook {
-        val intIndices = params.indices.filter { params[it] == Int::class.javaPrimitiveType }
         val longIndices = params.indices.filter { params[it] == Long::class.javaPrimitiveType }
+        val floatObjIdx = params.indexOfFirst { it == java.lang.Float::class.java }
         return object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val origFile = param.args.getOrNull(fileIdx) as? File
@@ -513,6 +539,17 @@ object InstagramInstants {
                         "pending=${pendingGalleryFile?.name} isVideo=$pendingIsVideo",
                 )
                 if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
+
+                // If a photo is queued and user held shutter for video, block video upload (on non-constructor)
+                if (pendingGalleryFile != null && !pendingIsVideo) {
+                    if (consume) {
+                        param.result = Unit
+                        showMismatchToast("Photo ready — tap shutter to send!")
+                        XposedBridge.log("${Resolver.TAG}: blocked $label while photo is queued")
+                    }
+                    return
+                }
+
                 val now = System.currentTimeMillis()
                 val file = pendingGalleryFile?.takeIf { pendingIsVideo }
                     ?: recentSwapFile?.takeIf { pendingIsVideo && now - recentSwapAtMs <= 3000L }
@@ -524,11 +561,12 @@ object InstagramInstants {
                 }
 
                 param.args[fileIdx] = file
-                val (vw, vh, durMs) = readVideoMeta(file)
-                if (intIndices.size >= 2 && vw > 0 && vh > 0) {
-                    param.args[intIndices[0]] = vw
-                    param.args[intIndices[1]] = vh
+                // Clear camera's vertical crop offset so Instagram's LX/0aP2 center-crops cleanly
+                // into its native 1:1 square target dimensions (do NOT overwrite int target width/height!).
+                if (floatObjIdx >= 0) {
+                    param.args[floatObjIdx] = null
                 }
+                val (vw, vh, durMs) = readVideoMeta(file)
                 if (durMs > 0L) {
                     for (li in longIndices) {
                         val origLong = param.args.getOrNull(li) as? Long ?: continue
@@ -551,7 +589,7 @@ object InstagramInstants {
                     pendingIsVideo = false
                     clearCameraPreview()
                 }
-                XposedBridge.log("${Resolver.TAG}: swapped IG Instant video in $label (${vw}x$vh, ${durMs}ms, consume=$consume)")
+                XposedBridge.log("${Resolver.TAG}: swapped IG Instant video in $label (src=${vw}x$vh, ${durMs}ms, consume=$consume)")
             }
         }
     }
@@ -561,14 +599,11 @@ object InstagramInstants {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
                 if (pendingIsVideo && pendingGalleryFile != null) {
-                    if (consume) {
-                        XposedBridge.log("${Resolver.TAG}: photo capture hit ($label) while video is queued")
-                        mainHandler.post {
-                            appContext?.let {
-                                Toast.makeText(it, "Hold shutter button to send video!", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
+                    // Block photo capture/send when a video is queued
+                    val retType = (param.method as? Method)?.returnType
+                    param.result = if (retType == Void.TYPE) null else Unit
+                    showMismatchToast("Video ready — hold shutter to send!")
+                    XposedBridge.log("${Resolver.TAG}: blocked photo capture ($label) while video is queued")
                     return
                 }
                 val now = System.currentTimeMillis()
@@ -1092,6 +1127,15 @@ object InstagramInstants {
             Triple(720, 1280, 3000L)
         } finally {
             runCatching { mmr.release() }
+        }
+    }
+
+    private fun showMismatchToast(msg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastMismatchToastMs < 1500L) return
+        lastMismatchToastMs = now
+        mainHandler.post {
+            appContext?.let { Toast.makeText(it, msg, Toast.LENGTH_SHORT).show() }
         }
     }
 
