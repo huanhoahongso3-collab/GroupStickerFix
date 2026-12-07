@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -32,6 +34,7 @@ import java.net.URL
 object MessengerInstants {
     private const val VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment"
     private const val COMPOSER_FRAG = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragment"
+    private const val CAMERA_LISTENER = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragmentCameraKt\$setupCameraListener\$1"
     private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
     private const val EPHEMERAL_FRAG = "com.facebook.messaging.media.ephemeralmedia.viewer.EphemeralMediaViewerFragment"
     private const val EPHEMERAL_DATA = "com.facebook.messaging.model.attachment.EphemeralMediaData"
@@ -45,6 +48,9 @@ object MessengerInstants {
 
     @Volatile
     private var lastEphemeralUrl: String? = null
+
+    @Volatile
+    private var pendingGalleryFile: File? = null
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
         val cl = lpparam.classLoader
@@ -122,12 +128,42 @@ object MessengerInstants {
                     param.result = null
                     val uri = data?.data ?: return
                     val ctx = (XposedHelpers.callMethod(param.thisObject, "getContext") as? Context) ?: return
-                    Toast.makeText(ctx, "Picked Instant image: $uri", Toast.LENGTH_SHORT).show()
-                    XposedBridge.log("${Resolver.TAG}: Picked Instant image: $uri")
+                    try {
+                        val outFile = File(ctx.cacheDir, "gsf_instant_pick.jpg")
+                        ctx.contentResolver.openInputStream(uri)?.use { input ->
+                            outFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        pendingGalleryFile = outFile
+                        Toast.makeText(ctx, "Gallery photo ready — tap Capture to use it", Toast.LENGTH_SHORT).show()
+                    } catch (t: Throwable) {
+                        XposedBridge.log("${Resolver.TAG}: Instant gallery copy failed: $t")
+                        Toast.makeText(ctx, "Failed to load image: ${t.message}", Toast.LENGTH_SHORT).show()
+                    }
                 }
             })
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapComposerFragment hook failed: $t")
+        }
+
+        try {
+            val camCls = XposedHelpers.findClass(CAMERA_LISTENER, cl)
+            XposedBridge.hookAllMethods(camCls, "onPhotoCaptureFinished", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                    val file = pendingGalleryFile ?: return
+                    pendingGalleryFile = null
+                    for (i in param.args.indices) {
+                        when (param.args[i]) {
+                            is File -> param.args[i] = file
+                            is String -> param.args[i] = file.absolutePath
+                            is Uri -> param.args[i] = Uri.fromFile(file)
+                            is Bitmap -> param.args[i] = BitmapFactory.decodeFile(file.absolutePath)
+                        }
+                    }
+                }
+            })
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: CameraListener hook failed: $t")
         }
     }
 
