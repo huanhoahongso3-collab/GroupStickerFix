@@ -144,8 +144,8 @@ object InstagramInstants {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val dlEnabled = Prefs.enabled(Prefs.INSTAGRAM_INSTANTS_DOWNLOAD)
-        val vaultEnabled = Prefs.enabled(Prefs.INSTAGRAM_INSTANTS_VAULT)
+        val dlEnabled = HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_DOWNLOAD)
+        val vaultEnabled = HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_VAULT)
 
         if (dlEnabled) {
             if (decor.findViewWithTag<View>(DL_BTN_TAG) == null) {
@@ -242,8 +242,8 @@ object InstagramInstants {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val uploadEnabled = Prefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)
-        val vaultEnabled = Prefs.enabled(Prefs.INSTAGRAM_INSTANTS_VAULT)
+        val uploadEnabled = HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)
+        val vaultEnabled = HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_VAULT)
 
         if (uploadEnabled) {
             if (decor.findViewWithTag<View>(UPLOAD_BTN_TAG) == null) {
@@ -407,7 +407,7 @@ object InstagramInstants {
     private fun makeBitmapSwapHook(bmpIdx: Int, label: String): XC_MethodHook =
         object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                if (!Prefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
+                if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
                 val file = pendingGalleryFile ?: return
                 if (!file.exists()) {
                     pendingGalleryFile = null
@@ -557,7 +557,7 @@ object InstagramInstants {
     }
 
     private fun maybeArchive(item: QuickSnapItem) {
-        if (!Prefs.enabled(Prefs.INSTAGRAM_INSTANTS_VAULT)) return
+        if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_VAULT)) return
         val ctx = appContext ?: AndroidAppHelper.currentApplication() ?: return
         val selfId = currentUserId
         if (!selfId.isNullOrBlank() && !item.ownerId.isNullOrBlank() && selfId == item.ownerId) {
