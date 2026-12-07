@@ -634,13 +634,21 @@ object MessengerInstants {
             if (qqt != null && cap != null) {
                 val prevBounds = Rect(qqt.bounds)
                 val prevText = stringField(qqt, "A06")
+                val f9 = try { qqt.javaClass.getDeclaredField("A09").apply { isAccessible = true } } catch (_: Throwable) { null }
+                val fA = try { qqt.javaClass.getDeclaredField("A0A").apply { isAccessible = true } } catch (_: Throwable) { null }
+                val prev9 = try { f9?.getBoolean(qqt) } catch (_: Throwable) { null }
+                val prevA = try { fA?.getBoolean(qqt) } catch (_: Throwable) { null }
+                try { f9?.setBoolean(qqt, false) } catch (_: Throwable) {}
+                try { fA?.setBoolean(qqt, false) } catch (_: Throwable) {}
                 XposedHelpers.callMethod(qqt, "A0D", cap)
                 val canvas = Canvas(outBmp)
                 qqt.setBounds(0, 0, tw, th)
                 qqt.draw(canvas)
                 qqt.bounds = prevBounds
+                if (prev9 != null) try { f9?.setBoolean(qqt, prev9) } catch (_: Throwable) {}
+                if (prevA != null) try { fA?.setBoolean(qqt, prevA) } catch (_: Throwable) {}
                 XposedHelpers.callMethod(qqt, "A0D", prevText ?: "")
-                XposedBridge.log("${Resolver.TAG}: rendered corner-arc caption onto gallery photo: $cap")
+                XposedBridge.log("${Resolver.TAG}: rendered clean corner-arc caption onto gallery photo: $cap")
             }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: caption render onto gallery photo failed: $t")
