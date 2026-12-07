@@ -632,11 +632,14 @@ object MessengerInstants {
                 it.isNotBlank() && System.currentTimeMillis() - savedCaptionSince <= PENDING_TTL_MS
             }
             if (qqt != null && cap != null) {
-                val prev = Rect(qqt.bounds)
+                val prevBounds = Rect(qqt.bounds)
+                val prevText = stringField(qqt, "A06")
+                XposedHelpers.callMethod(qqt, "A0D", cap)
                 val canvas = Canvas(outBmp)
                 qqt.setBounds(0, 0, tw, th)
                 qqt.draw(canvas)
-                qqt.bounds = prev
+                qqt.bounds = prevBounds
+                XposedHelpers.callMethod(qqt, "A0D", prevText ?: "")
                 XposedBridge.log("${Resolver.TAG}: rendered corner-arc caption onto gallery photo: $cap")
             }
         } catch (t: Throwable) {
