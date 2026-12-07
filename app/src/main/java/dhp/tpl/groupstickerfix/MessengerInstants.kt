@@ -66,7 +66,7 @@ object MessengerInstants {
             val ephDataCls = XposedHelpers.findClass(EPHEMERAL_DATA, cl)
             XposedBridge.hookAllConstructors(ephDataCls, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_PHOTO) && !HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_VIDEO)) return
                     val url = extractUrl(param.thisObject)
                     if (url != null) lastEphemeralUrl = url
                 }
@@ -79,7 +79,14 @@ object MessengerInstants {
             val ephFragCls = XposedHelpers.findClass(EPHEMERAL_FRAG, cl)
             XposedBridge.hookAllMethods(ephFragCls, "onViewCreated", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                    val url = lastEphemeralUrl
+                    val isVideo = url?.contains(".mp4", ignoreCase = true) == true
+                    val allowed = if (url != null) {
+                        if (isVideo) HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_VIDEO) else HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_PHOTO)
+                    } else {
+                        HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_PHOTO) || HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_VIDEO)
+                    }
+                    if (!allowed) return
                     val root = param.args.firstOrNull() as? ViewGroup ?: return
                     if (root.findViewWithTag<View>(EPHEMERAL_BTN_TAG) != null) return
                     addDownloadButton(root, EPHEMERAL_BTN_TAG) { lastEphemeralUrl }
