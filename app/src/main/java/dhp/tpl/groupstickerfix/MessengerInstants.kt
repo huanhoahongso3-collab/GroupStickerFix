@@ -41,6 +41,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.TextView
 import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -193,13 +194,15 @@ object MessengerInstants {
                         }
                         if (vaultOn) {
                             if (fragName == VIEWER_FRAG) {
-                                val sender = extractSenderName(frag)
-                                findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
-                                    ?.let { extractMediaInfo(it) }
-                                    ?.let { InstantsVault.archiveAsync(root.context.applicationContext, it.id, it.url, it.isVideo, sender) }
+                                archiveActiveViewerInstant(frag, root)
+                                val h = Handler(Looper.getMainLooper())
+                                h.postDelayed({ archiveActiveViewerInstant(frag, root) }, 400L)
+                                h.postDelayed({ archiveActiveViewerInstant(frag, root) }, 1200L)
                             }
                             if (root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
-                                addVaultButton(root, nextToDownload = dlOn)
+                                addVaultButton(root, nextToDownload = dlOn) {
+                                    if (fragName == VIEWER_FRAG) archiveActiveViewerInstant(frag, root)
+                                }
                             }
                         }
                     }
@@ -209,11 +212,9 @@ object MessengerInstants {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)) return
                             val frag = param.thisObject
-                            val ctx = appContext ?: AndroidAppHelper.currentApplication()?.applicationContext ?: return
-                            val sender = extractSenderName(frag)
-                            findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
-                                ?.let { extractMediaInfo(it) }
-                                ?.let { InstantsVault.archiveAsync(ctx, it.id, it.url, it.isVideo, sender) }
+                            val root = getOverlayRoot(frag)
+                            archiveActiveViewerInstant(frag, root)
+                            Handler(Looper.getMainLooper()).postDelayed({ archiveActiveViewerInstant(frag, root) }, 500L)
                         }
                     })
                 }
@@ -238,6 +239,62 @@ object MessengerInstants {
             })
         } catch (_: Throwable) {
         }
+    }
+
+    private fun archiveActiveViewerInstant(frag: Any, root: ViewGroup?) {
+        try {
+            val ctx = root?.context?.applicationContext
+                ?: appContext
+                ?: AndroidAppHelper.currentApplication()?.applicationContext
+                ?: return
+            val media = findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap()) ?: return
+            val info = extractMediaInfo(media) ?: return
+            val sender = extractSenderName(frag).ifBlank { extractSenderFromViews(root) }
+            InstantsVault.archiveAsync(ctx, info.id, info.url, info.isVideo, sender)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Fallback: read the sender's display name from the visible top header TextViews / contentDescriptions. */
+    private fun extractSenderFromViews(root: ViewGroup?): String {
+        if (root == null) return ""
+        val maxY = (root.resources.displayMetrics.heightPixels * 0.35f).toInt()
+        val loc = IntArray(2)
+        val queue = ArrayDeque<View>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val v = queue.removeFirst()
+            if (v.visibility != View.VISIBLE) continue
+            if (v is TextView) {
+                v.getLocationOnScreen(loc)
+                if (loc[1] in 1..maxY) {
+                    val txt = v.text?.toString()?.trim().orEmpty()
+                    if (isLikelyDisplayName(txt)) return txt
+                }
+            } else {
+                val cd = v.contentDescription?.toString()?.trim().orEmpty()
+                if (cd.isNotEmpty()) {
+                    v.getLocationOnScreen(loc)
+                    if (loc[1] in 1..maxY && isLikelyDisplayName(cd)) return cd
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) queue.add(v.getChildAt(i))
+            }
+        }
+        return ""
+    }
+
+    private fun isLikelyDisplayName(s: String): Boolean {
+        if (!isLikelySenderName(s)) return false
+        val l = s.lowercase()
+        val noise = setOf(
+            "close", "back", "more", "options", "menu", "reply", "send", "share", "save",
+            "just now", "instants", "recents", "archive", "loading", "add a caption",
+        )
+        if (noise.any { l == it || l.startsWith("$it ") }) return false
+        if (Regex("^\\d+[smhdw]$").matches(l) || Regex("^\\d+\\s*(min|hr|hour|sec|day|phút|giờ|ngày).*").matches(l)) return false
+        return true
     }
 
     /** Returns true when MsgrQuicksnapMedia is being built for the user's own archive/send cards/recap. */
@@ -1239,7 +1296,7 @@ object MessengerInstants {
         root.addView(btn, lp)
     }
 
-    private fun addVaultButton(root: ViewGroup, nextToDownload: Boolean) {
+    private fun addVaultButton(root: ViewGroup, nextToDownload: Boolean, beforeOpen: (() -> Unit)? = null) {
         val ctx = root.context
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
@@ -1256,6 +1313,7 @@ object MessengerInstants {
             setPadding(px(10), px(10), px(10), px(10))
             setOnClickListener {
                 try {
+                    beforeOpen?.invoke()
                     InstantsVaultDialog.show(ctx)
                 } catch (t: Throwable) {
                     XposedBridge.log("${Resolver.TAG}: InstantsVaultDialog failed: $t")
