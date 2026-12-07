@@ -357,6 +357,7 @@ object InstagramInstants {
                                 val detectedVideo = isVid || hasMp4FtypHeader(dest)
                                 pendingGalleryFile = dest
                                 pendingIsVideo = detectedVideo
+                                XposedBridge.log("${Resolver.TAG}: picked IG gallery media: isVideo=$detectedVideo mime=$mime size=${dest.length()}")
                                 showCameraPreview(dest, detectedVideo)
                                 val msg = if (detectedVideo) {
                                     "Video ready! Hold shutter to send"
@@ -450,7 +451,10 @@ object InstagramInstants {
                 val hasContext = p.any { Context::class.java.isAssignableFrom(it) }
                 if (bmpIdx >= 0 && fileIdx >= 0 && hasContext) {
                     // Video upload method (e.g. A04): takes Context, Bitmap, ..., File, ..., int, int, long
-                    XposedBridge.hookMethod(m, makeVideoUploadHook(bmpIdx, fileIdx, p, "QuickSnapCameraViewModel.${m.name}"))
+                    XposedBridge.hookMethod(
+                        m,
+                        makeVideoUploadHook(bmpIdx, fileIdx, p, "QuickSnapCameraViewModel.${m.name}", consume = true),
+                    )
                     hooked++
                 } else if (bmpIdx >= 0 && hasContext) {
                     // Void helpers (e.g. capture animation/thumbnail) must NOT consume pendingGalleryFile
@@ -463,13 +467,13 @@ object InstagramInstants {
             XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapCameraViewModel capture method(s)")
         }
 
-        // Hook QuickSnapCameraViewModel$onVideoRecorded$2$1 constructor so the picked gallery MP4
+        // Hook QuickSnapCameraViewModel$onVideoRecorded$2 and $2$1 constructors so the picked gallery MP4
         // replaces the recorded video File before thumbnail extraction, animation, and upload.
-        val videoRecClass = findClassOrNull(
+        for (clsName in listOf(
+            "com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel\$onVideoRecorded\$2",
             "com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel\$onVideoRecorded\$2\$1",
-            cl,
-        )
-        if (videoRecClass != null) {
+        )) {
+            val videoRecClass = findClassOrNull(clsName, cl) ?: continue
             var hooked = 0
             for (ctor in videoRecClass.declaredConstructors) {
                 val p = ctor.parameterTypes
@@ -477,12 +481,18 @@ object InstagramInstants {
                 if (fileIdx >= 0) {
                     XposedBridge.hookMethod(
                         ctor,
-                        makeVideoUploadHook(bmpIdx = -1, fileIdx = fileIdx, params = p, label = "onVideoRecorded"),
+                        makeVideoUploadHook(
+                            bmpIdx = -1,
+                            fileIdx = fileIdx,
+                            params = p,
+                            label = clsName.substringAfterLast('.'),
+                            consume = false,
+                        ),
                     )
                     hooked++
                 }
             }
-            XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnap video record constructor(s)")
+            XposedBridge.log("${Resolver.TAG}: hooked $hooked ${clsName.substringAfterLast('.')} constructor(s)")
         }
     }
 
@@ -491,14 +501,27 @@ object InstagramInstants {
         fileIdx: Int,
         params: Array<Class<*>>,
         label: String,
+        consume: Boolean,
     ): XC_MethodHook {
         val intIndices = params.indices.filter { params[it] == Int::class.javaPrimitiveType }
         val longIndices = params.indices.filter { params[it] == Long::class.javaPrimitiveType }
         return object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                val origFile = param.args.getOrNull(fileIdx) as? File
+                XposedBridge.log(
+                    "${Resolver.TAG}: IG video hook hit $label orig=${origFile?.name} " +
+                        "pending=${pendingGalleryFile?.name} isVideo=$pendingIsVideo",
+                )
                 if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
-                val file = pendingGalleryFile ?: return
-                if (!pendingIsVideo || !file.exists()) return
+                val now = System.currentTimeMillis()
+                val file = pendingGalleryFile?.takeIf { pendingIsVideo }
+                    ?: recentSwapFile?.takeIf { pendingIsVideo && now - recentSwapAtMs <= 3000L }
+                    ?: return
+                if (!file.exists()) {
+                    pendingGalleryFile = null
+                    pendingIsVideo = false
+                    return
+                }
 
                 param.args[fileIdx] = file
                 val (vw, vh, durMs) = readVideoMeta(file)
@@ -506,8 +529,14 @@ object InstagramInstants {
                     param.args[intIndices[0]] = vw
                     param.args[intIndices[1]] = vh
                 }
-                if (longIndices.isNotEmpty() && durMs > 0L) {
-                    param.args[longIndices[0]] = durMs
+                if (durMs > 0L) {
+                    for (li in longIndices) {
+                        val origLong = param.args.getOrNull(li) as? Long ?: continue
+                        // Only replace durationMs (< 120s), never an epoch timestamp
+                        if (origLong in 1L..120_000L) {
+                            param.args[li] = durMs
+                        }
+                    }
                 }
                 if (bmpIdx >= 0) {
                     val orig = param.args.getOrNull(bmpIdx) as? Bitmap
@@ -515,10 +544,14 @@ object InstagramInstants {
                     val th = (orig?.height ?: 984).coerceAtLeast(360)
                     extractVideoFirstFrame(file, tw, th)?.let { param.args[bmpIdx] = it }
                 }
-                pendingGalleryFile = null
-                pendingIsVideo = false
-                clearCameraPreview()
-                XposedBridge.log("${Resolver.TAG}: swapped IG Instant video in $label (${vw}x$vh, ${durMs}ms)")
+                recentSwapFile = file
+                recentSwapAtMs = now
+                if (consume) {
+                    pendingGalleryFile = null
+                    pendingIsVideo = false
+                    clearCameraPreview()
+                }
+                XposedBridge.log("${Resolver.TAG}: swapped IG Instant video in $label (${vw}x$vh, ${durMs}ms, consume=$consume)")
             }
         }
     }
@@ -527,7 +560,17 @@ object InstagramInstants {
         object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
-                if (pendingIsVideo) return
+                if (pendingIsVideo && pendingGalleryFile != null) {
+                    if (consume) {
+                        XposedBridge.log("${Resolver.TAG}: photo capture hit ($label) while video is queued")
+                        mainHandler.post {
+                            appContext?.let {
+                                Toast.makeText(it, "Hold shutter button to send video!", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    return
+                }
                 val now = System.currentTimeMillis()
                 val file = pendingGalleryFile
                     ?: recentSwapFile?.takeIf { now - recentSwapAtMs <= 1500L }
