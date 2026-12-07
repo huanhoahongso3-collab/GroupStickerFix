@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -24,9 +25,15 @@ class SettingsActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val (prefs, shared) = openPrefs()
+        val themeMode = prefs.getString("theme_mode", "system") ?: "system"
+        when (themeMode) {
+            "light" -> setTheme(android.R.style.Theme_DeviceDefault_Light_DarkActionBar)
+            "dark" -> setTheme(android.R.style.Theme_DeviceDefault)
+            else -> setTheme(android.R.style.Theme_DeviceDefault_DayNight)
+        }
         super.onCreate(savedInstanceState)
         title = "Group Sticker Fix"
-        val (prefs, shared) = openPrefs()
         val dp = resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
@@ -75,8 +82,33 @@ class SettingsActivity : Activity() {
             text = "Changes apply the next time the feature is used. If one does not, force-stop Messenger / Zalo."
             textSize = 12f
             alpha = 0.6f
-            setPadding(0, px(16), 0, 0)
+            setPadding(0, px(16), 0, px(12))
         })
+
+        val themeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(8), 0, 0)
+        }
+        themeRow.addView(TextView(this).apply {
+            text = "Theme"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        for ((mode, label) in listOf("system" to "System", "light" to "Light", "dark" to "Dark")) {
+            themeRow.addView(Button(this).apply {
+                text = label
+                textSize = 12f
+                isEnabled = themeMode != mode
+                alpha = if (themeMode == mode) 1f else 0.7f
+                setOnClickListener {
+                    prefs.edit().putString("theme_mode", mode).commit()
+                    recreate()
+                }
+            })
+        }
+        list.addView(themeRow)
 
         setContentView(ScrollView(this).apply { addView(list) })
     }
