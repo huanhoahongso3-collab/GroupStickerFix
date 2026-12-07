@@ -37,6 +37,7 @@ object MessengerInstants {
     private const val CAMERA_LISTENER = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragmentCameraKt\$setupCameraListener\$1"
     private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
     private const val EPHEMERAL_FRAG = "com.facebook.messaging.media.ephemeralmedia.viewer.EphemeralMediaViewerFragment"
+    private const val EPHEMERAL_CONTAINER = "com.facebook.messaging.media.ephemeralmedia.viewer.gesture.EphemeralMediaViewerGestureContainer"
     private const val EPHEMERAL_DATA = "com.facebook.messaging.model.attachment.EphemeralMediaData"
     private const val BTN_TAG = "gsf_instants_dl"
     private const val EPHEMERAL_BTN_TAG = "gsf_ephemeral_dl"
@@ -82,11 +83,25 @@ object MessengerInstants {
         }
 
         try {
-            val ephFragCls = XposedHelpers.findClass(EPHEMERAL_FRAG, cl)
-            XposedBridge.hookAllMethods(ephFragCls, "onViewCreated", object : XC_MethodHook() {
+            val ephContainerCls = XposedHelpers.findClass(EPHEMERAL_CONTAINER, cl)
+            XposedBridge.hookAllMethods(ephContainerCls, "onAttachedToWindow", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
-                    val root = param.args.firstOrNull() as? ViewGroup ?: return
+                    val root = param.thisObject as? ViewGroup ?: return
+                    if (root.findViewWithTag<View>(EPHEMERAL_BTN_TAG) != null) return
+                    addDownloadButton(root, EPHEMERAL_BTN_TAG) { lastEphemeralUrl }
+                }
+            })
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: EphemeralMediaViewerGestureContainer hook failed: $t")
+        }
+
+        try {
+            val ephFragCls = XposedHelpers.findClass(EPHEMERAL_FRAG, cl)
+            XposedBridge.hookAllMethods(ephFragCls, "onResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                    val root = (XposedHelpers.callMethod(param.thisObject, "getView") as? ViewGroup) ?: return
                     if (root.findViewWithTag<View>(EPHEMERAL_BTN_TAG) != null) return
                     addDownloadButton(root, EPHEMERAL_BTN_TAG) { lastEphemeralUrl }
                 }
