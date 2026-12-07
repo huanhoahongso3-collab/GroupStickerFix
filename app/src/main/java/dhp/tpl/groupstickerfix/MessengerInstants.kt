@@ -1,7 +1,9 @@
 package dhp.tpl.groupstickerfix
 
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -28,8 +30,11 @@ import java.net.URL
 
 object MessengerInstants {
     private const val VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment"
+    private const val COMPOSER_FRAG = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragment"
     private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
     private const val BTN_TAG = "gsf_instants_dl"
+    private const val UPLOAD_BTN_TAG = "gsf_instants_ul"
+    private const val REQ_PICK_INSTANT = 0x4753 // "GS"
 
     @Volatile
     private var lastMediaUrl: String? = null
@@ -62,6 +67,33 @@ object MessengerInstants {
             })
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapViewerFragment hook failed: $t")
+        }
+
+        try {
+            val compCls = XposedHelpers.findClass(COMPOSER_FRAG, cl)
+            XposedBridge.hookAllMethods(compCls, "onViewCreated", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                    val root = param.args.firstOrNull() as? ViewGroup ?: return
+                    if (root.findViewWithTag<View>(UPLOAD_BTN_TAG) != null) return
+                    addUploadButton(param.thisObject, root)
+                }
+            })
+            XposedBridge.hookAllMethods(compCls, "onActivityResult", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val req = param.args.getOrNull(0) as? Int ?: return
+                    val res = param.args.getOrNull(1) as? Int ?: return
+                    val data = param.args.getOrNull(2) as? Intent
+                    if (req != REQ_PICK_INSTANT || res != Activity.RESULT_OK) return
+                    param.result = null
+                    val uri = data?.data ?: return
+                    val ctx = (XposedHelpers.callMethod(param.thisObject, "getContext") as? Context) ?: return
+                    Toast.makeText(ctx, "Picked Instant image: $uri", Toast.LENGTH_SHORT).show()
+                    XposedBridge.log("${Resolver.TAG}: Picked Instant image: $uri")
+                }
+            })
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapComposerFragment hook failed: $t")
         }
     }
 
@@ -115,6 +147,43 @@ object MessengerInstants {
         val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.TOP or Gravity.END).apply {
             topMargin = px(56)
             marginEnd = px(16)
+        }
+        root.addView(btn, lp)
+    }
+
+    private fun addUploadButton(fragment: Any, root: ViewGroup) {
+        val ctx = root.context
+        val dp = ctx.resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+
+        val btn = TextView(ctx).apply {
+            tag = UPLOAD_BTN_TAG
+            text = "🖼"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x99000000.toInt())
+            }
+            setPadding(px(12), px(8), px(12), px(8))
+            setOnClickListener {
+                try {
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "image/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                    }
+                    XposedHelpers.callMethod(fragment, "startActivityForResult", intent, REQ_PICK_INSTANT)
+                } catch (t: Throwable) {
+                    XposedBridge.log("${Resolver.TAG}: Instant gallery launch failed: $t")
+                    Toast.makeText(ctx, "Failed to open gallery: ${t.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.START).apply {
+            bottomMargin = px(32)
+            marginStart = px(16)
         }
         root.addView(btn, lp)
     }
