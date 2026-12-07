@@ -64,7 +64,7 @@ class SettingsActivity : Activity() {
             })
             val sw = Switch(this).apply {
                 isChecked = prefs.getBoolean(t.key, true)
-                setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(t.key, on).apply() }
+                setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(t.key, on).commit() }
             }
             row.addView(texts)
             row.addView(sw)

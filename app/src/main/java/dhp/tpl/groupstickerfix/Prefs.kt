@@ -29,7 +29,7 @@ object HookPrefs {
     private val xprefs by lazy { XSharedPreferences(Prefs.MODULE_PKG, Prefs.FILE) }
 
     fun enabled(key: String): Boolean = try {
-        if (xprefs.hasFileChanged()) xprefs.reload()
+        xprefs.reload()
         xprefs.getBoolean(key, true)
     } catch (_: Throwable) {
         true
