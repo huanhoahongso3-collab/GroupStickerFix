@@ -158,7 +158,7 @@ object MessengerInstants {
                     val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
                     if (!dlOn && !vaultOn) return
                     lastQuicksnapMedia = param.thisObject
-                    if (vaultOn) {
+                    if (vaultOn && !isOwnInstantCallStack()) {
                         val ctx = appContext ?: AndroidAppHelper.currentApplication()?.applicationContext ?: return
                         appContext = ctx
                         val info = extractMediaInfo(param.thisObject) ?: return
@@ -192,27 +192,31 @@ object MessengerInstants {
                             )
                         }
                         if (vaultOn) {
-                            val sender = extractSenderName(frag)
-                            findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
-                                ?.let { extractMediaInfo(it) }
-                                ?.let { InstantsVault.archiveAsync(root.context.applicationContext, it.id, it.url, it.isVideo, sender) }
+                            if (fragName == VIEWER_FRAG) {
+                                val sender = extractSenderName(frag)
+                                findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
+                                    ?.let { extractMediaInfo(it) }
+                                    ?.let { InstantsVault.archiveAsync(root.context.applicationContext, it.id, it.url, it.isVideo, sender) }
+                            }
                             if (root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
                                 addVaultButton(root, nextToDownload = dlOn)
                             }
                         }
                     }
                 })
-                XposedBridge.hookAllMethods(fragCls, "onResume", object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)) return
-                        val frag = param.thisObject
-                        val ctx = appContext ?: AndroidAppHelper.currentApplication()?.applicationContext ?: return
-                        val sender = extractSenderName(frag)
-                        findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
-                            ?.let { extractMediaInfo(it) }
-                            ?.let { InstantsVault.archiveAsync(ctx, it.id, it.url, it.isVideo, sender) }
-                    }
-                })
+                if (fragName == VIEWER_FRAG) {
+                    XposedBridge.hookAllMethods(fragCls, "onResume", object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)) return
+                            val frag = param.thisObject
+                            val ctx = appContext ?: AndroidAppHelper.currentApplication()?.applicationContext ?: return
+                            val sender = extractSenderName(frag)
+                            findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
+                                ?.let { extractMediaInfo(it) }
+                                ?.let { InstantsVault.archiveAsync(ctx, it.id, it.url, it.isVideo, sender) }
+                        }
+                    })
+                }
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: $fragName hook failed: $t")
             }
@@ -234,6 +238,22 @@ object MessengerInstants {
             })
         } catch (_: Throwable) {
         }
+    }
+
+    /** Returns true when MsgrQuicksnapMedia is being built for the user's own archive/send cards/recap. */
+    private fun isOwnInstantCallStack(): Boolean {
+        val frames = Throwable().stackTrace
+        for (i in 1 until minOf(frames.size, 14)) {
+            val cn = frames[i].className
+            if (cn.contains("Archive", ignoreCase = true) ||
+                cn.contains("SendCard", ignoreCase = true) ||
+                cn.contains(".creation.", ignoreCase = true) ||
+                cn.contains("Recap", ignoreCase = true)
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /** Structurally extracts the sender's display name from the ThreadKey-bearing Instant bucket/card wrapper. */
