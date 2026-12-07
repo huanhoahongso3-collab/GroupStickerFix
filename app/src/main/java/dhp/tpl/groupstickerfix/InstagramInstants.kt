@@ -356,16 +356,20 @@ object InstagramInstants {
                             }
                             if (dest.exists() && dest.length() > 0L) {
                                 val detectedVideo = isVid || hasMp4FtypHeader(dest)
-                                pendingGalleryFile = dest
-                                pendingIsVideo = detectedVideo
                                 XposedBridge.log("${Resolver.TAG}: picked IG gallery media: isVideo=$detectedVideo mime=$mime size=${dest.length()}")
-                                showCameraPreview(dest, detectedVideo)
-                                val msg = if (detectedVideo) {
-                                    "Video ready! Hold shutter to send"
+                                if (detectedVideo) {
+                                    VideoCropDialog.show(act, dest) { croppedFile ->
+                                        pendingGalleryFile = croppedFile
+                                        pendingIsVideo = true
+                                        showCameraPreview(croppedFile, true)
+                                        Toast.makeText(act, "Video ready! Hold shutter to send", Toast.LENGTH_SHORT).show()
+                                    }
                                 } else {
-                                    "Photo ready! Tap shutter to send"
+                                    pendingGalleryFile = dest
+                                    pendingIsVideo = false
+                                    showCameraPreview(dest, false)
+                                    Toast.makeText(act, "Photo ready! Tap shutter to send", Toast.LENGTH_SHORT).show()
                                 }
-                                Toast.makeText(act, msg, Toast.LENGTH_SHORT).show()
                             }
                         } catch (t: Throwable) {
                             XposedBridge.log("${Resolver.TAG}: IG gallery copy failed: $t")

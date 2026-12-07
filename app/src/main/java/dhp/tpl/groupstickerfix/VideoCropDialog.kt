@@ -1,0 +1,761 @@
+package dhp.tpl.groupstickerfix
+
+import android.app.Activity
+import android.app.Dialog
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
+import android.media.MediaPlayer
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import de.robv.android.xposed.XposedBridge
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Interactive 1:1 square video cropper dialog + hardware MediaCodec/GLES transcoder
+ * so Instagram QuickSnap videos (which display in a 1:1 square) never look stretched.
+ */
+object VideoCropDialog {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun show(activity: Activity, srcFile: File, onCropped: (File) -> Unit) {
+        val ctx = activity
+        val dp = ctx.resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+
+        val meta = readVideoInfo(srcFile)
+        val dispW = meta.dispW.coerceAtLeast(1)
+        val dispH = meta.dispH.coerceAtLeast(1)
+        val outSize = (minOf(dispW, dispH, 720) / 16 * 16).coerceAtLeast(320)
+
+        var panX = 0f // -1f (left) .. +1f (right)
+        var panY = 0f // -1f (top) .. +1f (bottom)
+        val cancelled = AtomicBoolean(false)
+        var player: MediaPlayer? = null
+
+        val dialog = Dialog(ctx).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setCancelable(true)
+            setCanceledOnTouchOutside(false)
+        }
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(16), px(16), px(16), px(16))
+            background = GradientDrawable().apply {
+                setColor(0xFF141416.toInt())
+                cornerRadius = px(20).toFloat()
+            }
+        }
+
+        val title = TextView(ctx).apply {
+            text = "Crop Video to 1:1 Square"
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        }
+        val subtitle = TextView(ctx).apply {
+            text = "${dispW}×${dispH} → ${outSize}×${outSize}  •  Drag to position crop"
+            setTextColor(0xFFAAAAAA.toInt())
+            textSize = 12f
+            setPadding(0, px(4), 0, px(12))
+        }
+        root.addView(title)
+        root.addView(subtitle)
+
+        val screenW = ctx.resources.displayMetrics.widthPixels
+        val boxSize = (screenW - px(64)).coerceIn(px(220), px(340))
+
+        val cropFrame = FrameLayout(ctx).apply {
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, px(24).toFloat())
+                }
+            }
+            setBackgroundColor(Color.BLACK)
+        }
+
+        val textureView = TextureView(ctx)
+
+        fun updatePreviewTransform() {
+            val vw = textureView.width.toFloat()
+            val vh = textureView.height.toFloat()
+            if (vw <= 0f || vh <= 0f) return
+            val videoAspect = dispW.toFloat() / dispH.toFloat()
+            val scaleX: Float
+            val scaleY: Float
+            if (videoAspect >= 1f) {
+                scaleX = videoAspect
+                scaleY = 1f
+            } else {
+                scaleX = 1f
+                scaleY = 1f / videoAspect
+            }
+            val maxShiftX = (vw * (scaleX - 1f)) / 2f
+            val maxShiftY = (vh * (scaleY - 1f)) / 2f
+            val tx = -panX * maxShiftX
+            val ty = -panY * maxShiftY
+
+            val m = Matrix()
+            m.setScale(scaleX, scaleY, vw / 2f, vh / 2f)
+            m.postTranslate(tx, ty)
+            textureView.setTransform(m)
+            textureView.invalidate()
+        }
+
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                updatePreviewTransform()
+                try {
+                    val mp = MediaPlayer().apply {
+                        setDataSource(srcFile.absolutePath)
+                        setSurface(Surface(st))
+                        isLooping = true
+                        setVolume(0f, 0f)
+                        setOnPreparedListener {
+                            updatePreviewTransform()
+                            it.start()
+                        }
+                        prepareAsync()
+                    }
+                    player = mp
+                } catch (t: Throwable) {
+                    XposedBridge.log("${Resolver.TAG}: VideoCropDialog preview failed: $t")
+                }
+            }
+
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                updatePreviewTransform()
+            }
+
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                runCatching { player?.release() }
+                player = null
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+        }
+
+        var lastX = 0f
+        var lastY = 0f
+        cropFrame.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = ev.x
+                    lastY = ev.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.x - lastX
+                    val dy = ev.y - lastY
+                    lastX = ev.x
+                    lastY = ev.y
+                    val videoAspect = dispW.toFloat() / dispH.toFloat()
+                    if (videoAspect > 1f) {
+                        val maxShift = (boxSize * (videoAspect - 1f)) / 2f
+                        if (maxShift > 1f) {
+                            panX = (panX - dx / maxShift).coerceIn(-1f, 1f)
+                        }
+                    } else if (videoAspect < 1f) {
+                        val maxShift = (boxSize * (1f / videoAspect - 1f)) / 2f
+                        if (maxShift > 1f) {
+                            panY = (panY - dy / maxShift).coerceIn(-1f, 1f)
+                        }
+                    }
+                    updatePreviewTransform()
+                    true
+                }
+                else -> false
+            }
+        }
+
+        cropFrame.addView(
+            textureView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        root.addView(
+            cropFrame,
+            LinearLayout.LayoutParams(boxSize, boxSize).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            },
+        )
+
+        val progressText = TextView(ctx).apply {
+            setTextColor(0xFFCCCCCC.toInt())
+            textSize = 12f
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, px(10), 0, px(4))
+        }
+        val progressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+        }
+        root.addView(progressText)
+        root.addView(progressBar)
+
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, px(14), 0, 0)
+        }
+        val cancelBtn = Button(ctx).apply {
+            text = "Cancel"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(0xFF2B2B30.toInt())
+                cornerRadius = px(20).toFloat()
+            }
+            setPadding(px(18), px(8), px(18), px(8))
+        }
+        val cropBtn = Button(ctx).apply {
+            text = "Crop & Use"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(0xFF0095F6.toInt())
+                cornerRadius = px(20).toFloat()
+            }
+            setPadding(px(20), px(8), px(20), px(8))
+        }
+
+        cancelBtn.setOnClickListener {
+            cancelled.set(true)
+            dialog.dismiss()
+        }
+
+        cropBtn.setOnClickListener {
+            cropBtn.isEnabled = false
+            cropBtn.alpha = 0.5f
+            progressBar.visibility = View.VISIBLE
+            progressText.visibility = View.VISIBLE
+            progressText.text = "Cropping video… 0%"
+            runCatching { player?.pause() }
+
+            val curPanX = panX
+            val curPanY = panY
+            val outFile = File(ctx.cacheDir, "gsf_ig_instant_cropped.mp4")
+
+            Thread {
+                val ok = transcodeSquareMp4(
+                    srcFile = srcFile,
+                    dstFile = outFile,
+                    meta = meta,
+                    outSize = outSize,
+                    panX = curPanX,
+                    panY = curPanY,
+                    cancelled = cancelled,
+                    onProgress = { pct ->
+                        mainHandler.post {
+                            progressBar.progress = pct
+                            progressText.text = "Cropping video… $pct%"
+                        }
+                    },
+                )
+                mainHandler.post {
+                    if (cancelled.get()) return@post
+                    dialog.dismiss()
+                    if (ok && outFile.exists() && outFile.length() > 1024L) {
+                        onCropped(outFile)
+                    } else {
+                        Toast.makeText(ctx, "Crop failed, using original video", Toast.LENGTH_SHORT).show()
+                        onCropped(srcFile)
+                    }
+                }
+            }.start()
+        }
+
+        btnRow.addView(cancelBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(40)).apply {
+            marginEnd = px(10)
+        })
+        btnRow.addView(cropBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(40)))
+        root.addView(btnRow)
+
+        dialog.setOnDismissListener {
+            cancelled.set(true)
+            runCatching { player?.release() }
+            player = null
+        }
+
+        dialog.setContentView(root)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.show()
+    }
+
+    private data class VideoInfo(
+        val rawW: Int,
+        val rawH: Int,
+        val rotation: Int,
+        val dispW: Int,
+        val dispH: Int,
+        val durationMs: Long,
+    )
+
+    private fun readVideoInfo(file: File): VideoInfo {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 720
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+            val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5000L
+            val (dw, dh) = if (rot == 90 || rot == 270) h to w else w to h
+            VideoInfo(w, h, rot, dw, dh, dur)
+        } catch (_: Throwable) {
+            VideoInfo(720, 720, 0, 720, 720, 5000L)
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Hardware MediaCodec + GLES20 1:1 Square Crop Transcoder (preserves audio)
+    // -------------------------------------------------------------------------
+
+    private fun transcodeSquareMp4(
+        srcFile: File,
+        dstFile: File,
+        meta: VideoInfo,
+        outSize: Int,
+        panX: Float,
+        panY: Float,
+        cancelled: AtomicBoolean,
+        onProgress: (Int) -> Unit,
+    ): Boolean {
+        var videoExtractor: MediaExtractor? = null
+        var audioExtractor: MediaExtractor? = null
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var renderer: GlCropRenderer? = null
+        var decoderSurface: Surface? = null
+
+        try {
+            if (dstFile.exists()) dstFile.delete()
+
+            videoExtractor = MediaExtractor().apply { setDataSource(srcFile.absolutePath) }
+            var videoTrack = -1
+            var videoFormat: MediaFormat? = null
+            var audioTrack = -1
+            var audioFormat: MediaFormat? = null
+
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (videoTrack < 0 && mime.startsWith("video/")) {
+                    videoTrack = i
+                    videoFormat = fmt
+                } else if (audioTrack < 0 && mime.startsWith("audio/")) {
+                    audioTrack = i
+                    audioFormat = fmt
+                }
+            }
+            if (videoTrack < 0 || videoFormat == null) return false
+            videoExtractor.selectTrack(videoTrack)
+
+            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outSize, outSize).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val encInputSurface = encoder.createInputSurface()
+            encoder.start()
+
+            // Compute normalized 1:1 square crop window in display coordinates [0..1]
+            val dispW = meta.dispW.toFloat()
+            val dispH = meta.dispH.toFloat()
+            val cropW: Float
+            val cropH: Float
+            val cropLeft: Float
+            val cropTop: Float
+            if (dispW >= dispH) {
+                cropW = dispH / dispW
+                cropH = 1f
+                cropLeft = ((1f - cropW) * (0.5f + 0.5f * panX)).coerceIn(0f, 1f - cropW)
+                cropTop = 0f
+            } else {
+                cropW = 1f
+                cropH = dispW / dispH
+                cropLeft = 0f
+                cropTop = ((1f - cropH) * (0.5f + 0.5f * panY)).coerceIn(0f, 1f - cropH)
+            }
+
+            renderer = GlCropRenderer(encInputSurface, outSize, outSize, cropLeft, cropTop, cropW, cropH, meta.rotation)
+            decoderSurface = Surface(renderer.surfaceTexture)
+
+            val decMime = videoFormat.getString(MediaFormat.KEY_MIME)!!
+            decoder = MediaCodec.createDecoderByType(decMime)
+            decoder.configure(videoFormat, decoderSurface, null, 0)
+            decoder.start()
+
+            muxer = MediaMuxer(dstFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var muxerVideoTrack = -1
+            var muxerAudioTrack = -1
+            var muxerStarted = false
+
+            val decInfo = MediaCodec.BufferInfo()
+            val encInfo = MediaCodec.BufferInfo()
+            var inputDone = false
+            var decodeDone = false
+            var encodeDone = false
+            val totalUs = (meta.durationMs.coerceAtLeast(1000L)) * 1000L
+            var lastPct = -1
+
+            fun drainEncoder(endOfStream: Boolean) {
+                if (endOfStream) {
+                    encoder.signalEndOfInputStream()
+                }
+                while (true) {
+                    val outIdx = encoder.dequeueOutputBuffer(encInfo, 10_000L)
+                    when {
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (!endOfStream) break
+                        }
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            muxerVideoTrack = muxer.addTrack(encoder.outputFormat)
+                            if (audioTrack >= 0 && audioFormat != null) {
+                                muxerAudioTrack = runCatching { muxer.addTrack(audioFormat) }.getOrDefault(-1)
+                            }
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                        outIdx >= 0 -> {
+                            val encoded = encoder.getOutputBuffer(outIdx)
+                            if (encoded != null && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
+                                encInfo.size > 0 && muxerStarted
+                            ) {
+                                encoded.position(encInfo.offset)
+                                encoded.limit(encInfo.offset + encInfo.size)
+                                muxer.writeSampleData(muxerVideoTrack, encoded, encInfo)
+                            }
+                            encoder.releaseOutputBuffer(outIdx, false)
+                            if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                encodeDone = true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            while (!encodeDone && !cancelled.get()) {
+                if (!inputDone) {
+                    val inIdx = decoder.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val buf = decoder.getInputBuffer(inIdx)!!
+                        val sampleSize = videoExtractor.readSampleData(buf, 0)
+                        if (sampleSize < 0) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            val pts = videoExtractor.sampleTime
+                            decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                            videoExtractor.advance()
+                        }
+                    }
+                }
+
+                if (!decodeDone) {
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 10_000L)
+                    if (outIdx >= 0) {
+                        val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val doRender = decInfo.size > 0
+                        decoder.releaseOutputBuffer(outIdx, doRender)
+                        if (doRender) {
+                            if (renderer.awaitNewFrame()) {
+                                renderer.drawFrame(decInfo.presentationTimeUs * 1000L)
+                                val pct = ((decInfo.presentationTimeUs * 100L) / totalUs).toInt().coerceIn(0, 99)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            }
+                        }
+                        if (eos) {
+                            decodeDone = true
+                            drainEncoder(endOfStream = true)
+                        } else {
+                            drainEncoder(endOfStream = false)
+                        }
+                    } else {
+                        drainEncoder(endOfStream = false)
+                    }
+                }
+            }
+
+            // Copy audio track untouched if present
+            if (!cancelled.get() && muxerStarted && muxerAudioTrack >= 0) {
+                audioExtractor = MediaExtractor().apply { setDataSource(srcFile.absolutePath) }
+                audioExtractor.selectTrack(audioTrack)
+                val audioBuf = ByteBuffer.allocate(256 * 1024)
+                val audioInfo = MediaCodec.BufferInfo()
+                while (!cancelled.get()) {
+                    audioBuf.clear()
+                    val size = audioExtractor.readSampleData(audioBuf, 0)
+                    if (size < 0) break
+                    audioInfo.offset = 0
+                    audioInfo.size = size
+                    audioInfo.presentationTimeUs = audioExtractor.sampleTime
+                    audioInfo.flags = audioExtractor.sampleFlags
+                    muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                    audioExtractor.advance()
+                }
+            }
+
+            onProgress(100)
+            return !cancelled.get() && muxerStarted
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: transcodeSquareMp4 failed: $t")
+            return false
+        } finally {
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { decoderSurface?.release() }
+            runCatching { renderer?.release() }
+            runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { videoExtractor?.release() }
+            runCatching { audioExtractor?.release() }
+        }
+    }
+
+    private class GlCropRenderer(
+        outputSurface: Surface,
+        private val width: Int,
+        private val height: Int,
+        cropLeft: Float,
+        cropTop: Float,
+        cropW: Float,
+        cropH: Float,
+        rotationDeg: Int,
+    ) : SurfaceTexture.OnFrameAvailableListener {
+
+        private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+        private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+        private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+        private var program = 0
+        private var textureId = 0
+        private var uStMatrixHandle = 0
+        private var aPosHandle = 0
+        private var aTexHandle = 0
+
+        private val stMatrix = FloatArray(16)
+        private val frameLock = Object()
+        private var frameAvailable = false
+
+        val surfaceTexture: SurfaceTexture
+
+        private val quadVertices: FloatBuffer
+        private val quadTexCoords: FloatBuffer
+
+        init {
+            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            val version = IntArray(2)
+            EGL14.eglInitialize(eglDisplay, version, 0, version, 1)
+
+            val attribList = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                0x3142, 1, // EGL_RECORDABLE_ANDROID
+                EGL14.EGL_NONE,
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0)
+
+            val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+            eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], outputSurface, intArrayOf(EGL14.EGL_NONE), 0)
+            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+
+            val texIds = IntArray(1)
+            GLES20.glGenTextures(1, texIds, 0)
+            textureId = texIds[0]
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+            GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR.toFloat())
+            GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR.toFloat())
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+            surfaceTexture = SurfaceTexture(textureId)
+            surfaceTexture.setOnFrameAvailableListener(this)
+
+            val vs = compileShader(
+                GLES20.GL_VERTEX_SHADER,
+                """
+                attribute vec4 aPos;
+                attribute vec4 aTex;
+                uniform mat4 uStMatrix;
+                varying vec2 vTex;
+                void main() {
+                    gl_Position = aPos;
+                    vTex = (uStMatrix * aTex).xy;
+                }
+                """.trimIndent(),
+            )
+            val fs = compileShader(
+                GLES20.GL_FRAGMENT_SHADER,
+                """
+                #extension GL_OES_EGL_image_external : require
+                precision mediump float;
+                varying vec2 vTex;
+                uniform samplerExternalOES sTex;
+                void main() {
+                    gl_FragColor = texture2D(sTex, vTex);
+                }
+                """.trimIndent(),
+            )
+            program = GLES20.glCreateProgram()
+            GLES20.glAttachShader(program, vs)
+            GLES20.glAttachShader(program, fs)
+            GLES20.glLinkProgram(program)
+            aPosHandle = GLES20.glGetAttribLocation(program, "aPos")
+            aTexHandle = GLES20.glGetAttribLocation(program, "aTex")
+            uStMatrixHandle = GLES20.glGetUniformLocation(program, "uStMatrix")
+
+            val verts = floatArrayOf(
+                -1f, -1f,
+                1f, -1f,
+                -1f, 1f,
+                1f, 1f,
+            )
+            quadVertices = ByteBuffer.allocateDirect(verts.size * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+                    put(verts); position(0)
+                }
+
+            // Display-space corners (GL y=0 is bottom, cropTop is from top -> y = 1 - cropTop)
+            val u0 = cropLeft
+            val u1 = cropLeft + cropW
+            val vBottom = 1f - (cropTop + cropH)
+            val vTop = 1f - cropTop
+
+            val corners = arrayOf(
+                u0 to vBottom,
+                u1 to vBottom,
+                u0 to vTop,
+                u1 to vTop,
+            )
+            // Inverse-rotate display UVs back into raw decoder buffer coordinates
+            val tex = FloatArray(8)
+            for (i in 0 until 4) {
+                val (du, dv) = corners[i]
+                val (ru, rv) = when (rotationDeg % 360) {
+                    90 -> (1f - dv) to du
+                    180 -> (1f - du) to (1f - dv)
+                    270 -> dv to (1f - du)
+                    else -> du to dv
+                }
+                tex[i * 2] = ru
+                tex[i * 2 + 1] = rv
+            }
+            quadTexCoords = ByteBuffer.allocateDirect(tex.size * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+                    put(tex); position(0)
+                }
+        }
+
+        override fun onFrameAvailable(st: SurfaceTexture) {
+            synchronized(frameLock) {
+                frameAvailable = true
+                frameLock.notifyAll()
+            }
+        }
+
+        fun awaitNewFrame(): Boolean {
+            synchronized(frameLock) {
+                val deadline = System.currentTimeMillis() + 2500L
+                while (!frameAvailable) {
+                    val rem = deadline - System.currentTimeMillis()
+                    if (rem <= 0L) return false
+                    frameLock.wait(rem)
+                }
+                frameAvailable = false
+            }
+            surfaceTexture.updateTexImage()
+            surfaceTexture.getTransformMatrix(stMatrix)
+            return true
+        }
+
+        fun drawFrame(ptsNs: Long) {
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+
+            GLES20.glEnableVertexAttribArray(aPosHandle)
+            GLES20.glVertexAttribPointer(aPosHandle, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
+            GLES20.glEnableVertexAttribArray(aTexHandle)
+            GLES20.glVertexAttribPointer(aTexHandle, 2, GLES20.GL_FLOAT, false, 0, quadTexCoords)
+            GLES20.glUniformMatrix4fv(uStMatrixHandle, 1, false, stMatrix, 0)
+
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        }
+
+        fun release() {
+            runCatching { surfaceTexture.release() }
+            if (eglDisplay !== EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                EGL14.eglDestroyContext(eglDisplay, eglContext)
+                EGL14.eglTerminate(eglDisplay)
+            }
+            eglDisplay = EGL14.EGL_NO_DISPLAY
+            eglContext = EGL14.EGL_NO_CONTEXT
+            eglSurface = EGL14.EGL_NO_SURFACE
+        }
+
+        private fun compileShader(type: Int, src: String): Int {
+            val s = GLES20.glCreateShader(type)
+            GLES20.glShaderSource(s, src)
+            GLES20.glCompileShader(s)
+            return s
+        }
+    }
+}
