@@ -22,6 +22,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.text.Editable
 import android.text.TextWatcher
@@ -40,8 +41,10 @@ import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.lang.ref.WeakReference
 import java.lang.reflect.Modifier
 import java.net.HttpURLConnection
@@ -95,6 +98,9 @@ object MessengerInstants {
 
     @Volatile
     private var composerRootRef: WeakReference<ViewGroup>? = null
+
+    @Volatile
+    private var captionViewRef: WeakReference<Any>? = null
 
     @Volatile
     private var appContext: Context? = null
@@ -371,6 +377,7 @@ object MessengerInstants {
             val capCls = XposedHelpers.findClass(CAPTION_VIEW, cl)
             XposedBridge.hookAllMethods(capCls, "A08", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
+                    captionViewRef = WeakReference(param.thisObject)
                     val s = param.args.firstOrNull() as? String ?: return
                     if (s.isNotBlank()) {
                         savedCaption = s
@@ -453,6 +460,9 @@ object MessengerInstants {
         for (delay in longArrayOf(150L, 450L)) {
             handler.postDelayed({
                 try {
+                    captionViewRef?.get()?.let { cv ->
+                        XposedHelpers.callMethod(cv, "A08", cap)
+                    }
                     val root = composerRootRef?.get() ?: return@postDelayed
                     val et = findCaptionEditText(root) ?: return@postDelayed
                     if (et.text.isNullOrBlank()) {
@@ -675,7 +685,22 @@ object MessengerInstants {
             }
         }
 
-        // Fallback: capture video data sources while View-Once viewer is active
+        // Fallback: capture video data sources (HeroPlayer/ExoPlayer opens decrypted MP4 files via FileInputStream/RandomAccessFile/PFD)
+        val mp4FileHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (!ephemeralActive || !HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                val f = when (val arg = param.args.firstOrNull()) {
+                    is File -> arg
+                    is String -> File(arg)
+                    else -> null
+                } ?: return
+                captureMp4IfValid(f)
+            }
+        }
+        try { XposedBridge.hookAllConstructors(FileInputStream::class.java, mp4FileHook) } catch (_: Throwable) {}
+        try { XposedBridge.hookAllConstructors(RandomAccessFile::class.java, mp4FileHook) } catch (_: Throwable) {}
+        try { XposedBridge.hookAllMethods(ParcelFileDescriptor::class.java, "open", mp4FileHook) } catch (_: Throwable) {}
+
         for (cls in listOf(MediaPlayer::class.java, MediaMetadataRetriever::class.java, MediaExtractor::class.java)) {
             try {
                 XposedBridge.hookAllMethods(cls, "setDataSource", object : XC_MethodHook() {
@@ -717,6 +742,40 @@ object MessengerInstants {
                 })
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    private val inMp4Check = ThreadLocal<Boolean>()
+
+    private fun captureMp4IfValid(f: File) {
+        if (inMp4Check.get() == true) return
+        inMp4Check.set(true)
+        try {
+            if (f.name == "gsf_vo_video.mp4" || f.name == "gsf_instant_pick.bin") return
+            if (!f.exists() || !f.isFile) return
+            val len = f.length()
+            if (len < 30_000L || len > 150_000_000L) return
+            val hdr = ByteArray(12)
+            RandomAccessFile(f, "r").use { raf ->
+                if (raf.read(hdr) < 12) return
+            }
+            // ISO Base Media / MP4 magic: bytes 4..7 == "ftyp"
+            if (hdr[4] == 'f'.code.toByte() && hdr[5] == 't'.code.toByte() && hdr[6] == 'y'.code.toByte() && hdr[7] == 'p'.code.toByte()) {
+                val ctx = appContext
+                if (ctx != null) {
+                    val copy = File(ctx.cacheDir, "gsf_vo_video.mp4")
+                    if (copy.length() != len) {
+                        f.copyTo(copy, overwrite = true)
+                    }
+                    lastEphemeralVideoUrl = copy.absolutePath
+                } else {
+                    lastEphemeralVideoUrl = f.absolutePath
+                }
+                XposedBridge.log("${Resolver.TAG}: captured view-once MP4 (${len}B) from ${f.name}")
+            }
+        } catch (_: Throwable) {
+        } finally {
+            inMp4Check.set(false)
         }
     }
 
