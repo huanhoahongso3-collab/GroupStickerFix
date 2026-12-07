@@ -87,7 +87,7 @@ Meta's internal name for **Instants** (*Ảnh tức thì*) is **`quicksnap`**.
   - Recents/Archive card viewer: `com.facebook.messaging.quicksnap.consumption.archive.cardviewer.MsgrQuicksnapArchiveCardLazyListFragment`
   - Media model: `com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia`
   - Media type enum: `com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMediaType` (ordinal `1` = video)
-- **Vault storage:** `InstantsVault` hooks `MsgrQuicksnapMedia` construction (and active viewer media) to automatically download the original media bytes into `filesDir/gsf_instants_vault/` with an `index.json` manifest, so Instants survive being watched, 24h expiry, or sender deletion. The Vault button sits next to Download in the viewer and opens `InstantsVaultDialog`.
+- **Vault storage:** `InstantsVault` hooks `MsgrQuicksnapMedia` construction (filtering out the user's own `Archive`/`SendCard`/`creation`/`Recap` call stacks and `< 8 KB` thumbnails) and active viewer media to automatically download other people's original media bytes into `filesDir/gsf_instants_vault/` with an `index.json` manifest (including sender name extracted structurally from the `ThreadKey`-bearing wrapper), so Instants survive being watched, 24h expiry, or sender deletion. The Vault button appears on `MsgrQuicksnapViewerFragment`, `MsgrQuicksnapComposerFragment`, `MsgrQuicksnapArchiveCardLazyListFragment`, and `MsgrQuicksnapArchiveGridFragment`, opening `InstantsVaultDialog`.
 - **How to re-find if renamed:**
   ```bash
   grep -rn "quicksnap_viewer\|quicksnap_archive\|quicksnap_" smali_out/
