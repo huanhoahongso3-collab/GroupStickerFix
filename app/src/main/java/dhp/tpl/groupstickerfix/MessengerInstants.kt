@@ -49,6 +49,7 @@ object MessengerInstants {
     private const val VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment"
     private const val ARCHIVE_VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.archive.cardviewer.MsgrQuicksnapArchiveCardLazyListFragment"
     private const val COMPOSER_FRAG = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragment"
+    private const val CAPTURE_PREPARER = "com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapCapturePreparerImpl"
     private const val UPLOAD_STEP = "com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapUploadStep"
     private const val PUBLISH_REMOTE = "com.facebook.messaging.quicksnap.creation.engine.datasource.MsgrQuicksnapSendPublishRemoteDataSourceImpl"
     private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
@@ -285,6 +286,48 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: Activity.onActivityResult hook failed: $t")
         }
 
+        // Primary swap: MsgrQuicksnapCapturePreparerImpl.A00 (BEFORE Messenger renders frame + corner-arc caption!)
+        try {
+            val prepCls = XposedHelpers.findClass(CAPTURE_PREPARER, cl)
+            XposedBridge.hookAllMethods(prepCls, "A00", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                    val src = pendingGalleryFile ?: return
+                    if (System.currentTimeMillis() - pendingSince > PENDING_TTL_MS) {
+                        pendingGalleryFile = null
+                        clearGalleryPreview()
+                        return
+                    }
+                    val sdA = param.args.firstOrNull() ?: return
+                    try {
+                        val list = XposedHelpers.callMethod(sdA, "Fz9") as? Iterable<*> ?: return
+                        var swapped = false
+                        for (rck in list) {
+                            if (rck == null) continue
+                            val uri = objField(rck, "A01") as? Uri ?: continue
+                            val path = uri.path ?: continue
+                            val rawFile = File(path)
+                            if (swapUploadFile(rawFile, src)) {
+                                swapped = true
+                                XposedBridge.log("${Resolver.TAG}: replaced Instant preparer input ${rawFile.name} with gallery photo (caption & frame preserved)")
+                            }
+                        }
+                        if (swapped) {
+                            pendingGalleryFile = null
+                            clearGalleryPreview()
+                            toastMain("Instant prepared from gallery photo")
+                        }
+                    } catch (t: Throwable) {
+                        XposedBridge.log("${Resolver.TAG}: preparer swap failed: $t")
+                    }
+                }
+            })
+            XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants capture preparer")
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapCapturePreparerImpl hook failed: $t")
+        }
+
+        // Fallback swap: MsgrQuicksnapUploadStep.A00 (only if preparer did not consume pendingGalleryFile)
         try {
             val upCls = XposedHelpers.findClass(UPLOAD_STEP, cl)
             XposedBridge.hookAllMethods(upCls, "A00", object : XC_MethodHook() {
