@@ -24,9 +24,15 @@ Keyboard commits (source 2) and clipboard pastes (source 1) arrive in one method
 - leaves other keyboard images (JPEG, ...) exactly as Zalo handles them.
 
 ## Settings and extra tweaks
-Open the module app (or its entry in LSPosed) to switch each tweak on or off; changes are read live by the hooked apps.
+Open the module app (or its entry in LSPosed) to switch each tweak on or off independently; changes are committed synchronously and read live by the hooked apps (with a System / Light / Dark theme toggle in the footer).
+- **Messenger: stickers in groups** - send keyboard / pasted stickers as stickers in group chats.
 - **Messenger: multi-select Google Photos** - the Photos picker is asked for several items; two or more are sent straight to the chat without the edit screen (one photo still opens the editor). Zalo already supports this.
-- **Messenger / Zalo: Android photo picker** - the chat image button opens Android's own photo picker (single or multiple) instead of the app's gallery. Messenger sends the picks directly; Zalo receives them like dropped images.
+- **Messenger / Zalo: Android photo picker** - the chat image button opens Android's own photo picker (photos and videos, single or multiple) instead of the app's gallery. Messenger sends the picks directly; Zalo receives them like dropped images.
+- **Messenger: download Instants** - adds a system download button in the Instant viewer and Recents/Archive to save the photo/video directly to Pictures/Movies.
+- **Messenger: upload Instant from gallery** - adds a gallery button in the Instant camera; shows a live preview overlay over the camera, swaps the uploaded file at Messenger's upload step, and renders Messenger's native read-only corner-arc caption (without the `×` delete button) onto the gallery photo.
+- **Messenger: download View-Once media** - adds a download button in chat View-Once viewers to save both original View-Once photos and decrypted View-Once videos.
+
+For maintaining or re-finding Messenger hooks in smali after major app rewrites, see [MESSENGER_HOOKS.md](MESSENGER_HOOKS.md).
 
 ## Install
 1. Download `GroupStickerFix.apk` from [Releases](../../releases) (or the Actions artifact) and install it.

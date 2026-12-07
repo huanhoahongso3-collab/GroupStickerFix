@@ -1,0 +1,156 @@
+# Re-finding Messenger Hooks in Smali
+
+`GroupStickerFix` uses **DexKit** and **structural reflection** (matching by stable strings, parameter/return types, and Android SDK APIs) so hooks keep working across Messenger updates.
+
+If a future Messenger update renames an unobfuscated class, changes a method signature, or moves a feature so DexKit / reflection can no longer match it, follow this guide to re-find every Messenger hook in smali.
+
+---
+
+## 1. Pull Messenger APK & Extract DEX Files
+
+```bash
+# Find and pull base.apk from the device
+APK_PATH=$(adb shell pm path com.facebook.orca | head -n1 | cut -d: -f2 | tr -d '\r')
+adb pull "$APK_PATH" messenger.apk
+
+# Extract only the DEX files
+mkdir -p dex && unzip -q messenger.apk 'classes*.dex' -d dex
+```
+
+### Fast DEX Class Locator (Python)
+Instead of decompiling all 20+ DEX files at once, locate which `classesN.dex` defines a class:
+
+```python
+import struct, glob
+
+def uleb(d, p):
+    r = s = 0
+    while True:
+        b = d[p]; p += 1; r |= (b & 0x7f) << s
+        if not (b & 0x80): break
+        s += 7
+    return r, p
+
+def find_classes(substr):
+    for f in sorted(glob.glob("dex/classes*.dex")):
+        d = open(f, "rb").read()
+        _, so = struct.unpack_from("<II", d, 56)
+        _, to = struct.unpack_from("<II", d, 64)
+        cz, co = struct.unpack_from("<II", d, 96)
+        gs = lambda i: (lambda p: d[p:d.find(b"\0", p)].decode("utf8", "ignore"))(uleb(d, struct.unpack_from("<I", d, so + i * 4)[0])[1])
+        for i in range(cz):
+            c = gs(struct.unpack_from("<I", d, to + struct.unpack_from("<I", d, co + i * 32)[0] * 4)[0])
+            if substr.lower() in c.lower():
+                print(f, c)
+```
+
+### Disassemble Only the Target DEX with `apktool`
+`apktool` requires the DEX inside an archive to be named `classes.dex` alongside `AndroidManifest.xml`:
+
+```bash
+unzip -q messenger.apk AndroidManifest.xml
+mkdir -p tmp_apk && cp dex/classes11.dex tmp_apk/classes.dex && cp AndroidManifest.xml tmp_apk/
+(cd tmp_apk && zip -q ../target.apk classes.dex AndroidManifest.xml)
+apktool d -r -f --no-debug-info -o smali_out target.apk
+```
+
+---
+
+## 2. Hook Reference & How to Re-find Each One
+
+### A. Group Stickers (`MessengerHook.kt`)
+- **What it hooks:** The keyboard-content handler that checks `ThreadKey.isOneToOne()` (obfuscated `A1H()`/`A1G()`).
+- **DexKit fingerprint:** Look for the method referencing `"image/gif"` / `"image/webp"` / `InputContentInfoCompat` that calls a 0-arg `Boolean` method on `ThreadKey`.
+- **Smali search:**
+  ```bash
+  grep -rn "Lcom/facebook/messaging/model/threadkey/ThreadKey;->" smali_out/
+  ```
+  Look for the `ThreadKey` method that returns `true` for `ONE_TO_ONE` / `ENCRYPTED_ONE_TO_ONE` and `false` for `GROUP`.
+
+---
+
+### B. Multi-Select Google Photos & Native Photo Picker (`MessengerMedia.kt`, `MessengerNativePicker.kt`)
+- **What it hooks:**
+  - `Intent.ACTION_GET_CONTENT` / `ACTION_PICK` launcher to add `EXTRA_ALLOW_MULTIPLE = true`.
+  - The chat gallery button click listener (`MessengerNativePicker.kt`) and the `MediaResource` send method.
+- **Smali search:**
+  ```bash
+  grep -rn "android.intent.action.GET_CONTENT\|android.intent.extra.ALLOW_MULTIPLE" smali_out/
+  ```
+
+---
+
+### C. Instants Download (`MessengerInstants.kt`)
+Meta's internal name for **Instants** (*Ảnh tức thì*) is **`quicksnap`**.
+- **Target classes:**
+  - Viewer: `com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment`
+  - Recents/Archive card viewer: `com.facebook.messaging.quicksnap.consumption.archive.cardviewer.MsgrQuicksnapArchiveCardLazyListFragment`
+  - Media model: `com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia`
+  - Media type enum: `com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMediaType` (ordinal `1` = video)
+- **How to re-find if renamed:**
+  ```bash
+  grep -rn "quicksnap_viewer\|quicksnap_archive\|quicksnap_" smali_out/
+  ```
+  In `MsgrQuicksnapMedia`, check `String` fields for `scontent` / `fbcdn` (photo URL) and `.mp4` (video URL). Note that Meta's server currently serves only one image URL per Instant in `MsgrQuicksnapMedia`.
+
+---
+
+### D. Instants Gallery Upload & Corner-Arc Caption (`MessengerInstants.kt`)
+We **do not** hook camera capture. Instead, we let Messenger capture normally and swap the JPEG file right before Messenger uploads it.
+
+- **Target classes & methods:**
+  1. **Composer UI:** `com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragment`
+     - Hook `onViewCreated` to add the gallery button and overlay the picked photo on top of the camera `TextureView`/`SurfaceView`.
+     - Because `MsgrQuicksnapComposerFragment` does not override `onActivityResult`, hook `android.app.Activity.onActivityResult`.
+  2. **Upload step:** `com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapUploadStep`
+     - **Structural signature:** The `public static` method whose parameters include `(MsgrQuicksnapUploadStep, String, long, boolean)` and a `Function0` wrapper holding the `java.io.File` under `<cask>/sends/<uuid>.media`.
+     - **Smali search if moved:**
+       ```bash
+       grep -rn '"sends"\|MsgrQuicksnapUploadRecord' smali_out/
+       ```
+       Trace where the `File` inside `"sends"` is passed into the upload step.
+  3. **Corner-arc caption view & static drawable factory:**
+     - View: `com.facebook.messaging.quicksnap.creation.ui.MsgrQuicksnapCornerArcCaptionView`
+       - Any 1-arg `(String) -> Unit` method receives the user's caption text.
+       - Holds a `Drawable` field (obfuscated `LX/QQT;`) that draws curved corner-arc text via `Canvas.drawTextOnPath`.
+     - **Static read-only factory (no `×` delete button):**
+       - On that `Drawable` class, look for the `public static` method with signature `(Context, Typeface, String, int) -> Drawable`. It passes `null` for the close-button icon and sets the read-only flag (`true`).
+     - **Smali search if renamed:**
+       ```bash
+       grep -rn "drawTextOnPath" smali_out/
+       ```
+       Look for the `Drawable` subclass calling `Canvas.drawTextOnPath` and check its static factory method `(Context, Typeface, String, int)`.
+  4. **GraphQL publish (clears `savedCaption`):**
+     - `com.facebook.messaging.quicksnap.creation.engine.datasource.MsgrQuicksnapSendPublishRemoteDataSourceImpl`
+     - **DexKit fingerprint:** Method using strings `"caption"`, `"audience_id"`, `"media_id"`.
+
+---
+
+### E. View-Once Photos & Videos in Chat (`MessengerInstants.kt`)
+- **Target viewer fragments:**
+  - `com.facebook.messaging.media.viewer.fragment.mediaview.MediaViewFragment` (used by modern E2EE/Armadillo View-Once in chat)
+  - `com.facebook.messaging.media.ephemeralmedia.viewer.EphemeralMediaViewerFragment` (legacy ephemeral viewer)
+  - Attach the download button to `dialog.window.decorView` (a `FrameLayout`) when `getDialog() != null`, otherwise `getView()`.
+- **How media is captured (version-independent Android SDK hooks):**
+  - **View-Once Photos:**
+    1. Dynamically inspects `MediaMessageItem` fields on the fragment -> calls 0-arg methods returning `Uri`, `MediaResource`, or `Message`.
+    2. Fallback: hooks `BaseCanvas` / `BaseRecordingCanvas` / `Canvas.drawBitmap` and `ImageDecoder.decodeBitmap` while the viewer is open, keeping the largest non-screen-sized bitmap.
+  - **View-Once Videos:**
+    - Messenger plays E2EE View-Once videos via HeroPlayer/ExoPlayer, which opens the decrypted local MP4 directly.
+    - While the viewer is active (`ephemeralActive == true`), hooks `FileInputStream`, `RandomAccessFile`, and `ParcelFileDescriptor.open`, checks bytes `4..7 == "ftyp"` (ISO BMFF / MP4 header), and caches a copy (`gsf_vo_video.mp4`) immediately.
+- **Smali search if viewer fragment is renamed:**
+  ```bash
+  grep -rn "EphemeralMediaData\|MediaMessageItem" smali_out/
+  ```
+
+---
+
+## 3. Debugging Live Hooks via LSPosed Logs
+
+On a rooted device with LSPosed / Vector:
+
+```bash
+adb shell "su -c 'ls -t /data/adb/lspd/log/modules_*.log | head -n 1 | xargs grep GroupStickerFix | tail -n 40'"
+```
+
+Every hook in `GroupStickerFix` logs its resolved class/method names on Messenger startup (`[messenger] hooked ...`) and any errors under `GroupStickerFix:`.

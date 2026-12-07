@@ -12,7 +12,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
-import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.media.ExifInterface
@@ -28,6 +28,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.text.Editable
+import android.text.TextPaint
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.SurfaceView
@@ -49,11 +50,19 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.IdentityHashMap
 
+/**
+ * Messenger Instants (download + gallery upload with native corner-arc caption) and
+ * View-Once photo/video download in chat.
+ *
+ * Uses DexKit and structural reflection (field/method types and signatures) rather than
+ * hardcoded obfuscated names so hooks survive Messenger updates.
+ */
 object MessengerInstants {
     private const val VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment"
     private const val ARCHIVE_VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.archive.cardviewer.MsgrQuicksnapArchiveCardLazyListFragment"
@@ -63,8 +72,12 @@ object MessengerInstants {
     private const val PUBLISH_REMOTE = "com.facebook.messaging.quicksnap.creation.engine.datasource.MsgrQuicksnapSendPublishRemoteDataSourceImpl"
     private const val CAPTION_VIEW = "com.facebook.messaging.quicksnap.creation.ui.MsgrQuicksnapCornerArcCaptionView"
     private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
+    private const val MEDIA_TYPE = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMediaType"
     private const val EPHEMERAL_FRAG = "com.facebook.messaging.media.ephemeralmedia.viewer.EphemeralMediaViewerFragment"
     private const val MEDIA_VIEW_FRAG = "com.facebook.messaging.media.viewer.fragment.mediaview.MediaViewFragment"
+    private const val MEDIA_MSG_ITEM = "com.facebook.messaging.photos.service.MediaMessageItem"
+    private const val MEDIA_RESOURCE = "com.facebook.ui.media.attachments.model.MediaResource"
+    private const val MESSAGE_CLASS = "com.facebook.messaging.model.messages.Message"
     private const val BTN_TAG = "gsf_instants_dl"
     private const val EPHEMERAL_BTN_TAG = "gsf_ephemeral_dl"
     private const val UPLOAD_BTN_TAG = "gsf_instants_ul"
@@ -106,23 +119,22 @@ object MessengerInstants {
     private var captionViewRef: WeakReference<Any>? = null
 
     @Volatile
+    private var captionSetterMethod: Method? = null
+
+    @Volatile
     private var appContext: Context? = null
 
-    fun install(lpparam: XC_LoadPackage.LoadPackageParam, @Suppress("UNUSED_PARAMETER") modulePath: String) {
-        val cl = lpparam.classLoader
+    private val inMp4Check = ThreadLocal<Boolean>()
 
+    fun install(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        val cl = lpparam.classLoader
         installInstantsDownload(cl)
-        installInstantsUpload(cl)
+        installInstantsUpload(lpparam, modulePath)
         installViewOnce(cl)
     }
 
     // ------------------------------------------------------------------------------------------
     // Instants: download (Viewer + Recents/Archive)
-    //
-    // MsgrQuicksnapMedia fields (verified in smali):
-    //   A02: MsgrQuicksnapMediaType (ordinal 1 = A04 = VIDEO)
-    //   A0B: original video URL
-    //   A0A: original photo URL (A09 fallback; A08/A07/A05 are preview/frame/secondary)
     // ------------------------------------------------------------------------------------------
 
     private fun installInstantsDownload(cl: ClassLoader) {
@@ -164,44 +176,39 @@ object MessengerInstants {
     }
 
     private fun pickQuicksnapOriginalUrl(frag: Any): String? {
-        // 1. Direct path on MsgrQuicksnapViewerFragment: A0Z (X.Qll) -> A01 (X.Lc3) -> A01 (MsgrQuicksnapMedia)
-        try {
-            val qll = objField(frag, "A0Z")
-            val lc3 = if (qll != null) objField(qll, "A01") else null
-            val media = if (lc3 != null) objField(lc3, "A01") else null
-            if (media != null && media.javaClass.name == MEDIA_MODEL) {
-                extractOriginalFromMediaModel(media)?.let { return it }
-            }
-        } catch (_: Throwable) {
-        }
-
-        // 2. Walk fragment fields (covers ArchiveCardLazyListFragment and any alternate state holder)
         val found = findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
-        if (found != null) {
-            extractOriginalFromMediaModel(found)?.let { return it }
-        }
-
-        // 3. Fallback to most recently constructed MsgrQuicksnapMedia
-        lastQuicksnapMedia?.let { media ->
-            extractOriginalFromMediaModel(media)?.let { return it }
-        }
-        return null
+            ?: lastQuicksnapMedia
+            ?: return null
+        return extractOriginalFromMediaModel(found)
     }
 
     private fun extractOriginalFromMediaModel(media: Any): String? {
-        val type = objField(media, "A02") as? Enum<*>
-        val isVideo = type?.ordinal == 1
-        val a0b = stringField(media, "A0B")?.takeIf { it.isNotBlank() }
-        val a0a = stringField(media, "A0A")?.takeIf { it.isNotBlank() }
-        val a09 = stringField(media, "A09")?.takeIf { it.isNotBlank() }
-        val chosen = if (isVideo && a0b != null && isUrlOrPath(a0b)) {
-            a0b
-        } else {
-            listOfNotNull(a0a, a09, a0b).firstOrNull { isUrlOrPath(it) }
+        var isVideo = false
+        val urls = mutableListOf<String>()
+        for (f in media.javaClass.declaredFields) {
+            if (Modifier.isStatic(f.modifiers)) continue
+            try {
+                f.isAccessible = true
+                val v = f.get(media) ?: continue
+                if (v is Enum<*> && v.javaClass.name == MEDIA_TYPE) {
+                    isVideo = v.ordinal == 1 || v.name.contains("VIDEO", ignoreCase = true)
+                } else if (v is String && isUrlOrPath(v)) {
+                    urls.add(v)
+                }
+            } catch (_: Throwable) {
+            }
         }
-        XposedBridge.log(
-            "${Resolver.TAG}: quicksnap media type=${type?.name} A0A=${a0a?.take(80)} A09=${a09?.take(80)} A0B=${a0b?.take(80)} -> chosen=${chosen?.take(80)}",
-        )
+        val chosen = if (isVideo) {
+            urls.firstOrNull { it.substringBefore('?').lowercase().endsWith(".mp4") }
+                ?: urls.lastOrNull()
+        } else {
+            urls.firstOrNull { u ->
+                val l = u.lowercase()
+                (l.contains("scontent") || l.contains("fbcdn")) &&
+                    !l.contains("thumb") && !l.contains("preview") && !l.contains("frame")
+            } ?: urls.firstOrNull()
+        }
+        XposedBridge.log("${Resolver.TAG}: quicksnap media isVideo=$isVideo urls=${urls.size} -> chosen=${chosen?.take(80)}")
         return chosen
     }
 
@@ -237,10 +244,13 @@ object MessengerInstants {
     }
 
     // ------------------------------------------------------------------------------------------
-    // Instants: upload a gallery photo + replace camera preview for smooth animation
+    // Instants: upload a gallery photo + camera preview + clean native corner-arc caption
     // ------------------------------------------------------------------------------------------
 
-    private fun installInstantsUpload(cl: ClassLoader) {
+    private fun installInstantsUpload(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        val cl = lpparam.classLoader
+
+        // Composer UI: add gallery button, watch caption, restore on resume
         try {
             val compCls = XposedHelpers.findClass(COMPOSER_FRAG, cl)
             XposedBridge.hookAllMethods(compCls, "onViewCreated", object : XC_MethodHook() {
@@ -271,6 +281,7 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapComposerFragment hook failed: $t")
         }
 
+        // Gallery picker result
         try {
             XposedBridge.hookAllMethods(Activity::class.java, "onActivityResult", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
@@ -302,122 +313,90 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: Activity.onActivityResult hook failed: $t")
         }
 
-        // Primary swap: MsgrQuicksnapCapturePreparerImpl.A00 (BEFORE Messenger renders frame + corner-arc caption!)
-        try {
-            val prepCls = XposedHelpers.findClass(CAPTURE_PREPARER, cl)
-            XposedBridge.hookAllMethods(prepCls, "A00", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
-                    val src = pendingGalleryFile ?: return
-                    if (System.currentTimeMillis() - pendingSince > PENDING_TTL_MS) {
-                        pendingGalleryFile = null
-                        clearGalleryPreview()
-                        return
-                    }
-                    val sdA = param.args.firstOrNull() ?: return
-                    try {
-                        val list = XposedHelpers.callMethod(sdA, "Fz9") as? Iterable<*> ?: return
-                        var swapped = false
-                        for (rck in list) {
-                            if (rck == null) continue
-                            val uri = objField(rck, "A01") as? Uri ?: continue
-                            val path = uri.path ?: continue
-                            val rawFile = File(path)
-                            if (swapUploadFile(rawFile, src)) {
-                                swapped = true
-                                XposedBridge.log("${Resolver.TAG}: replaced Instant preparer input ${rawFile.name} with gallery photo (caption & frame preserved)")
-                            }
-                        }
-                        if (swapped) {
-                            pendingGalleryFile = null
-                            clearGalleryPreview()
-                            toastMain("Instant prepared from gallery photo")
-                        }
-                    } catch (t: Throwable) {
-                        XposedBridge.log("${Resolver.TAG}: preparer swap failed: $t")
-                    }
-                }
-            })
-            XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants capture preparer")
-        } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapCapturePreparerImpl hook failed: $t")
-        }
-
-        // Fallback swap: MsgrQuicksnapUploadStep.A00 (only if preparer did not consume pendingGalleryFile)
+        // Upload step: resolve static upload method structurally by parameter types (no hardcoded "A00")
         try {
             val upCls = XposedHelpers.findClass(UPLOAD_STEP, cl)
-            XposedBridge.hookAllMethods(upCls, "A00", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
-                    val src = pendingGalleryFile ?: return
-                    if (System.currentTimeMillis() - pendingSince > PENDING_TTL_MS) {
-                        pendingGalleryFile = null
-                        clearGalleryPreview()
-                        return
-                    }
-                    val target = findUploadFile(param.args) ?: return
-                    try {
-                        if (swapUploadFile(target, src)) {
+            val uploadMethod = upCls.declaredMethods.firstOrNull { m ->
+                Modifier.isStatic(m.modifiers) &&
+                    m.parameterTypes.any { it == upCls } &&
+                    m.parameterTypes.any { it == String::class.java } &&
+                    m.parameterTypes.any { it == Long.TYPE } &&
+                    m.parameterTypes.any { it == Boolean.TYPE }
+            }
+            if (uploadMethod != null) {
+                XposedBridge.hookMethod(uploadMethod, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                        val src = pendingGalleryFile ?: return
+                        if (System.currentTimeMillis() - pendingSince > PENDING_TTL_MS) {
                             pendingGalleryFile = null
                             clearGalleryPreview()
-                            XposedBridge.log("${Resolver.TAG}: replaced Instant upload file ${target.name} with gallery photo")
-                            toastMain("Instant sent from gallery photo")
-                        } else {
-                            XposedBridge.log("${Resolver.TAG}: upload file ${target.name} is not a photo, left untouched")
+                            return
                         }
-                    } catch (t: Throwable) {
-                        XposedBridge.log("${Resolver.TAG}: replacing upload file failed: $t")
+                        val target = findUploadFile(param.args) ?: return
+                        try {
+                            if (swapUploadFile(target, src)) {
+                                pendingGalleryFile = null
+                                clearGalleryPreview()
+                                XposedBridge.log("${Resolver.TAG}: replaced Instant upload file ${target.name} with gallery photo")
+                                toastMain("Instant sent from gallery photo")
+                            }
+                        } catch (t: Throwable) {
+                            XposedBridge.log("${Resolver.TAG}: replacing upload file failed: $t")
+                        }
                     }
-                }
-            })
-            XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants upload step")
+                })
+                XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants upload step (${uploadMethod.name})")
+            } else {
+                XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapUploadStep static upload method not found")
+            }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapUploadStep hook failed: $t")
         }
 
-        // Capture caption from MsgrQuicksnapCornerArcCaptionView.A08(String)
+        // Capture caption from MsgrQuicksnapCornerArcCaptionView: hook all 1-arg (String) void methods
         try {
             val capCls = XposedHelpers.findClass(CAPTION_VIEW, cl)
-            XposedBridge.hookAllMethods(capCls, "A08", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    captionViewRef = WeakReference(param.thisObject)
-                    val s = param.args.firstOrNull() as? String ?: return
-                    if (s.isNotBlank()) {
-                        savedCaption = s
-                        savedCaptionSince = System.currentTimeMillis()
-                    }
+            for (m in capCls.declaredMethods) {
+                if (Modifier.isStatic(m.modifiers) || m.isSynthetic) continue
+                if (m.parameterTypes.size == 1 && m.parameterTypes[0] == String::class.java && m.returnType == Void.TYPE) {
+                    XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            captionViewRef = WeakReference(param.thisObject)
+                            captionSetterMethod = m
+                            val s = param.args.firstOrNull() as? String ?: return
+                            if (s.isNotBlank()) {
+                                savedCaption = s
+                                savedCaptionSince = System.currentTimeMillis()
+                            }
+                        }
+                    })
                 }
-            })
+            }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapCornerArcCaptionView hook failed: $t")
         }
 
-        // Preserve caption at GraphQL publish time (X.Qkv.A01 = caption) if Messenger cleared it
+        // Resolve GraphQL publish method via DexKit using stable GraphQL input key strings
         try {
-            val pubCls = XposedHelpers.findClass(PUBLISH_REMOTE, cl)
-            XposedBridge.hookAllMethods(pubCls, "A01", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
-                    val qkv = param.args.firstOrNull() ?: return
-                    try {
-                        val f = qkv.javaClass.getDeclaredField("A01")
-                        f.isAccessible = true
-                        val existing = f.get(qkv) as? String
-                        val cap = savedCaption?.takeIf {
-                            it.isNotBlank() && System.currentTimeMillis() - savedCaptionSince <= PENDING_TTL_MS
-                        }
-                        XposedBridge.log("${Resolver.TAG}: quicksnap publish existingCaption=$existing savedCaption=$cap")
-                        if (existing.isNullOrBlank() && cap != null) {
-                            f.set(qkv, cap)
-                            XposedBridge.log("${Resolver.TAG}: restored Instant caption at publish: $cap")
-                        }
-                        savedCaption = null
-                    } catch (_: Throwable) {
+            Resolver.resolve(lpparam, modulePath, 1, "instants_publish") { bridge ->
+                bridge.findMethod {
+                    matcher {
+                        declaredClass(PUBLISH_REMOTE)
+                        usingStrings("caption", "audience_id", "media_id")
                     }
                 }
-            })
+            }?.firstOrNull()?.let { pubMethod ->
+                XposedBridge.hookMethod(pubMethod, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                        savedCaption = null
+                    }
+                })
+                XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants publish (${pubMethod.name})")
+            }
         } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapSendPublishRemoteDataSourceImpl hook failed: $t")
+            XposedBridge.log("${Resolver.TAG}: Instants publish DexKit resolve failed: $t")
         }
     }
 
@@ -463,8 +442,11 @@ object MessengerInstants {
         for (delay in longArrayOf(150L, 450L)) {
             handler.postDelayed({
                 try {
-                    captionViewRef?.get()?.let { cv ->
-                        XposedHelpers.callMethod(cv, "A08", cap)
+                    val cv = captionViewRef?.get()
+                    val setter = captionSetterMethod
+                    if (cv != null && setter != null) {
+                        setter.isAccessible = true
+                        setter.invoke(cv, cap)
                     }
                     val root = composerRootRef?.get() ?: return@postDelayed
                     val et = findCaptionEditText(root) ?: return@postDelayed
@@ -495,7 +477,6 @@ object MessengerInstants {
                 val camView = findCameraPreviewView(root) ?: return@post
                 val parent = camView.parent as? ViewGroup ?: return@post
 
-                // Decode a screen-sized preview bitmap with EXIF rotation
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, opts)
                 val targetW = camView.width.coerceAtLeast(720)
@@ -624,21 +605,31 @@ object MessengerInstants {
         val scaled = Bitmap.createScaledBitmap(cropped, tw, th, true)
         val outBmp = if (scaled.isMutable) scaled else scaled.copy(Bitmap.Config.ARGB_8888, true)
 
-        // Render Messenger's native corner-arc caption drawable (MsgrQuicksnapCornerArcCaptionView.A06) onto the gallery photo
+        // Render clean non-editable corner-arc caption via static factory (Context, Typeface, String, int) -> Drawable
         try {
             val capView = captionViewRef?.get()
-            val qqt = if (capView != null) objField(capView, "A06") as? Drawable else null
+            val liveDrawable = if (capView != null) findFieldByType(capView, Drawable::class.java) else null
             val cap = savedCaption?.takeIf {
                 it.isNotBlank() && System.currentTimeMillis() - savedCaptionSince <= PENDING_TTL_MS
             }
-            if (qqt != null && cap != null) {
+            if (liveDrawable != null && cap != null) {
                 val ctx = appContext ?: (capView as? View)?.context
-                val tf = (objField(qqt, "A0N") as? android.text.TextPaint)?.typeface
-                val cleanQqt = XposedHelpers.callStaticMethod(qqt.javaClass, "A05", ctx, tf, cap, tw) as? Drawable
-                if (cleanQqt != null) {
-                    cleanQqt.setBounds(0, 0, tw, th)
-                    cleanQqt.draw(Canvas(outBmp))
-                    XposedBridge.log("${Resolver.TAG}: rendered clean static corner-arc caption (QQT.A05): $cap")
+                val tf = findFieldByType(liveDrawable, TextPaint::class.java)?.typeface
+                val factory = liveDrawable.javaClass.declaredMethods.firstOrNull { m ->
+                    Modifier.isStatic(m.modifiers) &&
+                        m.returnType == liveDrawable.javaClass &&
+                        m.parameterTypes.contentEquals(
+                            arrayOf(Context::class.java, Typeface::class.java, String::class.java, Int::class.javaPrimitiveType),
+                        )
+                }
+                if (factory != null) {
+                    factory.isAccessible = true
+                    val cleanDrawable = factory.invoke(null, ctx, tf, cap, tw) as? Drawable
+                    if (cleanDrawable != null) {
+                        cleanDrawable.setBounds(0, 0, tw, th)
+                        cleanDrawable.draw(Canvas(outBmp))
+                        XposedBridge.log("${Resolver.TAG}: rendered clean static corner-arc caption (${factory.name}): $cap")
+                    }
                 }
             }
         } catch (t: Throwable) {
@@ -650,6 +641,25 @@ object MessengerInstants {
             out.flush()
         }
         return true
+    }
+
+    private fun <T> findFieldByType(obj: Any, type: Class<T>): T? {
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                if (type.isAssignableFrom(f.type)) {
+                    try {
+                        f.isAccessible = true
+                        @Suppress("UNCHECKED_CAST")
+                        (f.get(obj) as? T)?.let { return it }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            c = c.superclass
+        }
+        return null
     }
 
     private fun exifRotation(f: File): Float = try {
@@ -710,7 +720,7 @@ object MessengerInstants {
             }
         }
 
-        // Fallback: capture video data sources (HeroPlayer/ExoPlayer opens decrypted MP4 files via FileInputStream/RandomAccessFile/PFD)
+        // Capture decrypted View-Once MP4 files opened by HeroPlayer/ExoPlayer via ISO BMFF "ftyp" header
         val mp4FileHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!ephemeralActive || !HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
@@ -743,7 +753,7 @@ object MessengerInstants {
             }
         }
 
-        // Fallback: largest real photo bitmap drawn while viewer is active
+        // Capture largest real photo bitmap drawn while viewer is active
         val drawHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!ephemeralActive) return
@@ -770,8 +780,6 @@ object MessengerInstants {
         }
     }
 
-    private val inMp4Check = ThreadLocal<Boolean>()
-
     private fun captureMp4IfValid(f: File) {
         if (inMp4Check.get() == true) return
         inMp4Check.set(true)
@@ -784,14 +792,11 @@ object MessengerInstants {
             RandomAccessFile(f, "r").use { raf ->
                 if (raf.read(hdr) < 12) return
             }
-            // ISO Base Media / MP4 magic: bytes 4..7 == "ftyp"
             if (hdr[4] == 'f'.code.toByte() && hdr[5] == 't'.code.toByte() && hdr[6] == 'y'.code.toByte() && hdr[7] == 'p'.code.toByte()) {
                 val ctx = appContext
                 if (ctx != null) {
                     val copy = File(ctx.cacheDir, "gsf_vo_video.mp4")
-                    if (copy.length() != len) {
-                        f.copyTo(copy, overwrite = true)
-                    }
+                    if (copy.length() != len) f.copyTo(copy, overwrite = true)
                     lastEphemeralVideoUrl = copy.absolutePath
                 } else {
                     lastEphemeralVideoUrl = f.absolutePath
@@ -826,50 +831,47 @@ object MessengerInstants {
         val cands = ArrayList<Cand>()
         val seen = IdentityHashMap<Any, Boolean>()
 
-        // 1. MediaViewFragment holds MediaMessageItem in A0j / A0i / A0h, or inside A0g (X.6iZ).A02
+        // 1. Dynamically discover MediaMessageItem fields on MediaViewFragment (no hardcoded field/method names)
         val items = ArrayList<Any>()
-        for (fieldName in listOf("A0j", "A0i", "A0h")) {
-            objField(frag, fieldName)?.let { items.add(it) }
-        }
-        if (items.isEmpty()) {
-            val holder = objField(frag, "A0g")
-            val list = if (holder != null) objField(holder, "A02") as? Iterable<*> else null
-            if (list != null) {
-                for (it in list) if (it != null) items.add(it)
+        var c: Class<*>? = frag.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                if (f.type.name == MEDIA_MSG_ITEM) {
+                    try {
+                        f.isAccessible = true
+                        f.get(frag)?.let { items.add(it) }
+                    } catch (_: Throwable) {
+                    }
+                }
             }
+            c = c.superclass
         }
         for (item in items) {
-            var itemIsVideo = false
-            for (resMethod in listOf("CBW", "DOp")) {
+            for (m in item.javaClass.methods) {
+                if (m.parameterTypes.isNotEmpty() || Modifier.isStatic(m.modifiers)) continue
                 try {
-                    val res = XposedHelpers.callMethod(item, resMethod)
-                    if (res != null) {
-                        if (objField(res, "A0R")?.toString()?.contains("VIDEO", ignoreCase = true) == true) {
-                            itemIsVideo = true
+                    when (m.returnType.name) {
+                        "android.net.Uri" -> {
+                            val u = m.invoke(item) as? Uri ?: continue
+                            val s = u.toString()
+                            if (isUrlOrPath(s)) {
+                                val isVid = s.substringBefore('?').lowercase().endsWith(".mp4")
+                                cands.add(Cand(s, 3_000_000L, isVid))
+                            }
                         }
-                        walkMediaResource(res, itemIsVideo, cands)
+                        MEDIA_RESOURCE -> {
+                            val res = m.invoke(item) ?: continue
+                            walkMediaResource(res, cands)
+                        }
+                        MESSAGE_CLASS -> {
+                            val msg = m.invoke(item) ?: continue
+                            walkMessageAttachments(msg, cands, seen)
+                        }
                     }
                 } catch (_: Throwable) {
                 }
             }
-            for (uriMethod in listOf("Bwu", "DIB")) {
-                try {
-                    val uri = XposedHelpers.callMethod(item, uriMethod) as? Uri
-                    val s = uri?.toString()
-                    if (s != null && isUrlOrPath(s)) {
-                        val isVid = itemIsVideo || s.substringBefore('?').lowercase().endsWith(".mp4")
-                        cands.add(Cand(s, 3_000_000L, isVid))
-                    }
-                } catch (_: Throwable) {
-                }
-            }
-            try {
-                val msg = XposedHelpers.callMethod(item, "CDk")
-                if (msg != null) walkMessageAttachments(msg, cands, seen)
-            } catch (_: Throwable) {
-            }
-            // Fallback: walk the MediaMessageItem implementation itself for any Uri/File/URL fields
-            walkAttachment(item, 0, itemIsVideo, cands, seen)
         }
 
         // 2. EphemeralMediaViewerFragment receives Message in arguments("message_key")
@@ -883,29 +885,27 @@ object MessengerInstants {
         } catch (_: Throwable) {
         }
 
-        // 3. Fallback video source captured from MediaPlayer / MediaExtractor / MediaMetadataRetriever
+        // 3. Captured decrypted MP4 / video data source
         lastEphemeralVideoUrl?.let { v ->
             cands.add(Cand(v, 500_000L, true))
         }
-
-        XposedBridge.log(
-            "${Resolver.TAG}: view-once frag=${frag.javaClass.simpleName} items=${items.size} candidates=" +
-                cands.joinToString(" | ") { "${if (it.video) "V" else "I"}:${it.score}:${it.value.take(120)}" },
-        )
 
         cands.filter { it.video }.maxByOrNull { it.score }?.let { return "VIDEO::" + it.value }
         cands.filter { !it.video }.maxByOrNull { it.score }?.let { return it.value }
         return null
     }
 
-    private fun walkMediaResource(res: Any, isVideoHint: Boolean, out: MutableList<Cand>) {
-        // MediaResource has Uri fields A0D..A0H (A0E is typically the main media URI)
-        for (fn in listOf("A0E", "A0D", "A0F", "A0G", "A0H")) {
-            val u = objField(res, fn) as? Uri ?: continue
-            val s = u.toString()
-            if (!isUrlOrPath(s)) continue
-            val isVid = isVideoHint || s.substringBefore('?').lowercase().endsWith(".mp4")
-            out.add(Cand(s, if (fn == "A0E") 2_000_000L else 1_000_000L, isVid))
+    private fun walkMediaResource(res: Any, out: MutableList<Cand>) {
+        for (f in res.javaClass.declaredFields) {
+            if (Modifier.isStatic(f.modifiers) || f.type != Uri::class.java) continue
+            try {
+                f.isAccessible = true
+                val s = (f.get(res) as? Uri)?.toString() ?: continue
+                if (!isUrlOrPath(s)) continue
+                val isVid = s.substringBefore('?').lowercase().endsWith(".mp4")
+                out.add(Cand(s, 1_500_000L, isVid))
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -965,9 +965,20 @@ object MessengerInstants {
         val cls = o.javaClass
         val n = cls.name
         if (n.endsWith("model.attachment.ImageUrl")) {
-            val w = intField(o, "A00")
-            val h = intField(o, "A01")
-            val u = stringField(o, "A02")
+            var w = 0
+            var h = 0
+            var u: String? = null
+            for (f in cls.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                try {
+                    f.isAccessible = true
+                    when (f.type) {
+                        Int::class.javaPrimitiveType -> if (w == 0) w = f.getInt(o) else h = f.getInt(o)
+                        String::class.java -> u = f.get(o) as? String
+                    }
+                } catch (_: Throwable) {
+                }
+            }
             if (u != null && isUrlOrPath(u)) {
                 out.add(Cand(u, (w.toLong() * h.toLong()).coerceAtLeast(1L), false))
             }
@@ -1007,24 +1018,6 @@ object MessengerInstants {
 
     private fun isUrlOrPath(s: String): Boolean =
         s.startsWith("http://") || s.startsWith("https://") || s.startsWith("file://") || s.startsWith("content://") || s.startsWith("/")
-
-    private fun objField(o: Any, name: String): Any? = try {
-        val f = o.javaClass.getDeclaredField(name)
-        f.isAccessible = true
-        f.get(o)
-    } catch (_: Throwable) {
-        null
-    }
-
-    private fun intField(o: Any, name: String): Int = try {
-        val f = o.javaClass.getDeclaredField(name)
-        f.isAccessible = true
-        f.getInt(o)
-    } catch (_: Throwable) {
-        0
-    }
-
-    private fun stringField(o: Any, name: String): String? = objField(o, name) as? String
 
     private fun toastMain(msg: String) {
         val ctx = appContext ?: return
