@@ -412,24 +412,26 @@ object InstantsVaultDialog {
         viewer.show()
     }
 
-    private fun decodeThumb(file: File, isVideo: Boolean, size: Int): Bitmap? = try {
-        if (!file.exists()) return null
-        if (isVideo) {
-            val mmr = MediaMetadataRetriever()
-            try {
-                mmr.setDataSource(file.absolutePath)
-                mmr.getFrameAtTime(0)
-            } finally {
-                mmr.release()
+    private fun decodeThumb(file: File, isVideo: Boolean, size: Int): Bitmap? {
+        return try {
+            if (!file.exists()) return null
+            if (isVideo) {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(file.absolutePath)
+                    mmr.getFrameAtTime(0)
+                } finally {
+                    mmr.release()
+                }
+            } else {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+                var sample = 1
+                while (opts.outWidth / (sample * 2) >= size && opts.outHeight / (sample * 2) >= size) sample *= 2
+                BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
             }
-        } else {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
-            var sample = 1
-            while (opts.outWidth / (sample * 2) >= size && opts.outHeight / (sample * 2) >= size) sample *= 2
-            BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: Throwable) {
+            null
         }
-    } catch (_: Throwable) {
-        null
     }
 }
