@@ -14,6 +14,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -65,6 +66,7 @@ object InstagramInstants {
     @Volatile private var currentUserId: String? = null
     @Volatile private var currentItem: QuickSnapItem? = null
     @Volatile private var pendingGalleryFile: File? = null
+    @Volatile private var pendingIsVideo: Boolean = false
     @Volatile private var previewBitmap: Bitmap? = null
     @Volatile private var recentSwapFile: File? = null
     @Volatile private var recentSwapAtMs: Long = 0L
@@ -291,7 +293,8 @@ object InstagramInstants {
                 val btn = makeCircleButton(ctx, UPLOAD_BTN_TAG, android.R.drawable.ic_menu_gallery) {
                     try {
                         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                            type = "image/*"
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
                             addCategory(Intent.CATEGORY_OPENABLE)
                         }
                         act.startActivityForResult(intent, REQ_PICK_IG_INSTANT)
@@ -344,18 +347,27 @@ object InstagramInstants {
                     if (resultCode == Activity.RESULT_OK && data?.data != null) {
                         val uri = data.data!!
                         try {
-                            val dest = File(act.cacheDir, "gsf_ig_instant_pick.bin")
+                            val mime = act.contentResolver.getType(uri).orEmpty()
+                            val isVid = mime.startsWith("video/", ignoreCase = true)
+                            val dest = File(act.cacheDir, if (isVid) "gsf_ig_instant_pick.mp4" else "gsf_ig_instant_pick.jpg")
                             act.contentResolver.openInputStream(uri)?.use { input ->
                                 dest.outputStream().use { out -> input.copyTo(out) }
                             }
                             if (dest.exists() && dest.length() > 0L) {
+                                val detectedVideo = isVid || hasMp4FtypHeader(dest)
                                 pendingGalleryFile = dest
-                                showCameraPreview(dest)
-                                Toast.makeText(act, "Photo ready! Tap shutter to send", Toast.LENGTH_SHORT).show()
+                                pendingIsVideo = detectedVideo
+                                showCameraPreview(dest, detectedVideo)
+                                val msg = if (detectedVideo) {
+                                    "Video ready! Hold shutter to send"
+                                } else {
+                                    "Photo ready! Tap shutter to send"
+                                }
+                                Toast.makeText(act, msg, Toast.LENGTH_SHORT).show()
                             }
                         } catch (t: Throwable) {
                             XposedBridge.log("${Resolver.TAG}: IG gallery copy failed: $t")
-                            Toast.makeText(act, "Failed to load image: ${t.message}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(act, "Failed to load media: ${t.message}", Toast.LENGTH_SHORT).show()
                         }
                     }
                     param.result = null
@@ -364,8 +376,12 @@ object InstagramInstants {
         )
     }
 
-    private fun showCameraPreview(file: File) {
-        val bmp = decodeCroppedBitmap(file, 1080, 1080) ?: return
+    private fun showCameraPreview(file: File, isVideo: Boolean = pendingIsVideo) {
+        val bmp = if (isVideo) {
+            extractVideoFirstFrame(file, 1080, 1080)
+        } else {
+            decodeCroppedBitmap(file, 1080, 1080)
+        } ?: return
         previewBitmap = bmp
         mainHandler.post {
             val host = cameraPreviewHostRef?.get() ?: return@post
@@ -430,8 +446,13 @@ object InstagramInstants {
                 if (m.isSynthetic || Modifier.isAbstract(m.modifiers)) continue
                 val p = m.parameterTypes
                 val bmpIdx = p.indexOfFirst { it == Bitmap::class.java }
+                val fileIdx = p.indexOfFirst { it == File::class.java }
                 val hasContext = p.any { Context::class.java.isAssignableFrom(it) }
-                if (bmpIdx >= 0 && hasContext) {
+                if (bmpIdx >= 0 && fileIdx >= 0 && hasContext) {
+                    // Video upload method (e.g. A04): takes Context, Bitmap, ..., File, ..., int, int, long
+                    XposedBridge.hookMethod(m, makeVideoUploadHook(bmpIdx, fileIdx, p, "QuickSnapCameraViewModel.${m.name}"))
+                    hooked++
+                } else if (bmpIdx >= 0 && hasContext) {
                     // Void helpers (e.g. capture animation/thumbnail) must NOT consume pendingGalleryFile
                     // before the actual suspend upload method (non-void Object return) runs.
                     val isUploadMethod = m.returnType != Void.TYPE
@@ -439,7 +460,66 @@ object InstagramInstants {
                     hooked++
                 }
             }
-            XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapCameraViewModel bitmap method(s)")
+            XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapCameraViewModel capture method(s)")
+        }
+
+        // Hook QuickSnapCameraViewModel$onVideoRecorded$2$1 constructor so the picked gallery MP4
+        // replaces the recorded video File before thumbnail extraction, animation, and upload.
+        val videoRecClass = findClassOrNull(
+            "com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel\$onVideoRecorded\$2\$1",
+            cl,
+        )
+        if (videoRecClass != null) {
+            var hooked = 0
+            for (ctor in videoRecClass.declaredConstructors) {
+                val p = ctor.parameterTypes
+                val fileIdx = p.indexOfFirst { it == File::class.java }
+                if (fileIdx >= 0) {
+                    XposedBridge.hookMethod(
+                        ctor,
+                        makeVideoUploadHook(bmpIdx = -1, fileIdx = fileIdx, params = p, label = "onVideoRecorded"),
+                    )
+                    hooked++
+                }
+            }
+            XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnap video record constructor(s)")
+        }
+    }
+
+    private fun makeVideoUploadHook(
+        bmpIdx: Int,
+        fileIdx: Int,
+        params: Array<Class<*>>,
+        label: String,
+    ): XC_MethodHook {
+        val intIndices = params.indices.filter { params[it] == Int::class.javaPrimitiveType }
+        val longIndices = params.indices.filter { params[it] == Long::class.javaPrimitiveType }
+        return object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
+                val file = pendingGalleryFile ?: return
+                if (!pendingIsVideo || !file.exists()) return
+
+                param.args[fileIdx] = file
+                val (vw, vh, durMs) = readVideoMeta(file)
+                if (intIndices.size >= 2 && vw > 0 && vh > 0) {
+                    param.args[intIndices[0]] = vw
+                    param.args[intIndices[1]] = vh
+                }
+                if (longIndices.isNotEmpty() && durMs > 0L) {
+                    param.args[longIndices[0]] = durMs
+                }
+                if (bmpIdx >= 0) {
+                    val orig = param.args.getOrNull(bmpIdx) as? Bitmap
+                    val tw = (orig?.width ?: 984).coerceAtLeast(360)
+                    val th = (orig?.height ?: 984).coerceAtLeast(360)
+                    extractVideoFirstFrame(file, tw, th)?.let { param.args[bmpIdx] = it }
+                }
+                pendingGalleryFile = null
+                pendingIsVideo = false
+                clearCameraPreview()
+                XposedBridge.log("${Resolver.TAG}: swapped IG Instant video in $label (${vw}x$vh, ${durMs}ms)")
+            }
         }
     }
 
@@ -447,9 +527,10 @@ object InstagramInstants {
         object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
+                if (pendingIsVideo) return
                 val now = System.currentTimeMillis()
                 val file = pendingGalleryFile
-                    ?: recentSwapFile?.takeIf { now - recentSwapAtMs <= 3000L }
+                    ?: recentSwapFile?.takeIf { now - recentSwapAtMs <= 1500L }
                     ?: return
                 if (!file.exists()) {
                     pendingGalleryFile = null
@@ -679,8 +760,8 @@ object InstagramInstants {
     private fun extractMediaUrl(media: Any): Pair<String, Boolean>? {
         val cl = media.javaClass.classLoader ?: return null
 
-        // 1. Check for MP4 video URL inside Media's fields / nested collections (1 level deep)
-        findVideoUrl(media, 0)?.let { return it to true }
+        // 1. Check for MP4 video URL inside Media's fields / VideoVersion list / inner dict
+        findVideoUrl(media, 0, java.util.IdentityHashMap())?.let { return it to true }
 
         // 2. Use MediaExtKt static helper (Media, int) -> ExtendedImageUrl / ImageUrl
         resolveMediaExtMethod(cl)?.let { m ->
@@ -703,8 +784,8 @@ object InstagramInstants {
         return null
     }
 
-    private fun findVideoUrl(obj: Any?, depth: Int): String? {
-        if (obj == null || depth > 2) return null
+    private fun findVideoUrl(obj: Any?, depth: Int, visited: java.util.IdentityHashMap<Any, Boolean>): String? {
+        if (obj == null || depth > 3) return null
         if (obj is String) {
             return if (obj.startsWith("http") && obj.substringBefore('?').contains(".mp4", ignoreCase = true)) {
                 obj
@@ -712,22 +793,32 @@ object InstagramInstants {
                 null
             }
         }
+        if (visited.put(obj, true) != null) return null
         if (obj is Collection<*>) {
             for (e in obj) {
-                findVideoUrl(e, depth + 1)?.let { return it }
+                findVideoUrl(e, depth + 1, visited)?.let { return it }
             }
             return null
         }
         val name = obj.javaClass.name
         if (name.startsWith("java.") || name.startsWith("android.") || name.startsWith("kotlin.")) return null
+
+        // Check unobfuscated VideoVersion.getUrl() directly
+        if (name.contains("VideoVersion", ignoreCase = true)) {
+            val u = runCatching { XposedHelpers.callMethod(obj, "getUrl") as? String }.getOrNull()
+            if (!u.isNullOrBlank() && u.startsWith("http")) return u
+        }
+
         for (f in obj.javaClass.declaredFields) {
             if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
             val ft = f.type
-            if (ft == String::class.java || Collection::class.java.isAssignableFrom(ft) ||
-                ft.name.contains("Video", ignoreCase = true)
-            ) {
+            val interesting = ft == String::class.java ||
+                Collection::class.java.isAssignableFrom(ft) ||
+                ft.name.contains("Video", ignoreCase = true) ||
+                (depth == 0 && !ft.name.startsWith("java.") && !ft.name.startsWith("android."))
+            if (interesting) {
                 val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull()
-                findVideoUrl(v, depth + 1)?.let { return it }
+                findVideoUrl(v, depth + 1, visited)?.let { return it }
             }
         }
         return null
@@ -901,6 +992,64 @@ object InstagramInstants {
         val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
         if (scaled !== cropped) cropped.recycle()
         return scaled
+    }
+
+    private fun hasMp4FtypHeader(file: File): Boolean = runCatching {
+        val buf = ByteArray(12)
+        file.inputStream().use { if (it.read(buf) < 8) return false }
+        buf[4] == 'f'.code.toByte() && buf[5] == 't'.code.toByte() &&
+            buf[6] == 'y'.code.toByte() && buf[7] == 'p'.code.toByte()
+    }.getOrDefault(false)
+
+    private fun extractVideoFirstFrame(file: File, targetW: Int, targetH: Int): Bitmap? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val raw = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+            val srcRatio = raw.width.toFloat() / raw.height.toFloat()
+            val dstRatio = targetW.toFloat() / targetH.toFloat()
+            val cropW: Int
+            val cropH: Int
+            val cropX: Int
+            val cropY: Int
+            if (srcRatio > dstRatio) {
+                cropH = raw.height
+                cropW = (raw.height * dstRatio).toInt().coerceIn(1, raw.width)
+                cropX = (raw.width - cropW) / 2
+                cropY = 0
+            } else {
+                cropW = raw.width
+                cropH = (raw.width / dstRatio).toInt().coerceIn(1, raw.height)
+                cropX = 0
+                cropY = (raw.height - cropH) / 2
+            }
+            val cropped = Bitmap.createBitmap(raw, cropX, cropY, cropW, cropH)
+            if (cropped !== raw) raw.recycle()
+            val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+            if (scaled !== cropped) cropped.recycle()
+            scaled
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: extractVideoFirstFrame failed: $t")
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private fun readVideoMeta(file: File): Triple<Int, Int, Long> {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 720
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1280
+            val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 3000L
+            if (rot == 90 || rot == 270) Triple(h, w, dur) else Triple(w, h, dur)
+        } catch (_: Throwable) {
+            Triple(720, 1280, 3000L)
+        } finally {
+            runCatching { mmr.release() }
+        }
     }
 
     private fun makeCircleButton(ctx: Context, tagName: String, iconRes: Int, onClick: () -> Unit): ImageButton {
