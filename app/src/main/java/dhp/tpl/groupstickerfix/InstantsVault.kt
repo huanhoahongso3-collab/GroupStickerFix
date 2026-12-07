@@ -1,7 +1,14 @@
 package dhp.tpl.groupstickerfix
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.widget.Toast
 import de.robv.android.xposed.XposedBridge
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,7 +21,7 @@ import java.util.Collections
 import java.util.concurrent.Executors
 
 /**
- * Persistent local vault for Messenger Instants inside Messenger's private filesDir.
+ * Persistent local vault for Instants (Messenger & Instagram) inside the host app's private filesDir.
  * Stores the actual photo/video bytes so Instants remain viewable forever even after
  * being watched, expired (>24h), or deleted by the sender.
  */
@@ -198,6 +205,71 @@ object InstantsVault {
         } catch (_: Throwable) {
             emptyList()
         }
+    }
+
+    /** Saves a local vault file to the device Gallery (Pictures/Movies -> GroupStickerFix). */
+    fun saveLocalFileToGallery(ctx: Context, file: File, isVideo: Boolean) {
+        saveToGallery(ctx, file.absolutePath, isVideo)
+    }
+
+    /** Downloads or copies a photo/video from a URL, content:// URI, or local path into Gallery. */
+    fun saveToGallery(ctx: Context, source: String, isVideo: Boolean) {
+        val appCtx = ctx.applicationContext
+        Thread {
+            try {
+                val video = isVideo || source.substringBefore('?').contains(".mp4", ignoreCase = true)
+                val ext = if (video) "mp4" else "jpg"
+                val mime = if (video) "video/mp4" else "image/jpeg"
+                val name = "Instant_${System.currentTimeMillis()}.$ext"
+
+                val input: InputStream = when {
+                    source.startsWith("http://") || source.startsWith("https://") -> {
+                        val conn = (URL(source).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15000
+                            readTimeout = 30000
+                        }
+                        conn.inputStream
+                    }
+                    source.startsWith("content://") -> appCtx.contentResolver.openInputStream(Uri.parse(source))
+                        ?: throw IllegalStateException("Cannot open $source")
+                    else -> {
+                        val path = if (source.startsWith("file://")) Uri.parse(source).path!! else source
+                        File(path).inputStream()
+                    }
+                }
+
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val dir = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/GroupStickerFix")
+                    }
+                }
+
+                val collection = if (video) {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+
+                val uri = appCtx.contentResolver.insert(collection, values)
+                    ?: throw IllegalStateException("MediaStore insert failed")
+
+                appCtx.contentResolver.openOutputStream(uri)?.use { out ->
+                    input.use { it.copyTo(out) }
+                } ?: throw IllegalStateException("Cannot open output stream")
+
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(appCtx, "Saved $name", Toast.LENGTH_SHORT).show()
+                }
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: Save to Gallery failed: $t")
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(appCtx, "Download failed: ${t.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     private fun writeIndexLocked(dir: File, entries: List<Entry>) {

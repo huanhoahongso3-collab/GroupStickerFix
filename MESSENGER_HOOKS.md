@@ -146,7 +146,32 @@ We **do not** hook camera capture. Instead, we let Messenger capture normally an
 
 ---
 
-## 3. Debugging Live Hooks via LSPosed Logs
+## 3. Instagram QuickSnap (Instants) Hooks (`InstagramInstants.kt`)
+
+Instagram's Instants feature is internally named **QuickSnap** (`com.instagram.quicksnap.*`) and uses Jetpack Compose hosted inside unobfuscated Android view containers. All hooks resolve **structurally at runtime** with zero hardcoded obfuscated names:
+
+### A. Viewer UI & Download (`Prefs.INSTAGRAM_INSTANTS_DOWNLOAD`)
+- **UI anchor:** `com.instagram.quicksnap.consumption.view.QuickSnapShapeLayout` (`View.onAttachedToWindow` / `onDetachedFromWindow`). Attaches Download (`stat_sys_download`) and Vault (`ic_menu_recent_history`) buttons to the host `Activity`'s `decorView`.
+- **Media extraction:**
+  - `com.instagram.quicksnap.viewer.viewmodel.QuickSnapConsumptionViewModel`: hooks constructors (captures `UserSession.userId`) and all non-synthetic methods accepting a QuickSnap item (structurally identified as any class holding both `com.instagram.feed.media.Media` and `com.instagram.user.model.User` fields) or taking/returning `List`.
+  - Extracts photo URLs via `com.instagram.feed.media.MediaExtKt`'s static `(Media, int) -> ExtendedImageUrl` helper (`ImageUrl.getUrl()`), and video URLs by scanning `Media` for `.mp4` URLs.
+  - Saves via `InstantsVault.saveToGallery(...)` (`MediaStore` -> `Pictures/GroupStickerFix` or `Movies/GroupStickerFix`).
+
+### B. Persistent Instants Vault (`Prefs.INSTAGRAM_INSTANTS_VAULT`)
+- **Background + viewer capture:** Hooks both `QuickSnapConsumptionViewModel` and `com.instagram.quicksnap.data.repository.QuickSnapRepository` non-synthetic methods to capture prefetched and viewed QuickSnap `Media` items.
+- **Sender & self-skip:** Extracts sender username via `User.getUsername()` or `QuickSnapConsumptionViewModel`'s unique static `DirectShareTarget` factory; compares `ownerId` (from `Media` ID `<mediaId>_<ownerId>` or `User` ID) against `UserSession.userId` so the user's own Instants are skipped.
+- **Storage & UI:** Shares `InstantsVault.kt` (`filesDir/gsf_instants_vault/`) and `InstantsVaultDialog.kt` with Messenger.
+
+### C. Gallery Upload (`Prefs.INSTAGRAM_INSTANTS_UPLOAD`)
+- **Camera UI anchor:** `com.instagram.quicksnap.camera.ui.QuickSnapCoverFrameLayout` (`View.onAttachedToWindow` / `onDetachedFromWindow`). Adds Gallery (`ic_menu_gallery`) and Vault buttons to `decorView` and renders a `CENTER_CROP` `ImageView` live preview inside `QuickSnapCoverFrameLayout`.
+- **Capture swap:**
+  - `com.instagram.quicksnap.camera.hq.QuickSnapStillRenderer`: structurally hooks methods accepting `(Bitmap, FilterModel, ...)` (HQ camera path).
+  - `com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel`: structurally hooks methods accepting `(Context, Bitmap, ...)` (standard capture/upload path).
+  - Replaces the `Bitmap` argument with an EXIF-oriented, center-cropped `Bitmap` matching the camera `Bitmap`'s exact `(width, height)` so Instagram's native filters, `QuickSnapCaptionBurner`, and send animation run unchanged.
+
+---
+
+## 4. Debugging Live Hooks via LSPosed Logs
 
 On a rooted device with LSPosed / Vector:
 

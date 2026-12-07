@@ -4,7 +4,8 @@ An LSPosed/Xposed module that makes stickers behave like stickers instead of pla
 
 | App | Problem | What the module does |
 |-----|---------|----------------------|
-| **Messenger** (`com.facebook.orca`) | A sticker pasted from the keyboard is sent as a sticker in DMs but as an image in group chats. | Makes groups take the same sticker path as DMs. |
+| **Messenger** (`com.facebook.orca`) | A sticker pasted from the keyboard is sent as a sticker in DMs but as an image in group chats. | Makes groups take the same sticker path as DMs; also adds Instants download/upload/vault and View-Once download. |
+| **Instagram** (`com.instagram.android`) | Instants (QuickSnap) cannot be downloaded, uploaded from the gallery, or kept after expiry/deletion. | Adds Instants download, gallery upload with live camera preview, and a persistent local Instants Vault. |
 | **Zalo** (`com.zing.zalo`) | Keyboard stickers are sent inconsistently, and a sticker pasted from the Android clipboard is sent as a transparent image. | Sends tagged stickers as stickers (keyboard or clipboard); ordinary images stay images. |
 
 Package: `dhp.tpl.groupstickerfix`. Requires Android 9+ (minSdk 28) and LSPosed.
@@ -32,12 +33,15 @@ Open the module app (or its entry in LSPosed) to switch each tweak on or off ind
 - **Messenger: Instants vault (keep forever)** - automatically archives other people's received and viewed Instants locally (surviving watch, 24h expiry, and sender deletion, with sender names saved and your own Instants skipped) and adds a Vault button on the Instant viewer, camera, and archive screens to browse, view full-screen, save to gallery, or clear archived Instants.
 - **Messenger: upload Instant from gallery** - adds a gallery button in the Instant camera; shows a live preview overlay over the camera, swaps the uploaded file at Messenger's upload step, and renders Messenger's native read-only corner-arc caption (without the `×` delete button) onto the gallery photo.
 - **Messenger: download View-Once media** - adds a download button in chat View-Once viewers to save both original View-Once photos and decrypted View-Once videos.
+- **Instagram: download Instants** - adds a download button in the Instagram QuickSnap viewer to save the photo/video directly to Pictures/Movies.
+- **Instagram: upload Instant from gallery** - adds a gallery button in the Instagram QuickSnap camera, shows a live preview overlay, and swaps the captured photo with the selected gallery image before filters/captioning/upload.
+- **Instagram: Instants vault (keep forever)** - automatically archives other people's Instagram Instants locally (in viewer and background prefetch, skipping your own) and adds a Vault button on the viewer and camera screens.
 
 For maintaining or re-finding Messenger hooks in smali after major app rewrites, see [MESSENGER_HOOKS.md](MESSENGER_HOOKS.md).
 
 ## Install
 1. Download `GroupStickerFix.apk` from [Releases](../../releases) (or the Actions artifact) and install it.
-2. In LSPosed, enable the module and tick **Messenger** and/or **Zalo** in its scope.
+2. In LSPosed, enable the module and tick **Messenger**, **Instagram**, and/or **Zalo** in its scope.
 3. Force-stop the app, then try it.
 
 ## Troubleshooting

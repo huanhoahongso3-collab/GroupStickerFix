@@ -1,0 +1,914 @@
+package dhp.tpl.groupstickerfix
+
+import android.app.Activity
+import android.app.AndroidAppHelper
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.drawable.GradientDrawable
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.Toast
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.io.File
+import java.lang.ref.WeakReference
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.util.Collections
+
+/**
+ * Instagram Instants (QuickSnap) tweaks:
+ * 1. Download Instants from the QuickSnap viewer (Prefs.INSTAGRAM_INSTANTS_DOWNLOAD)
+ * 2. Upload Instant from Gallery in the QuickSnap camera (Prefs.INSTAGRAM_INSTANTS_UPLOAD)
+ * 3. Persistent Instants Vault — auto-archives received Instants in viewer & background (Prefs.INSTAGRAM_INSTANTS_VAULT)
+ *
+ * Uses strictly unobfuscated Instagram/Android APIs and structural reflection (zero hardcoded obfuscated names).
+ */
+object InstagramInstants {
+    const val TARGET = "com.instagram.android"
+
+    private const val DL_BTN_TAG = "gsf_ig_instant_dl"
+    private const val VAULT_VIEWER_BTN_TAG = "gsf_ig_instant_vault_viewer"
+    private const val UPLOAD_BTN_TAG = "gsf_ig_instant_upload"
+    private const val VAULT_CAMERA_BTN_TAG = "gsf_ig_instant_vault_camera"
+    private const val PREVIEW_VIEW_TAG = "gsf_ig_instant_preview"
+    private const val REQ_PICK_IG_INSTANT = 0x4754
+
+    private data class QuickSnapItem(
+        val mediaId: String?,
+        val url: String,
+        val isVideo: Boolean,
+        val sender: String,
+        val ownerId: String?,
+    )
+
+    @Volatile private var appContext: Context? = null
+    @Volatile private var currentUserId: String? = null
+    @Volatile private var currentItem: QuickSnapItem? = null
+    @Volatile private var pendingGalleryFile: File? = null
+    @Volatile private var cameraPreviewHostRef: WeakReference<ViewGroup>? = null
+
+    private val seenArchivedKeys = Collections.synchronizedSet(HashSet<String>())
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Cached structural reflection lookups (populated once lazily)
+    @Volatile private var mediaClass: Class<*>? = null
+    @Volatile private var userClass: Class<*>? = null
+    @Volatile private var imageUrlClass: Class<*>? = null
+    @Volatile private var mediaExtImageMethod: Method? = null
+    @Volatile private var mediaExtResolved = false
+    @Volatile private var shareTargetMethod: Method? = null
+    @Volatile private var shareTargetResolved = false
+
+    fun install(lpparam: XC_LoadPackage.LoadPackageParam, @Suppress("UNUSED_PARAMETER") modulePath: String) {
+        val cl = lpparam.classLoader
+        mediaClass = findClassOrNull("com.instagram.feed.media.Media", cl)
+        userClass = findClassOrNull("com.instagram.user.model.User", cl)
+        imageUrlClass = findClassOrNull("com.instagram.common.typedurl.ImageUrl", cl)
+
+        hookViewerUi(cl)
+        hookCameraUi(cl)
+        hookActivityResult()
+        hookConsumptionAndRepository(cl)
+        hookCameraCapture(cl)
+
+        XposedBridge.log("${Resolver.TAG}: InstagramInstants hooks installed")
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Viewer UI (QuickSnapShapeLayout -> Download + Vault buttons)
+    // -------------------------------------------------------------------------
+
+    private fun hookViewerUi(cl: ClassLoader) {
+        val shapeLayout = findClassOrNull("com.instagram.quicksnap.consumption.view.QuickSnapShapeLayout", cl)
+        if (shapeLayout == null) {
+            XposedBridge.log("${Resolver.TAG}: QuickSnapShapeLayout not found")
+            return
+        }
+
+        XposedHelpers.findAndHookMethod(
+            View::class.java,
+            "onAttachedToWindow",
+            object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val v = param.thisObject as? View ?: return
+                    if (!shapeLayout.isInstance(v)) return
+                    appContext = v.context.applicationContext
+                    val act = findActivity(v.context) ?: return
+                    val decor = act.window?.decorView as? ViewGroup ?: return
+                    decor.post { attachViewerButtons(decor, act) }
+                }
+            },
+        )
+
+        XposedHelpers.findAndHookMethod(
+            View::class.java,
+            "onDetachedFromWindow",
+            object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val v = param.thisObject as? View ?: return
+                    if (!shapeLayout.isInstance(v)) return
+                    val act = findActivity(v.context) ?: return
+                    val decor = act.window?.decorView as? ViewGroup ?: return
+                    decor.post {
+                        // Only remove if no other QuickSnapShapeLayout remains attached
+                        if (!hasAttachedDescendant(decor, shapeLayout)) {
+                            removeTag(decor, DL_BTN_TAG)
+                            removeTag(decor, VAULT_VIEWER_BTN_TAG)
+                            currentItem = null
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    private fun attachViewerButtons(decor: ViewGroup, act: Activity) {
+        val ctx = decor.context
+        val dp = ctx.resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+
+        val dlEnabled = Prefs.isEnabled(Prefs.INSTAGRAM_INSTANTS_DOWNLOAD)
+        val vaultEnabled = Prefs.isEnabled(Prefs.INSTAGRAM_INSTANTS_VAULT)
+
+        if (dlEnabled) {
+            if (decor.findViewWithTag<View>(DL_BTN_TAG) == null) {
+                val btn = makeCircleButton(ctx, DL_BTN_TAG, android.R.drawable.stat_sys_download) {
+                    val item = currentItem
+                    if (item == null || item.url.isBlank()) {
+                        Toast.makeText(ctx, "No Instant media captured yet", Toast.LENGTH_SHORT).show()
+                        return@makeCircleButton
+                    }
+                    Toast.makeText(ctx, "Downloading Instant...", Toast.LENGTH_SHORT).show()
+                    InstantsVault.saveToGallery(ctx.applicationContext, item.url, item.isVideo)
+                }
+                val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.TOP or Gravity.END).apply {
+                    topMargin = px(108)
+                    marginEnd = px(16)
+                }
+                decor.addView(btn, lp)
+            }
+        } else {
+            removeTag(decor, DL_BTN_TAG)
+        }
+
+        if (vaultEnabled) {
+            if (decor.findViewWithTag<View>(VAULT_VIEWER_BTN_TAG) == null) {
+                val btn = makeCircleButton(ctx, VAULT_VIEWER_BTN_TAG, android.R.drawable.ic_menu_recent_history) {
+                    InstantsVaultDialog.show(act)
+                }
+                val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.TOP or Gravity.END).apply {
+                    topMargin = px(if (dlEnabled) 162 else 108)
+                    marginEnd = px(16)
+                }
+                decor.addView(btn, lp)
+            }
+        } else {
+            removeTag(decor, VAULT_VIEWER_BTN_TAG)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Camera UI (QuickSnapCoverFrameLayout -> Gallery + Vault + Preview)
+    // -------------------------------------------------------------------------
+
+    private fun hookCameraUi(cl: ClassLoader) {
+        val coverLayout = findClassOrNull("com.instagram.quicksnap.camera.ui.QuickSnapCoverFrameLayout", cl)
+        if (coverLayout == null) {
+            XposedBridge.log("${Resolver.TAG}: QuickSnapCoverFrameLayout not found")
+            return
+        }
+
+        XposedHelpers.findAndHookMethod(
+            View::class.java,
+            "onAttachedToWindow",
+            object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val v = param.thisObject as? ViewGroup ?: return
+                    if (!coverLayout.isInstance(v)) return
+                    appContext = v.context.applicationContext
+                    cameraPreviewHostRef = WeakReference(v)
+                    val act = findActivity(v.context) ?: return
+                    val decor = act.window?.decorView as? ViewGroup ?: return
+                    decor.post {
+                        attachCameraButtons(decor, act)
+                        pendingGalleryFile?.takeIf { it.exists() }?.let { showCameraPreview(it) }
+                    }
+                }
+            },
+        )
+
+        XposedHelpers.findAndHookMethod(
+            View::class.java,
+            "onDetachedFromWindow",
+            object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val v = param.thisObject as? ViewGroup ?: return
+                    if (!coverLayout.isInstance(v)) return
+                    if (cameraPreviewHostRef?.get() === v) {
+                        cameraPreviewHostRef = null
+                    }
+                    val act = findActivity(v.context) ?: return
+                    val decor = act.window?.decorView as? ViewGroup ?: return
+                    decor.post {
+                        if (!hasAttachedDescendant(decor, coverLayout)) {
+                            removeTag(decor, UPLOAD_BTN_TAG)
+                            removeTag(decor, VAULT_CAMERA_BTN_TAG)
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    private fun attachCameraButtons(decor: ViewGroup, act: Activity) {
+        val ctx = decor.context
+        val dp = ctx.resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+
+        val uploadEnabled = Prefs.isEnabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)
+        val vaultEnabled = Prefs.isEnabled(Prefs.INSTAGRAM_INSTANTS_VAULT)
+
+        if (uploadEnabled) {
+            if (decor.findViewWithTag<View>(UPLOAD_BTN_TAG) == null) {
+                val btn = makeCircleButton(ctx, UPLOAD_BTN_TAG, android.R.drawable.ic_menu_gallery) {
+                    try {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "image/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        act.startActivityForResult(intent, REQ_PICK_IG_INSTANT)
+                    } catch (t: Throwable) {
+                        XposedBridge.log("${Resolver.TAG}: IG Instant gallery launch failed: $t")
+                        Toast.makeText(ctx, "Failed to open gallery: ${t.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.START).apply {
+                    bottomMargin = px(44)
+                    marginStart = px(16)
+                }
+                decor.addView(btn, lp)
+            }
+        } else {
+            removeTag(decor, UPLOAD_BTN_TAG)
+        }
+
+        if (vaultEnabled) {
+            if (decor.findViewWithTag<View>(VAULT_CAMERA_BTN_TAG) == null) {
+                val btn = makeCircleButton(ctx, VAULT_CAMERA_BTN_TAG, android.R.drawable.ic_menu_recent_history) {
+                    InstantsVaultDialog.show(act)
+                }
+                val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.START).apply {
+                    bottomMargin = px(if (uploadEnabled) 98 else 44)
+                    marginStart = px(16)
+                }
+                decor.addView(btn, lp)
+            }
+        } else {
+            removeTag(decor, VAULT_CAMERA_BTN_TAG)
+        }
+    }
+
+    private fun hookActivityResult() {
+        XposedHelpers.findAndHookMethod(
+            Activity::class.java,
+            "onActivityResult",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Intent::class.java,
+            object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val reqCode = param.args[0] as? Int ?: return
+                    if (reqCode != REQ_PICK_IG_INSTANT) return
+                    val resultCode = param.args[1] as? Int ?: return
+                    val data = param.args[2] as? Intent
+                    val act = param.thisObject as? Activity ?: return
+
+                    if (resultCode == Activity.RESULT_OK && data?.data != null) {
+                        val uri = data.data!!
+                        try {
+                            val dest = File(act.cacheDir, "gsf_ig_instant_pick.bin")
+                            act.contentResolver.openInputStream(uri)?.use { input ->
+                                dest.outputStream().use { out -> input.copyTo(out) }
+                            }
+                            if (dest.exists() && dest.length() > 0L) {
+                                pendingGalleryFile = dest
+                                showCameraPreview(dest)
+                                Toast.makeText(act, "Photo ready! Tap shutter to send", Toast.LENGTH_SHORT).show()
+                            }
+                        } catch (t: Throwable) {
+                            XposedBridge.log("${Resolver.TAG}: IG gallery copy failed: $t")
+                            Toast.makeText(act, "Failed to load image: ${t.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    param.result = null
+                }
+            },
+        )
+    }
+
+    private fun showCameraPreview(file: File) {
+        mainHandler.post {
+            val host = cameraPreviewHostRef?.get() ?: return@post
+            try {
+                val bmp = decodeOrientedBitmap(file, 1080, 1080) ?: return@post
+                var iv = host.findViewWithTag<ImageView>(PREVIEW_VIEW_TAG)
+                if (iv == null) {
+                    iv = ImageView(host.context).apply {
+                        tag = PREVIEW_VIEW_TAG
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        isClickable = false
+                        isFocusable = false
+                    }
+                    host.addView(
+                        iv,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                iv.setImageBitmap(bmp)
+                iv.visibility = View.VISIBLE
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: IG camera preview failed: $t")
+            }
+        }
+    }
+
+    private fun clearCameraPreview() {
+        mainHandler.post {
+            val host = cameraPreviewHostRef?.get() ?: return@post
+            removeTag(host, PREVIEW_VIEW_TAG)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Camera Capture Swap (QuickSnapStillRenderer + QuickSnapCameraViewModel)
+    // -------------------------------------------------------------------------
+
+    private fun hookCameraCapture(cl: ClassLoader) {
+        val filterModelClass = findClassOrNull(
+            "com.facebook.cameracore.litecamera.mediapipeline.iglu.filter.model.FilterModel",
+            cl,
+        )
+
+        // Hook QuickSnapStillRenderer: structural match on (Bitmap, FilterModel, ...)
+        val rendererClass = findClassOrNull("com.instagram.quicksnap.camera.hq.QuickSnapStillRenderer", cl)
+        if (rendererClass != null) {
+            var hooked = 0
+            for (m in rendererClass.declaredMethods) {
+                if (m.isSynthetic || Modifier.isAbstract(m.modifiers)) continue
+                val p = m.parameterTypes
+                val bmpIdx = p.indexOfFirst { it == Bitmap::class.java }
+                val hasFilter = filterModelClass != null && p.any { filterModelClass.isAssignableFrom(it) }
+                if (bmpIdx >= 0 && (hasFilter || p.size >= 4)) {
+                    XposedBridge.hookMethod(m, makeBitmapSwapHook(bmpIdx, "QuickSnapStillRenderer"))
+                    hooked++
+                }
+            }
+            XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapStillRenderer method(s)")
+        }
+
+        // Hook QuickSnapCameraViewModel: structural match on any method accepting (Context, Bitmap, ...)
+        val camVmClass = findClassOrNull("com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel", cl)
+        if (camVmClass != null) {
+            var hooked = 0
+            for (m in camVmClass.declaredMethods) {
+                if (m.isSynthetic || Modifier.isAbstract(m.modifiers)) continue
+                val p = m.parameterTypes
+                val bmpIdx = p.indexOfFirst { it == Bitmap::class.java }
+                val hasContext = p.any { Context::class.java.isAssignableFrom(it) }
+                if (bmpIdx >= 0 && hasContext) {
+                    XposedBridge.hookMethod(m, makeBitmapSwapHook(bmpIdx, "QuickSnapCameraViewModel"))
+                    hooked++
+                }
+            }
+            XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapCameraViewModel bitmap method(s)")
+        }
+    }
+
+    private fun makeBitmapSwapHook(bmpIdx: Int, label: String): XC_MethodHook =
+        object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (!Prefs.isEnabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
+                val file = pendingGalleryFile ?: return
+                if (!file.exists()) {
+                    pendingGalleryFile = null
+                    return
+                }
+                val orig = param.args.getOrNull(bmpIdx) as? Bitmap ?: return
+                val targetW = orig.width.coerceAtLeast(360)
+                val targetH = orig.height.coerceAtLeast(360)
+                val replacement = decodeCroppedBitmap(file, targetW, targetH)
+                if (replacement != null) {
+                    param.args[bmpIdx] = replacement
+                    pendingGalleryFile = null
+                    clearCameraPreview()
+                    XposedBridge.log("${Resolver.TAG}: swapped IG Instant bitmap in $label (${targetW}x$targetH)")
+                }
+            }
+        }
+
+    // -------------------------------------------------------------------------
+    // 4. Viewer & Background Data Capture (QuickSnapConsumptionViewModel + Repository)
+    // -------------------------------------------------------------------------
+
+    private fun hookConsumptionAndRepository(cl: ClassLoader) {
+        val vmClass = findClassOrNull("com.instagram.quicksnap.viewer.viewmodel.QuickSnapConsumptionViewModel", cl)
+        if (vmClass != null) {
+            // Resolve DirectShareTarget static helper once structurally for sender username extraction
+            resolveShareTargetMethod(vmClass, cl)
+
+            // Hook constructors to capture logged-in UserSession.userId
+            for (ctor in vmClass.declaredConstructors) {
+                XposedBridge.hookMethod(
+                    ctor,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            captureUserSessionId(param.args)
+                        }
+                    },
+                )
+            }
+
+            // Hook non-synthetic methods taking a QuickSnap item or List, or returning List
+            var hooked = 0
+            for (m in vmClass.declaredMethods) {
+                if (m.isSynthetic || Modifier.isAbstract(m.modifiers)) continue
+                val params = m.parameterTypes
+                val takesList = params.any { List::class.java.isAssignableFrom(it) }
+                val returnsList = List::class.java.isAssignableFrom(m.returnType)
+                val takesItem = params.any { isQuickSnapItemClass(it) }
+                if (!takesList && !returnsList && !takesItem) continue
+
+                XposedBridge.hookMethod(
+                    m,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            // First capture single active item arguments (marks current viewer item)
+                            for (arg in param.args) {
+                                if (arg != null && isQuickSnapItemClass(arg.javaClass)) {
+                                    handleCapturedObject(arg, setAsCurrent = true)
+                                }
+                            }
+                            // Then scan List arguments & return value (archives all & sets current if none set)
+                            for (arg in param.args) {
+                                if (arg is List<*>) {
+                                    handleCapturedList(arg, allowSetCurrent = true)
+                                }
+                            }
+                            val res = param.result
+                            if (res is List<*>) {
+                                handleCapturedList(res, allowSetCurrent = true)
+                            }
+                        }
+                    },
+                )
+                hooked++
+            }
+            XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapConsumptionViewModel method(s)")
+        }
+
+        // Hook QuickSnapRepository for background prefetch archiving (before viewer is opened)
+        val repoClass = findClassOrNull("com.instagram.quicksnap.data.repository.QuickSnapRepository", cl)
+        if (repoClass != null) {
+            for (ctor in repoClass.declaredConstructors) {
+                XposedBridge.hookMethod(
+                    ctor,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            captureUserSessionId(param.args)
+                        }
+                    },
+                )
+            }
+            var hooked = 0
+            for (m in repoClass.declaredMethods) {
+                if (m.isSynthetic || Modifier.isAbstract(m.modifiers)) continue
+                val params = m.parameterTypes
+                val interesting = params.any {
+                    List::class.java.isAssignableFrom(it) ||
+                        it == mediaClass ||
+                        isQuickSnapItemClass(it)
+                } || List::class.java.isAssignableFrom(m.returnType) || m.returnType == mediaClass
+                if (!interesting) continue
+
+                XposedBridge.hookMethod(
+                    m,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            for (arg in param.args) {
+                                when {
+                                    arg is List<*> -> handleCapturedList(arg, allowSetCurrent = false)
+                                    arg != null -> handleCapturedObject(arg, setAsCurrent = false)
+                                }
+                            }
+                            val res = param.result
+                            when {
+                                res is List<*> -> handleCapturedList(res, allowSetCurrent = false)
+                                res != null -> handleCapturedObject(res, setAsCurrent = false)
+                            }
+                        }
+                    },
+                )
+                hooked++
+            }
+            XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapRepository method(s)")
+        }
+    }
+
+    private fun handleCapturedList(list: List<*>, allowSetCurrent: Boolean) {
+        if (list.isEmpty()) return
+        var firstValid: QuickSnapItem? = null
+        for (elem in list) {
+            if (elem == null) continue
+            val item = extractQuickSnapItem(elem) ?: continue
+            if (firstValid == null) firstValid = item
+            maybeArchive(item)
+        }
+        if (allowSetCurrent && firstValid != null && currentItem == null) {
+            currentItem = firstValid
+        }
+    }
+
+    private fun handleCapturedObject(obj: Any, setAsCurrent: Boolean) {
+        val item = extractQuickSnapItem(obj) ?: return
+        if (setAsCurrent) {
+            currentItem = item
+        }
+        maybeArchive(item)
+    }
+
+    private fun maybeArchive(item: QuickSnapItem) {
+        if (!Prefs.isEnabled(Prefs.INSTAGRAM_INSTANTS_VAULT)) return
+        val ctx = appContext ?: AndroidAppHelper.currentApplication() ?: return
+        val selfId = currentUserId
+        if (!selfId.isNullOrBlank() && !item.ownerId.isNullOrBlank() && selfId == item.ownerId) {
+            return // Skip user's own Instants
+        }
+        val key = InstantsVault.stableId(item.mediaId, item.url)
+        if (seenArchivedKeys.add(key)) {
+            InstantsVault.archiveAsync(ctx, item.mediaId, item.url, item.isVideo, item.sender)
+        } else if (item.sender.isNotBlank()) {
+            InstantsVault.updateSenderAsync(ctx, key, item.sender)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Structural Media / User Extraction (Zero hardcoded obfuscated names)
+    // -------------------------------------------------------------------------
+
+    private fun isQuickSnapItemClass(cls: Class<*>): Boolean {
+        val mc = mediaClass ?: return false
+        val uc = userClass ?: return false
+        if (cls.isPrimitive || cls.name.startsWith("java.") || cls.name.startsWith("android.")) return false
+        var hasMedia = false
+        var hasUser = false
+        for (f in cls.declaredFields) {
+            if (Modifier.isStatic(f.modifiers)) continue
+            if (mc.isAssignableFrom(f.type)) hasMedia = true
+            if (uc.isAssignableFrom(f.type)) hasUser = true
+            if (hasMedia && hasUser) return true
+        }
+        return false
+    }
+
+    private fun extractQuickSnapItem(obj: Any): QuickSnapItem? {
+        val mc = mediaClass ?: return null
+        val uc = userClass
+
+        var mediaObj: Any? = null
+        var userObj: Any? = null
+
+        if (mc.isInstance(obj)) {
+            mediaObj = obj
+        } else {
+            for (f in obj.javaClass.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                val t = f.type
+                if (mediaObj == null && mc.isAssignableFrom(t)) {
+                    f.isAccessible = true
+                    mediaObj = runCatching { f.get(obj) }.getOrNull()
+                } else if (userObj == null && uc != null && uc.isAssignableFrom(t)) {
+                    f.isAccessible = true
+                    userObj = runCatching { f.get(obj) }.getOrNull()
+                }
+            }
+        }
+        if (mediaObj == null) return null
+
+        val (url, isVideo) = extractMediaUrl(mediaObj) ?: return null
+        val mediaId = extractMediaId(mediaObj)
+        val ownerId = mediaId?.substringAfter('_', "")?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            ?: userObj?.let { extractUserId(it) }
+        val sender = extractSenderName(obj, userObj)
+
+        return QuickSnapItem(
+            mediaId = mediaId,
+            url = url,
+            isVideo = isVideo,
+            sender = sender,
+            ownerId = ownerId,
+        )
+    }
+
+    private fun extractMediaUrl(media: Any): Pair<String, Boolean>? {
+        val cl = media.javaClass.classLoader ?: return null
+
+        // 1. Check for MP4 video URL inside Media's fields / nested collections (1 level deep)
+        findVideoUrl(media, 0)?.let { return it to true }
+
+        // 2. Use MediaExtKt static helper (Media, int) -> ExtendedImageUrl / ImageUrl
+        resolveMediaExtMethod(cl)?.let { m ->
+            val imgUrlObj = runCatching { m.invoke(null, media, 1080) }.getOrNull()
+            val url = extractUrlFromImageUrl(imgUrlObj)
+            if (!url.isNullOrBlank()) return url to false
+        }
+
+        // 3. Fallback: scan Media's declared fields for any ImageUrl instance
+        val iuc = imageUrlClass
+        if (iuc != null) {
+            for (f in allInstanceFields(media.javaClass)) {
+                if (iuc.isAssignableFrom(f.type)) {
+                    val v = runCatching { f.isAccessible = true; f.get(media) }.getOrNull()
+                    val url = extractUrlFromImageUrl(v)
+                    if (!url.isNullOrBlank()) return url to false
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findVideoUrl(obj: Any?, depth: Int): String? {
+        if (obj == null || depth > 2) return null
+        if (obj is String) {
+            return if (obj.startsWith("http") && obj.substringBefore('?').contains(".mp4", ignoreCase = true)) {
+                obj
+            } else {
+                null
+            }
+        }
+        if (obj is Collection<*>) {
+            for (e in obj) {
+                findVideoUrl(e, depth + 1)?.let { return it }
+            }
+            return null
+        }
+        val name = obj.javaClass.name
+        if (name.startsWith("java.") || name.startsWith("android.") || name.startsWith("kotlin.")) return null
+        for (f in obj.javaClass.declaredFields) {
+            if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+            val ft = f.type
+            if (ft == String::class.java || Collection::class.java.isAssignableFrom(ft) ||
+                ft.name.contains("Video", ignoreCase = true)
+            ) {
+                val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull()
+                findVideoUrl(v, depth + 1)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun extractUrlFromImageUrl(obj: Any?): String? {
+        if (obj == null) return null
+        val url = runCatching { XposedHelpers.callMethod(obj, "getUrl") as? String }.getOrNull()
+        if (!url.isNullOrBlank() && url.startsWith("http")) return url
+        for (f in obj.javaClass.declaredFields) {
+            if (Modifier.isStatic(f.modifiers) || f.type != String::class.java) continue
+            val s = runCatching { f.isAccessible = true; f.get(obj) as? String }.getOrNull()
+            if (!s.isNullOrBlank() && s.startsWith("http")) return s
+        }
+        return null
+    }
+
+    private fun resolveMediaExtMethod(cl: ClassLoader): Method? {
+        if (mediaExtResolved) return mediaExtImageMethod
+        mediaExtResolved = true
+        val mc = mediaClass ?: return null
+        val iuc = imageUrlClass ?: return null
+        val extClass = findClassOrNull("com.instagram.feed.media.MediaExtKt", cl) ?: return null
+        mediaExtImageMethod = extClass.declaredMethods.firstOrNull { m ->
+            Modifier.isStatic(m.modifiers) &&
+                !m.isSynthetic &&
+                m.parameterTypes.size == 2 &&
+                m.parameterTypes[0] == mc &&
+                m.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                iuc.isAssignableFrom(m.returnType)
+        }?.apply { isAccessible = true }
+        return mediaExtImageMethod
+    }
+
+    private fun resolveShareTargetMethod(vmClass: Class<*>, cl: ClassLoader) {
+        if (shareTargetResolved) return
+        shareTargetResolved = true
+        val targetClass = findClassOrNull("com.instagram.model.direct.DirectShareTarget", cl) ?: return
+        shareTargetMethod = vmClass.declaredMethods.firstOrNull { m ->
+            Modifier.isStatic(m.modifiers) &&
+                !m.isSynthetic &&
+                m.parameterTypes.size == 1 &&
+                m.returnType == targetClass
+        }?.apply { isAccessible = true }
+    }
+
+    private fun extractMediaId(media: Any): String? {
+        val id = runCatching { XposedHelpers.callMethod(media, "getId") as? String }.getOrNull()
+        if (!id.isNullOrBlank()) return id
+        for (f in allInstanceFields(media.javaClass)) {
+            if (f.type != String::class.java) continue
+            val s = runCatching { f.isAccessible = true; f.get(media) as? String }.getOrNull()
+            if (!s.isNullOrBlank() && s.contains('_') && s.substringBefore('_').all(Char::isDigit)) {
+                return s
+            }
+        }
+        return null
+    }
+
+    private fun extractUserId(user: Any): String? {
+        val id = runCatching { XposedHelpers.callMethod(user, "getId") as? String }.getOrNull()
+        if (!id.isNullOrBlank()) return id
+        for (f in allInstanceFields(user.javaClass)) {
+            if (f.type != String::class.java) continue
+            val s = runCatching { f.isAccessible = true; f.get(user) as? String }.getOrNull()
+            if (!s.isNullOrBlank() && s.length in 5..20 && s.all(Char::isDigit)) return s
+        }
+        return null
+    }
+
+    private fun extractSenderName(container: Any, user: Any?): String {
+        // 1. Standard unobfuscated User.getUsername() if present
+        if (user != null) {
+            val u = runCatching { XposedHelpers.callMethod(user, "getUsername") as? String }.getOrNull()
+            if (!u.isNullOrBlank()) return u.trim()
+        }
+        // 2. QuickSnapConsumptionViewModel's unique DirectShareTarget static factory
+        val stm = shareTargetMethod
+        if (stm != null && stm.parameterTypes[0].isInstance(container)) {
+            val dst = runCatching { stm.invoke(null, container) }.getOrNull()
+            if (dst != null) {
+                val name = runCatching { XposedHelpers.getObjectField(dst, "mName") as? String }.getOrNull()
+                if (!name.isNullOrBlank()) return name.trim()
+                for (f in dst.javaClass.declaredFields) {
+                    if (Modifier.isStatic(f.modifiers) || f.type != String::class.java) continue
+                    val s = runCatching { f.isAccessible = true; f.get(dst) as? String }.getOrNull()
+                    if (!s.isNullOrBlank() && !s.startsWith("http") && s.length <= 64) return s.trim()
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun captureUserSessionId(args: Array<Any?>) {
+        for (arg in args) {
+            if (arg == null) continue
+            if (arg.javaClass.name == "com.instagram.common.session.UserSession") {
+                val uid = runCatching { XposedHelpers.getObjectField(arg, "userId") as? String }.getOrNull()
+                if (!uid.isNullOrBlank()) {
+                    currentUserId = uid
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Bitmap & UI Helpers
+    // -------------------------------------------------------------------------
+
+    private fun decodeOrientedBitmap(file: File, maxW: Int, maxH: Int): Bitmap? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+
+        var sample = 1
+        while (opts.outWidth / (sample * 2) >= maxW && opts.outHeight / (sample * 2) >= maxH) {
+            sample *= 2
+        }
+        val decoded = BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            },
+        ) ?: return null
+
+        val orientation = runCatching {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            else -> return decoded
+        }
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (rotated !== decoded) decoded.recycle()
+        return rotated
+    }
+
+    private fun decodeCroppedBitmap(file: File, targetW: Int, targetH: Int): Bitmap? {
+        val src = decodeOrientedBitmap(file, targetW, targetH) ?: return null
+        val srcRatio = src.width.toFloat() / src.height.toFloat()
+        val dstRatio = targetW.toFloat() / targetH.toFloat()
+
+        val cropW: Int
+        val cropH: Int
+        val cropX: Int
+        val cropY: Int
+        if (srcRatio > dstRatio) {
+            cropH = src.height
+            cropW = (src.height * dstRatio).toInt().coerceIn(1, src.width)
+            cropX = (src.width - cropW) / 2
+            cropY = 0
+        } else {
+            cropW = src.width
+            cropH = (src.width / dstRatio).toInt().coerceIn(1, src.height)
+            cropX = 0
+            cropY = (src.height - cropH) / 2
+        }
+
+        val cropped = Bitmap.createBitmap(src, cropX, cropY, cropW, cropH)
+        if (cropped !== src) src.recycle()
+        val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+        if (scaled !== cropped) cropped.recycle()
+        return scaled
+    }
+
+    private fun makeCircleButton(ctx: Context, tagName: String, iconRes: Int, onClick: () -> Unit): ImageButton {
+        val dp = ctx.resources.displayMetrics.density
+        val pad = (10 * dp).toInt()
+        return ImageButton(ctx).apply {
+            tag = tagName
+            setImageResource(iconRes)
+            setColorFilter(Color.WHITE)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x99000000.toInt())
+            }
+            setPadding(pad, pad, pad, pad)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun removeTag(root: ViewGroup, tagName: String) {
+        val existing = root.findViewWithTag<View>(tagName) ?: return
+        (existing.parent as? ViewGroup)?.removeView(existing)
+    }
+
+    private fun hasAttachedDescendant(root: View, targetClass: Class<*>): Boolean {
+        if (targetClass.isInstance(root) && root.isAttachedToWindow) return true
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                if (hasAttachedDescendant(root.getChildAt(i), targetClass)) return true
+            }
+        }
+        return false
+    }
+
+    private fun findActivity(ctx: Context?): Activity? {
+        var c = ctx
+        while (c is ContextWrapper) {
+            if (c is Activity) return c
+            c = c.baseContext
+        }
+        return c as? Activity
+    }
+
+    private fun findClassOrNull(name: String, cl: ClassLoader): Class<*>? =
+        runCatching { Class.forName(name, false, cl) }.getOrNull()
+
+    private fun allInstanceFields(cls: Class<*>): List<Field> {
+        val out = ArrayList<Field>()
+        var c: Class<*>? = cls
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (!Modifier.isStatic(f.modifiers)) out.add(f)
+            }
+            c = c.superclass
+        }
+        return out
+    }
+}

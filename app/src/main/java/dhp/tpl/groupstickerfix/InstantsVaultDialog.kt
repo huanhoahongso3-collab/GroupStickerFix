@@ -347,7 +347,7 @@ object InstantsVaultDialog {
                 return@circleBtn
             }
             Toast.makeText(ctx, "Saving to Gallery...", Toast.LENGTH_SHORT).show()
-            MessengerInstants.saveLocalFileToGallery(ctx.applicationContext, file, e.isVideo)
+            InstantsVault.saveLocalFileToGallery(ctx.applicationContext, file, e.isVideo)
         }
         val delBtn = circleBtn(android.R.drawable.ic_menu_delete) {
             val e = entries.getOrNull(idx) ?: return@circleBtn

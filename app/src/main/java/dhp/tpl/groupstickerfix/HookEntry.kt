@@ -17,6 +17,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
         try {
             when (lpparam.packageName) {
                 MessengerHook.TARGET -> { MessengerHook.install(lpparam, modulePath); MessengerMedia.install(lpparam, modulePath); MessengerNativePicker.install(lpparam, modulePath); MessengerInstants.install(lpparam, modulePath) }
+                InstagramInstants.TARGET -> { InstagramInstants.install(lpparam, modulePath) }
                 ZaloHook.TARGET -> { ZaloHook.install(lpparam, modulePath); ZaloNativePicker.install(lpparam, modulePath) }
             }
         } catch (t: Throwable) {

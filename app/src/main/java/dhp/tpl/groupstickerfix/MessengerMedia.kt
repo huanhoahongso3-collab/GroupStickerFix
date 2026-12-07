@@ -394,14 +394,26 @@ object MessengerMedia {
         if (uriSetter != null) uriSetter.invoke(b, uri)
         else builderCls.declaredFields.first { it.type == Uri::class.java }.also { it.isAccessible = true }.set(b, uri)
         if (mimeSetter != null) mimeSetter.invoke(b, mime)
-        else builderCls.declaredFields.filter { it.type == String::class.java }
-            .let { l -> l.firstOrNull { it.name == "A0B" } ?: l.last() }.also { it.isAccessible = true }.set(b, mime)
-        // MediaResource and the builder share field letters (A0f -> MediaResource); the item takes them from the gallery columns
-        for ((from, to) in listOf("A05" to "A03", "A06" to "A04", "A07" to "A06", "A08" to "A05", "A00" to "A00", "A04" to "A02")) copyField(mr, from, b, to)
-        try {
-            val f = builderCls.getDeclaredField("A04").also { it.isAccessible = true }
-            if (f.getLong(b) == 0L) f.setLong(b, System.currentTimeMillis() + index)
-        } catch (_: Throwable) {}
+        else builderCls.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+            .lastOrNull()?.also { it.isAccessible = true }?.set(b, mime)
+        // Copy primitive Int/Long metadata (width, height, timestamps, size) structurally without hardcoded field names
+        val mrInts = mr.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+        val bInts = builderCls.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+        for (i in 0 until minOf(mrInts.size, bInts.size)) {
+            try {
+                mrInts[i].isAccessible = true; bInts[i].isAccessible = true
+                bInts[i].setInt(b, mrInts[i].getInt(mr))
+            } catch (_: Throwable) {}
+        }
+        val mrLongs = mr.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == Long::class.javaPrimitiveType }
+        val bLongs = builderCls.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == Long::class.javaPrimitiveType }
+        for (i in 0 until minOf(mrLongs.size, bLongs.size)) {
+            try {
+                mrLongs[i].isAccessible = true; bLongs[i].isAccessible = true
+                val v = mrLongs[i].getLong(mr)
+                bLongs[i].setLong(b, if (v == 0L) System.currentTimeMillis() + index else v)
+            } catch (_: Throwable) {}
+        }
         ctor.isAccessible = true
         return ctor.newInstance(b)
     }
@@ -423,6 +435,8 @@ object MessengerMedia {
             val list = Class.forName(GUAVA_LIST, false, cl).getMethod("copyOf", java.util.Collection::class.java).invoke(null, items)
             val source = mediaResource.declaredFields.firstOrNull { it.type.name == SEND_SOURCE }?.also { it.isAccessible = true }?.get(resources[0])
             val event = allocate(eventCls)
+            val strFields = eventCls.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+            val lastStrField = strFields.lastOrNull()
             for (f in eventCls.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 f.isAccessible = true
@@ -430,7 +444,7 @@ object MessengerMedia {
                     f.type.name == SEND_SOURCE -> f.set(event, source)
                     f.type.isEnum -> f.set(event, f.type.enumConstants.first { (it as Enum<*>).name == "NONE" })
                     f.type.name == GUAVA_LIST -> f.set(event, list)
-                    f.type == String::class.java -> f.set(event, if (f.name == "A04") "SendGalleryItemsEvent" else "unspecified")
+                    f.type == String::class.java -> f.set(event, if (f == lastStrField) "SendGalleryItemsEvent" else "unspecified")
                     f.type == java.lang.Boolean.TYPE -> f.setBoolean(event, false)
                 }
             }
