@@ -195,7 +195,8 @@ object InstantsVaultDialog {
                 val dateTv = cell.findViewWithTag<TextView>("date")
 
                 badge.visibility = if (entry.isVideo) View.VISIBLE else View.GONE
-                dateTv.text = dateFmt.format(Date(entry.savedAt))
+                val dStr = dateFmt.format(Date(entry.savedAt))
+                dateTv.text = if (entry.sender.isNotBlank()) "${entry.sender} · $dStr" else dStr
 
                 val file = InstantsVault.fileFor(ctx, entry)
                 iv.setTag(0x47530002, entry.id)
@@ -379,7 +380,8 @@ object InstantsVaultDialog {
         renderCurrent = {
             val e = entries[idx]
             val file = InstantsVault.fileFor(ctx, e)
-            infoTv.text = "${idx + 1}/${entries.size} · ${fullDateFmt.format(Date(e.savedAt))}"
+            val prefix = if (e.sender.isNotBlank()) "${e.sender} · " else ""
+            infoTv.text = "$prefix${idx + 1}/${entries.size} · ${fullDateFmt.format(Date(e.savedAt))}"
             prevBtn.alpha = if (idx > 0) 1f else 0.35f
             nextBtn.alpha = if (idx < entries.size - 1) 1f else 0.35f
 

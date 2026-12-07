@@ -1,6 +1,7 @@
 package dhp.tpl.groupstickerfix
 
 import android.app.Activity
+import android.app.AndroidAppHelper
 import android.app.Application
 import android.app.Dialog
 import android.content.ContentValues
@@ -67,6 +68,7 @@ import java.util.IdentityHashMap
 object MessengerInstants {
     private const val VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment"
     private const val ARCHIVE_VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.archive.cardviewer.MsgrQuicksnapArchiveCardLazyListFragment"
+    private const val ARCHIVE_GRID_FRAG = "com.facebook.messaging.quicksnap.consumption.archive.grid.MsgrQuicksnapArchiveGridFragment"
     private const val COMPOSER_FRAG = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragment"
     private const val CAPTURE_PREPARER = "com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapCapturePreparerImpl"
     private const val UPLOAD_STEP = "com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapUploadStep"
@@ -157,7 +159,8 @@ object MessengerInstants {
                     if (!dlOn && !vaultOn) return
                     lastQuicksnapMedia = param.thisObject
                     if (vaultOn) {
-                        val ctx = appContext ?: return
+                        val ctx = appContext ?: AndroidAppHelper.currentApplication()?.applicationContext ?: return
+                        appContext = ctx
                         val info = extractMediaInfo(param.thisObject) ?: return
                         InstantsVault.archiveAsync(ctx, info.id, info.url, info.isVideo)
                     }
@@ -189,20 +192,110 @@ object MessengerInstants {
                             )
                         }
                         if (vaultOn) {
-                            // Also archive the active media in case it was constructed before appContext was ready
+                            val sender = extractSenderName(frag)
                             findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
                                 ?.let { extractMediaInfo(it) }
-                                ?.let { InstantsVault.archiveAsync(root.context.applicationContext, it.id, it.url, it.isVideo) }
+                                ?.let { InstantsVault.archiveAsync(root.context.applicationContext, it.id, it.url, it.isVideo, sender) }
                             if (root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
                                 addVaultButton(root, nextToDownload = dlOn)
                             }
                         }
                     }
                 })
+                XposedBridge.hookAllMethods(fragCls, "onResume", object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)) return
+                        val frag = param.thisObject
+                        val ctx = appContext ?: AndroidAppHelper.currentApplication()?.applicationContext ?: return
+                        val sender = extractSenderName(frag)
+                        findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap())
+                            ?.let { extractMediaInfo(it) }
+                            ?.let { InstantsVault.archiveAsync(ctx, it.id, it.url, it.isVideo, sender) }
+                    }
+                })
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: $fragName hook failed: $t")
             }
         }
+
+        // Also show Vault button on the Instants Archive Grid screen
+        try {
+            val gridCls = XposedHelpers.findClass(ARCHIVE_GRID_FRAG, cl)
+            XposedBridge.hookAllMethods(gridCls, "onViewCreated", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)) return
+                    val root = getOverlayRoot(param.thisObject)
+                        ?: (param.args.firstOrNull() as? ViewGroup)
+                        ?: return
+                    if (root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
+                        addVaultButton(root, nextToDownload = false)
+                    }
+                }
+            })
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Structurally extracts the sender's display name from the ThreadKey-bearing Instant bucket/card wrapper. */
+    private fun extractSenderName(frag: Any): String {
+        val seen = IdentityHashMap<Any, Boolean>()
+        return findSenderInObj(frag, 3, seen) ?: ""
+    }
+
+    private fun findSenderInObj(obj: Any?, depth: Int, seen: IdentityHashMap<Any, Boolean>): String? {
+        if (obj == null || depth < 0) return null
+        if (obj is String || obj is Number || obj is Boolean || obj is Char || obj is View || obj is Context || obj is ClassLoader) return null
+        if (seen.put(obj, true) != null) return null
+        val n = obj.javaClass.name
+        if (!(n.startsWith("com.facebook") || n.startsWith("X."))) return null
+
+        var hasThreadKey = false
+        val names = mutableListOf<String>()
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                try {
+                    f.isAccessible = true
+                    val v = f.get(obj) ?: continue
+                    if (v.javaClass.name.endsWith("ThreadKey")) {
+                        hasThreadKey = true
+                    } else if (v is String && isLikelySenderName(v)) {
+                        names.add(v)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            c = c.superclass
+        }
+        if (hasThreadKey && names.isNotEmpty()) {
+            return names.first()
+        }
+        if (depth == 0) return null
+        c = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                try {
+                    f.isAccessible = true
+                    val v = f.get(obj) ?: continue
+                    findSenderInObj(v, depth - 1, seen)?.let { return it }
+                } catch (_: Throwable) {
+                }
+            }
+            c = c.superclass
+        }
+        return null
+    }
+
+    private fun isLikelySenderName(s: String): Boolean {
+        val t = s.trim()
+        if (t.length !in 2..40) return false
+        if (t.startsWith("http") || t.startsWith("/") || t.startsWith("quicksnap")) return false
+        if (t.all { it.isDigit() || it == '-' || it == '_' || it == ':' }) return false
+        if (t.count { it == '-' } >= 3 && t.length >= 24) return false // UUID
+        if (!t.any { it.isLetter() }) return false
+        return true
     }
 
     private data class MediaInfo(val id: String?, val url: String, val isVideo: Boolean)
@@ -286,20 +379,28 @@ object MessengerInstants {
     private fun installInstantsUpload(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         val cl = lpparam.classLoader
 
-        // Composer UI: add gallery button, watch caption, restore on resume
+        // Composer UI: add gallery button + Vault button on camera screen, watch caption, restore on resume
         try {
             val compCls = XposedHelpers.findClass(COMPOSER_FRAG, cl)
             XposedBridge.hookAllMethods(compCls, "onViewCreated", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                    val uploadOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)
+                    val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
+                    if (!uploadOn && !vaultOn) return
                     val root = getOverlayRoot(param.thisObject)
                         ?: (param.args.firstOrNull() as? ViewGroup)
                         ?: return
                     appContext = root.context.applicationContext
                     composerRootRef = WeakReference(root)
-                    watchComposerCaption(root)
-                    if (root.findViewWithTag<View>(UPLOAD_BTN_TAG) != null) return
-                    addUploadButton(root)
+                    if (uploadOn) {
+                        watchComposerCaption(root)
+                        if (root.findViewWithTag<View>(UPLOAD_BTN_TAG) == null) {
+                            addUploadButton(root)
+                        }
+                    }
+                    if (vaultOn && root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
+                        addVaultButton(root, nextToDownload = false)
+                    }
                 }
             })
             XposedBridge.hookAllMethods(compCls, "onResume", object : XC_MethodHook() {

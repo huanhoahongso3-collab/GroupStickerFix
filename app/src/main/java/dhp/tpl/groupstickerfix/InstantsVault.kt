@@ -32,6 +32,7 @@ object InstantsVault {
         val isVideo: Boolean,
         val savedAt: Long,
         val sizeBytes: Long,
+        val sender: String = "",
     )
 
     fun vaultDir(ctx: Context): File = File(ctx.filesDir, DIR_NAME).apply { mkdirs() }
@@ -50,18 +51,21 @@ object InstantsVault {
     }
 
     /** Downloads and archives an Instant asynchronously if not already in the vault. */
-    fun archiveAsync(ctx: Context, mediaId: String?, sourceUrl: String, isVideo: Boolean) {
+    fun archiveAsync(ctx: Context, mediaId: String?, sourceUrl: String, isVideo: Boolean, sender: String = "") {
         val appCtx = ctx.applicationContext
         val id = stableId(mediaId, sourceUrl)
-        if (!inFlight.add(id)) return
+        if (!inFlight.add(id)) {
+            if (sender.isNotBlank()) updateSenderAsync(appCtx, id, sender)
+            return
+        }
 
         io.execute {
             try {
                 val dir = vaultDir(appCtx)
                 val ext = if (isVideo) "mp4" else "jpg"
                 val finalFile = File(dir, "$id.$ext")
-                if (finalFile.exists() && finalFile.length() > 1024L) {
-                    ensureInIndex(dir, Entry(id, finalFile.name, isVideo, finalFile.lastModified(), finalFile.length()))
+                if (finalFile.exists() && finalFile.length() >= 8192L) {
+                    ensureInIndex(dir, Entry(id, finalFile.name, isVideo, finalFile.lastModified(), finalFile.length(), sender))
                     return@execute
                 }
 
@@ -93,7 +97,8 @@ object InstantsVault {
                     input.use { it.copyTo(out) }
                 }
 
-                if (tmpFile.length() < 1024L) {
+                // Skip tiny blur/grid thumbnails (< 8 KB) so only full Instants are vaulted
+                if (tmpFile.length() < 8192L) {
                     tmpFile.delete()
                     return@execute
                 }
@@ -103,13 +108,27 @@ object InstantsVault {
                     tmpFile.delete()
                 }
 
-                val entry = Entry(id, finalFile.name, isVideo, System.currentTimeMillis(), finalFile.length())
+                val entry = Entry(id, finalFile.name, isVideo, System.currentTimeMillis(), finalFile.length(), sender)
                 ensureInIndex(dir, entry)
-                XposedBridge.log("${Resolver.TAG}: vaulted Instant ${finalFile.name} (${finalFile.length()}B)")
+                XposedBridge.log("${Resolver.TAG}: vaulted Instant ${finalFile.name} (${finalFile.length()}B) sender=$sender")
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: vault archive failed: $t")
             } finally {
                 inFlight.remove(id)
+            }
+        }
+    }
+
+    private fun updateSenderAsync(appCtx: Context, id: String, sender: String) {
+        io.execute {
+            synchronized(lock) {
+                val dir = vaultDir(appCtx)
+                val list = readIndexLocked(dir).toMutableList()
+                val idx = list.indexOfFirst { it.id == id }
+                if (idx >= 0 && list[idx].sender.isBlank()) {
+                    list[idx] = list[idx].copy(sender = sender)
+                    writeIndexLocked(dir, list)
+                }
             }
         }
     }
@@ -141,7 +160,14 @@ object InstantsVault {
 
     private fun ensureInIndex(dir: File, entry: Entry) = synchronized(lock) {
         val list = readIndexLocked(dir).toMutableList()
-        if (list.any { it.id == entry.id }) return@synchronized
+        val existingIdx = list.indexOfFirst { it.id == entry.id }
+        if (existingIdx >= 0) {
+            if (list[existingIdx].sender.isBlank() && entry.sender.isNotBlank()) {
+                list[existingIdx] = list[existingIdx].copy(sender = entry.sender)
+                writeIndexLocked(dir, list)
+            }
+            return@synchronized
+        }
         list.add(entry)
         writeIndexLocked(dir, list)
     }
@@ -164,6 +190,7 @@ object InstantsVault {
                         isVideo = o.optBoolean("isVideo", false),
                         savedAt = o.optLong("savedAt", 0L),
                         sizeBytes = o.optLong("sizeBytes", 0L),
+                        sender = o.optString("sender", ""),
                     ),
                 )
             }
@@ -184,6 +211,7 @@ object InstantsVault {
                         put("isVideo", e.isVideo)
                         put("savedAt", e.savedAt)
                         put("sizeBytes", e.sizeBytes)
+                        put("sender", e.sender)
                     },
                 )
             }
