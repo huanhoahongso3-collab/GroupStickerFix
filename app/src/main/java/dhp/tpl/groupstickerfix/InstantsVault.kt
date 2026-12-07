@@ -126,7 +126,7 @@ object InstantsVault {
         }
     }
 
-    private fun updateSenderAsync(appCtx: Context, id: String, sender: String) {
+    fun updateSenderAsync(appCtx: Context, id: String, sender: String) {
         io.execute {
             synchronized(lock) {
                 val dir = vaultDir(appCtx)
