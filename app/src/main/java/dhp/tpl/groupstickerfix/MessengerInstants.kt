@@ -320,8 +320,8 @@ object MessengerInstants {
                 Modifier.isStatic(m.modifiers) &&
                     m.parameterTypes.any { it == upCls } &&
                     m.parameterTypes.any { it == String::class.java } &&
-                    m.parameterTypes.any { it == Long.TYPE } &&
-                    m.parameterTypes.any { it == Boolean.TYPE }
+                    m.parameterTypes.any { it == Long::class.javaPrimitiveType } &&
+                    m.parameterTypes.any { it == Boolean::class.javaPrimitiveType }
             }
             if (uploadMethod != null) {
                 XposedBridge.hookMethod(uploadMethod, object : XC_MethodHook() {
