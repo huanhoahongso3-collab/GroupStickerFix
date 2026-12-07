@@ -417,7 +417,7 @@ object VideoCropDialog {
                 cropTop = ((1f - cropH) * (0.5f + 0.5f * panY)).coerceIn(0f, 1f - cropH)
             }
 
-            renderer = GlCropRenderer(encInputSurface, outSize, outSize, cropLeft, cropTop, cropW, cropH, meta.rotation)
+            renderer = GlCropRenderer(encInputSurface, outSize, outSize, cropLeft, cropTop, cropW, cropH)
             decoderSurface = Surface(renderer.surfaceTexture)
 
             val decMime = videoFormat.getString(MediaFormat.KEY_MIME)!!
@@ -566,7 +566,6 @@ object VideoCropDialog {
         cropTop: Float,
         cropW: Float,
         cropH: Float,
-        rotationDeg: Int,
     ) : SurfaceTexture.OnFrameAvailableListener {
 
         private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -666,31 +665,19 @@ object VideoCropDialog {
                     put(verts); position(0)
                 }
 
-            // Display-space corners (GL y=0 is bottom, cropTop is from top -> y = 1 - cropTop)
+            // Display-space corners (GL y=0 is bottom, cropTop is from top -> y = 1 - cropTop).
+            // SurfaceTexture.getTransformMatrix(stMatrix) already applies container rotation & Y-flip.
             val u0 = cropLeft
             val u1 = cropLeft + cropW
             val vBottom = 1f - (cropTop + cropH)
             val vTop = 1f - cropTop
 
-            val corners = arrayOf(
-                u0 to vBottom,
-                u1 to vBottom,
-                u0 to vTop,
-                u1 to vTop,
+            val tex = floatArrayOf(
+                u0, vBottom,
+                u1, vBottom,
+                u0, vTop,
+                u1, vTop,
             )
-            // Inverse-rotate display UVs back into raw decoder buffer coordinates
-            val tex = FloatArray(8)
-            for (i in 0 until 4) {
-                val (du, dv) = corners[i]
-                val (ru, rv) = when (rotationDeg % 360) {
-                    90 -> (1f - dv) to du
-                    180 -> (1f - du) to (1f - dv)
-                    270 -> dv to (1f - du)
-                    else -> du to dv
-                }
-                tex[i * 2] = ru
-                tex[i * 2 + 1] = rv
-            }
             quadTexCoords = ByteBuffer.allocateDirect(tex.size * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
                     put(tex); position(0)
