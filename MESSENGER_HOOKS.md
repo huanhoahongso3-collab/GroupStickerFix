@@ -163,11 +163,14 @@ Instagram's Instants feature is internally named **QuickSnap** (`com.instagram.q
 - **Storage & UI:** Shares `InstantsVault.kt` (`filesDir/gsf_instants_vault/`) and `InstantsVaultDialog.kt` with Messenger.
 
 ### C. Gallery Upload (`Prefs.INSTAGRAM_INSTANTS_UPLOAD`)
-- **Camera UI anchor:** `com.instagram.quicksnap.camera.ui.QuickSnapCoverFrameLayout` (`View.onAttachedToWindow` / `onDetachedFromWindow`). Adds Gallery (`ic_menu_gallery`) and Vault buttons to `decorView` and renders a `CENTER_CROP` `ImageView` live preview inside `QuickSnapCoverFrameLayout`.
-- **Capture swap:**
+- **Camera UI anchor:** `com.instagram.quicksnap.camera.ui.QuickSnapCoverFrameLayout` (`View.onAttachedToWindow` / `onDetachedFromWindow` + `dispatchDraw(Canvas)`). Adds Gallery (`ic_menu_gallery`) and Vault buttons to `decorView`, and draws the live preview `Bitmap` directly in `dispatchDraw(Canvas)` clipped to `QuickSnapCoverFrameLayout`'s internal squircle `Path` at `(getHorizontalMarginPx(), getVerticalCropOffsetPx(), getPreviewSizePx())`.
+- **Photo capture swap:**
   - `com.instagram.quicksnap.camera.hq.QuickSnapStillRenderer`: structurally hooks methods accepting `(Bitmap, FilterModel, ...)` (HQ camera path).
-  - `com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel`: structurally hooks methods accepting `(Context, Bitmap, ...)` (standard capture/upload path).
-  - Replaces the `Bitmap` argument with an EXIF-oriented, center-cropped `Bitmap` matching the camera `Bitmap`'s exact `(width, height)` so Instagram's native filters, `QuickSnapCaptionBurner`, and send animation run unchanged.
+  - `com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel`: structurally hooks methods accepting `(Context, Bitmap, ...)` (both preview helper and upload method). Replaces the `Bitmap` argument with an EXIF-oriented, center-cropped `Bitmap` matching the camera `Bitmap`'s exact `(width, height)`.
+- **Video capture swap & 1:1 cropper (`VideoCropDialog.kt`):**
+  - Picking a video launches `VideoCropDialog` with a live looping `TextureView` preview inside a 1:1 square frame (drag to pan) and a hardware `MediaCodec` + OpenGL ES (`EGL14`/`GLES20`) transcoder that outputs a `720×720` square MP4 while copying the original audio track untouched.
+  - Structurally hooks `QuickSnapCameraViewModel$onVideoRecorded$2`, `QuickSnapCameraViewModel$onVideoRecorded$2$1`, and `QuickSnapCameraViewModel`'s `(Context, Bitmap, ..., File, ...)` upload method to swap the `File`, duration, and cover `Bitmap`, clearing the camera's `Float` vertical crop offset while preserving Instagram's 1:1 target dimensions.
+  - Blocks tap-to-photo when a video is queued and blocks hold-to-video (`onVideoRecorded$2.invokeSuspend`) when a photo is queued.
 
 ---
 

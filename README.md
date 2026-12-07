@@ -33,9 +33,9 @@ Open the module app (or its entry in LSPosed) to switch each tweak on or off ind
 - **Messenger: Instants vault (keep forever)** - automatically archives other people's received and viewed Instants locally (surviving watch, 24h expiry, and sender deletion, with sender names saved and your own Instants skipped) and adds a Vault button on the Instant viewer, camera, and archive screens to browse, view full-screen, save to gallery, or clear archived Instants.
 - **Messenger: upload Instant from gallery** - adds a gallery button in the Instant camera; shows a live preview overlay over the camera, swaps the uploaded file at Messenger's upload step, and renders Messenger's native read-only corner-arc caption (without the `×` delete button) onto the gallery photo.
 - **Messenger: download View-Once media** - adds a download button in chat View-Once viewers to save both original View-Once photos and decrypted View-Once videos.
-- **Instagram: download Instants** - adds a download button in the Instagram QuickSnap viewer to save the photo/video directly to Pictures/Movies.
-- **Instagram: upload Instant from gallery** - adds a gallery button in the Instagram QuickSnap camera, shows a live preview overlay, and swaps the captured photo with the selected gallery image before filters/captioning/upload.
-- **Instagram: Instants vault (keep forever)** - automatically archives other people's Instagram Instants locally (in viewer and background prefetch, skipping your own) and adds a Vault button on the viewer and camera screens.
+- **Instagram: upload Instant from gallery** - adds a gallery button in the Instagram QuickSnap camera supporting both **photos** (live squircle preview, tap shutter to send) and **videos** (interactive 1:1 square drag-to-crop UI with hardware `MediaCodec`/GLES transcoding preserving audio, hold shutter to send), plus mismatch guards preventing accidental camera sends.
+- **Instagram: download Instants** *(experimental / not yet tested)* - adds a download button in the Instagram QuickSnap viewer to save photos and videos directly to Pictures/Movies.
+- **Instagram: Instants vault (keep forever)** *(experimental / not yet tested)* - automatically archives other people's Instagram Instants locally (photos and videos, in viewer and background prefetch, skipping your own) and adds a Vault button on the viewer and camera screens.
 
 For maintaining or re-finding Messenger hooks in smali after major app rewrites, see [MESSENGER_HOOKS.md](MESSENGER_HOOKS.md).
 
