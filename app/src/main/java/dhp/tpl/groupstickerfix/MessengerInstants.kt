@@ -8,9 +8,12 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.media.ExifInterface
 import android.media.MediaExtractor
@@ -619,9 +622,29 @@ object MessengerInstants {
         }
         val cropped = Bitmap.createBitmap(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch)
         val scaled = Bitmap.createScaledBitmap(cropped, tw, th, true)
+        val outBmp = if (scaled.isMutable) scaled else scaled.copy(Bitmap.Config.ARGB_8888, true)
+
+        // Render Messenger's native corner-arc caption drawable (MsgrQuicksnapCornerArcCaptionView.A06) onto the gallery photo
+        try {
+            val capView = captionViewRef?.get()
+            val qqt = if (capView != null) objField(capView, "A06") as? Drawable else null
+            val cap = savedCaption?.takeIf {
+                it.isNotBlank() && System.currentTimeMillis() - savedCaptionSince <= PENDING_TTL_MS
+            }
+            if (qqt != null && cap != null) {
+                val prev = Rect(qqt.bounds)
+                val canvas = Canvas(outBmp)
+                qqt.setBounds(0, 0, tw, th)
+                qqt.draw(canvas)
+                qqt.bounds = prev
+                XposedBridge.log("${Resolver.TAG}: rendered corner-arc caption onto gallery photo: $cap")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: caption render onto gallery photo failed: $t")
+        }
 
         FileOutputStream(target, false).use { out ->
-            scaled.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            outBmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
             out.flush()
         }
         return true
