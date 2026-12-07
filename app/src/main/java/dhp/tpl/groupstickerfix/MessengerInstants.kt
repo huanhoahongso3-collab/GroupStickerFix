@@ -13,6 +13,9 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.drawable.GradientDrawable
 import android.media.ExifInterface
+import android.media.MediaExtractor
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -73,6 +76,9 @@ object MessengerInstants {
 
     @Volatile
     private var bestEphemeralArea = 0L
+
+    @Volatile
+    private var lastEphemeralVideoUrl: String? = null
 
     @Volatile
     private var pendingGalleryFile: File? = null
@@ -620,6 +626,7 @@ object MessengerInstants {
                         ephemeralActive = true
                         bestEphemeralBitmap = null
                         bestEphemeralArea = 0L
+                        lastEphemeralVideoUrl = null
                     }
                 })
                 for (endMethod in listOf("onDismiss", "onDestroyView")) {
@@ -649,6 +656,24 @@ object MessengerInstants {
                 })
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: $fragName hook failed: $t")
+            }
+        }
+
+        // Fallback: capture video data sources while View-Once viewer is active
+        for (cls in listOf(MediaPlayer::class.java, MediaMetadataRetriever::class.java, MediaExtractor::class.java)) {
+            try {
+                XposedBridge.hookAllMethods(cls, "setDataSource", object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!ephemeralActive || !HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                        for (arg in param.args) {
+                            when (arg) {
+                                is String -> if (isUrlOrPath(arg)) lastEphemeralVideoUrl = arg
+                                is Uri -> if (isUrlOrPath(arg.toString())) lastEphemeralVideoUrl = arg.toString()
+                            }
+                        }
+                    }
+                })
+            } catch (_: Throwable) {
             }
         }
 
@@ -701,12 +726,35 @@ object MessengerInstants {
         val cands = ArrayList<Cand>()
         val seen = IdentityHashMap<Any, Boolean>()
 
-        // 1. MediaViewFragment holds MediaMessageItem directly in A0j / A0i / A0h
+        // 1. MediaViewFragment holds MediaMessageItem in A0j / A0i / A0h, or inside A0g (X.6iZ).A02
+        val items = ArrayList<Any>()
         for (fieldName in listOf("A0j", "A0i", "A0h")) {
-            val item = objField(frag, fieldName) ?: continue
+            objField(frag, fieldName)?.let { items.add(it) }
+        }
+        if (items.isEmpty()) {
+            val holder = objField(frag, "A0g")
+            val list = if (holder != null) objField(holder, "A02") as? Iterable<*> else null
+            if (list != null) {
+                for (it in list) if (it != null) items.add(it)
+            }
+        }
+        for (item in items) {
+            var itemIsVideo = false
             try {
                 val res = XposedHelpers.callMethod(item, "CBW")
-                if (res != null) walkMediaResource(res, cands)
+                if (res != null) {
+                    itemIsVideo = objField(res, "A0R")?.toString()?.contains("VIDEO", ignoreCase = true) == true
+                    walkMediaResource(res, itemIsVideo, cands)
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                val uri = XposedHelpers.callMethod(item, "Bwu") as? Uri
+                val s = uri?.toString()
+                if (s != null && isUrlOrPath(s)) {
+                    val isVid = itemIsVideo || s.substringBefore('?').lowercase().endsWith(".mp4")
+                    cands.add(Cand(s, 3_000_000L, isVid))
+                }
             } catch (_: Throwable) {
             }
             try {
@@ -727,23 +775,28 @@ object MessengerInstants {
         } catch (_: Throwable) {
         }
 
+        // 3. Fallback video source captured from MediaPlayer / MediaExtractor / MediaMetadataRetriever
+        lastEphemeralVideoUrl?.let { v ->
+            cands.add(Cand(v, 500_000L, true))
+        }
+
         XposedBridge.log(
-            "${Resolver.TAG}: view-once frag=${frag.javaClass.simpleName} candidates=" +
+            "${Resolver.TAG}: view-once frag=${frag.javaClass.simpleName} items=${items.size} candidates=" +
                 cands.joinToString(" | ") { "${if (it.video) "V" else "I"}:${it.score}:${it.value.take(120)}" },
         )
 
-        cands.filter { it.video }.maxByOrNull { it.score }?.let { return it.value }
+        cands.filter { it.video }.maxByOrNull { it.score }?.let { return "VIDEO::" + it.value }
         cands.filter { !it.video }.maxByOrNull { it.score }?.let { return it.value }
         return null
     }
 
-    private fun walkMediaResource(res: Any, out: MutableList<Cand>) {
+    private fun walkMediaResource(res: Any, isVideoHint: Boolean, out: MutableList<Cand>) {
         // MediaResource has Uri fields A0D..A0H (A0E is typically the main media URI)
         for (fn in listOf("A0E", "A0D", "A0F", "A0G", "A0H")) {
             val u = objField(res, fn) as? Uri ?: continue
             val s = u.toString()
             if (!isUrlOrPath(s)) continue
-            val isVid = s.substringBefore('?').lowercase().endsWith(".mp4")
+            val isVid = isVideoHint || s.substringBefore('?').lowercase().endsWith(".mp4")
             out.add(Cand(s, if (fn == "A0E") 2_000_000L else 1_000_000L, isVid))
         }
     }
@@ -1004,10 +1057,12 @@ object MessengerInstants {
         }.start()
     }
 
-    private fun downloadAndSave(ctx: Context, source: String) {
+    private fun downloadAndSave(ctx: Context, rawSource: String) {
         Thread {
             try {
-                val isVideo = source.substringBefore('?').contains(".mp4", ignoreCase = true)
+                val forceVideo = rawSource.startsWith("VIDEO::")
+                val source = if (forceVideo) rawSource.removePrefix("VIDEO::") else rawSource
+                val isVideo = forceVideo || source.substringBefore('?').contains(".mp4", ignoreCase = true)
                 val ext = if (isVideo) "mp4" else "jpg"
                 val mime = if (isVideo) "video/mp4" else "image/jpeg"
                 val name = "Media_${System.currentTimeMillis()}.$ext"
