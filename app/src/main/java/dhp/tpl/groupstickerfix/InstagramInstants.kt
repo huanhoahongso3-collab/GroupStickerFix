@@ -62,6 +62,8 @@ object InstagramInstants {
     @Volatile private var currentUserId: String? = null
     @Volatile private var currentItem: QuickSnapItem? = null
     @Volatile private var pendingGalleryFile: File? = null
+    @Volatile private var recentSwapFile: File? = null
+    @Volatile private var recentSwapAtMs: Long = 0L
     @Volatile private var cameraPreviewHostRef: WeakReference<ViewGroup>? = null
 
     private val seenArchivedKeys = Collections.synchronizedSet(HashSet<String>())
@@ -379,7 +381,7 @@ object InstagramInstants {
                 val bmpIdx = p.indexOfFirst { it == Bitmap::class.java }
                 val hasFilter = filterModelClass != null && p.any { filterModelClass.isAssignableFrom(it) }
                 if (bmpIdx >= 0 && (hasFilter || p.size >= 4)) {
-                    XposedBridge.hookMethod(m, makeBitmapSwapHook(bmpIdx, "QuickSnapStillRenderer"))
+                    XposedBridge.hookMethod(m, makeBitmapSwapHook(bmpIdx, "QuickSnapStillRenderer.${m.name}", consume = false))
                     hooked++
                 }
             }
@@ -396,7 +398,10 @@ object InstagramInstants {
                 val bmpIdx = p.indexOfFirst { it == Bitmap::class.java }
                 val hasContext = p.any { Context::class.java.isAssignableFrom(it) }
                 if (bmpIdx >= 0 && hasContext) {
-                    XposedBridge.hookMethod(m, makeBitmapSwapHook(bmpIdx, "QuickSnapCameraViewModel"))
+                    // Void helpers (e.g. capture animation/thumbnail) must NOT consume pendingGalleryFile
+                    // before the actual suspend upload method (non-void Object return) runs.
+                    val isUploadMethod = m.returnType != Void.TYPE
+                    XposedBridge.hookMethod(m, makeBitmapSwapHook(bmpIdx, "QuickSnapCameraViewModel.${m.name}", consume = isUploadMethod))
                     hooked++
                 }
             }
@@ -404,13 +409,17 @@ object InstagramInstants {
         }
     }
 
-    private fun makeBitmapSwapHook(bmpIdx: Int, label: String): XC_MethodHook =
+    private fun makeBitmapSwapHook(bmpIdx: Int, label: String, consume: Boolean): XC_MethodHook =
         object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
-                val file = pendingGalleryFile ?: return
+                val now = System.currentTimeMillis()
+                val file = pendingGalleryFile
+                    ?: recentSwapFile?.takeIf { now - recentSwapAtMs <= 3000L }
+                    ?: return
                 if (!file.exists()) {
                     pendingGalleryFile = null
+                    recentSwapFile = null
                     return
                 }
                 val orig = param.args.getOrNull(bmpIdx) as? Bitmap ?: return
@@ -419,9 +428,13 @@ object InstagramInstants {
                 val replacement = decodeCroppedBitmap(file, targetW, targetH)
                 if (replacement != null) {
                     param.args[bmpIdx] = replacement
-                    pendingGalleryFile = null
-                    clearCameraPreview()
-                    XposedBridge.log("${Resolver.TAG}: swapped IG Instant bitmap in $label (${targetW}x$targetH)")
+                    recentSwapFile = file
+                    recentSwapAtMs = now
+                    if (consume) {
+                        pendingGalleryFile = null
+                        clearCameraPreview()
+                    }
+                    XposedBridge.log("${Resolver.TAG}: swapped IG Instant bitmap in $label (${targetW}x$targetH, consume=$consume)")
                 }
             }
         }
