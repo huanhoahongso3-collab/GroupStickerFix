@@ -1,6 +1,7 @@
 package dhp.tpl.groupstickerfix
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -8,9 +9,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -34,11 +35,10 @@ import java.net.URL
 object MessengerInstants {
     private const val VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment"
     private const val COMPOSER_FRAG = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragment"
-    private const val CAMERA_LISTENER = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragmentCameraKt\$setupCameraListener\$1"
     private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
     private const val EPHEMERAL_FRAG = "com.facebook.messaging.media.ephemeralmedia.viewer.EphemeralMediaViewerFragment"
-    private const val EPHEMERAL_CONTAINER = "com.facebook.messaging.media.ephemeralmedia.viewer.gesture.EphemeralMediaViewerGestureContainer"
-    private const val EPHEMERAL_DATA = "com.facebook.messaging.model.attachment.EphemeralMediaData"
+    private const val MEDIA_VIEW_FRAG = "com.facebook.messaging.media.viewer.fragment.mediaview.MediaViewFragment"
+    private const val IMAGE_REQ_BUILDER = "com.facebook.imagepipeline.request.ImageRequestBuilder"
     private const val BTN_TAG = "gsf_instants_dl"
     private const val EPHEMERAL_BTN_TAG = "gsf_ephemeral_dl"
     private const val UPLOAD_BTN_TAG = "gsf_instants_ul"
@@ -51,11 +51,15 @@ object MessengerInstants {
     private var lastEphemeralUrl: String? = null
 
     @Volatile
+    private var ephemeralActive = false
+
+    @Volatile
     private var pendingGalleryFile: File? = null
 
-    fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
+    fun install(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         val cl = lpparam.classLoader
 
+        // 1. Instants media model: capture original photo/video URL (avoiding frame/overlay/preview)
         try {
             val mediaCls = XposedHelpers.findClass(MEDIA_MODEL, cl)
             XposedBridge.hookAllConstructors(mediaCls, object : XC_MethodHook() {
@@ -69,53 +73,70 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapMedia hook failed: $t")
         }
 
+        // 2. Capture original View-Once image & video URLs while EphemeralMediaViewerFragment is open
         try {
-            val ephDataCls = XposedHelpers.findClass(EPHEMERAL_DATA, cl)
-            XposedBridge.hookAllConstructors(ephDataCls, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
-                    val url = extractUrl(param.thisObject)
-                    if (url != null) lastEphemeralUrl = url
+            val irbCls = XposedHelpers.findClass(IMAGE_REQ_BUILDER, cl)
+            XposedBridge.hookAllMethods(irbCls, "newBuilderWithSource", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (!ephemeralActive || !HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                    val uri = param.args.firstOrNull() as? Uri ?: return
+                    val s = uri.toString()
+                    if (isOriginalMediaUrl(s)) lastEphemeralUrl = s
                 }
             })
         } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: EphemeralMediaData hook failed: $t")
+            XposedBridge.log("${Resolver.TAG}: ImageRequestBuilder hook failed: $t")
         }
 
         try {
-            val ephContainerCls = XposedHelpers.findClass(EPHEMERAL_CONTAINER, cl)
-            XposedBridge.hookAllMethods(ephContainerCls, "onAttachedToWindow", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
-                    val root = param.thisObject as? ViewGroup ?: return
-                    if (root.findViewWithTag<View>(EPHEMERAL_BTN_TAG) != null) return
-                    addDownloadButton(root, EPHEMERAL_BTN_TAG) { lastEphemeralUrl }
+            XposedBridge.hookAllMethods(MediaPlayer::class.java, "setDataSource", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (!ephemeralActive || !HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                    for (arg in param.args) {
+                        when (arg) {
+                            is String -> if (arg.startsWith("http") || arg.startsWith("file") || arg.startsWith("/")) lastEphemeralUrl = arg
+                            is Uri -> lastEphemeralUrl = arg.toString()
+                        }
+                    }
                 }
             })
-        } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: EphemeralMediaViewerGestureContainer hook failed: $t")
+        } catch (_: Throwable) {
         }
 
-        try {
-            val ephFragCls = XposedHelpers.findClass(EPHEMERAL_FRAG, cl)
-            XposedBridge.hookAllMethods(ephFragCls, "onResume", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
-                    val root = (XposedHelpers.callMethod(param.thisObject, "getView") as? ViewGroup) ?: return
-                    if (root.findViewWithTag<View>(EPHEMERAL_BTN_TAG) != null) return
-                    addDownloadButton(root, EPHEMERAL_BTN_TAG) { lastEphemeralUrl }
+        // 3. View-Once viewer UI (EphemeralMediaViewerFragment is a DialogFragment -> attach to dialog decorView)
+        for (fragName in listOf(EPHEMERAL_FRAG, MEDIA_VIEW_FRAG)) {
+            try {
+                val cls = XposedHelpers.findClass(fragName, cl)
+                XposedBridge.hookAllMethods(cls, "onResume", object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                        if (fragName == EPHEMERAL_FRAG) ephemeralActive = true
+                        val root = getOverlayRoot(param.thisObject) ?: return
+                        if (root.findViewWithTag<View>(EPHEMERAL_BTN_TAG) != null) return
+                        addDownloadButton(root, EPHEMERAL_BTN_TAG) { lastEphemeralUrl }
+                    }
+                })
+                if (fragName == EPHEMERAL_FRAG) {
+                    XposedBridge.hookAllMethods(cls, "onDismiss", object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            ephemeralActive = false
+                        }
+                    })
                 }
-            })
-        } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: EphemeralMediaViewerFragment hook failed: $t")
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: $fragName hook failed: $t")
+            }
         }
 
+        // 4. Instants viewer UI
         try {
             val fragCls = XposedHelpers.findClass(VIEWER_FRAG, cl)
             XposedBridge.hookAllMethods(fragCls, "onViewCreated", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)) return
-                    val root = param.args.firstOrNull() as? ViewGroup ?: return
+                    val root = getOverlayRoot(param.thisObject)
+                        ?: (param.args.firstOrNull() as? ViewGroup)
+                        ?: return
                     if (root.findViewWithTag<View>(BTN_TAG) != null) return
                     addDownloadButton(root, BTN_TAG) { lastMediaUrl }
                 }
@@ -124,12 +145,15 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapViewerFragment hook failed: $t")
         }
 
+        // 5. Instants composer: gallery upload button + BitmapFactory/DexKit capture injection
         try {
             val compCls = XposedHelpers.findClass(COMPOSER_FRAG, cl)
             XposedBridge.hookAllMethods(compCls, "onViewCreated", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
-                    val root = param.args.firstOrNull() as? ViewGroup ?: return
+                    val root = getOverlayRoot(param.thisObject)
+                        ?: (param.args.firstOrNull() as? ViewGroup)
+                        ?: return
                     if (root.findViewWithTag<View>(UPLOAD_BTN_TAG) != null) return
                     addUploadButton(param.thisObject, root)
                 }
@@ -149,7 +173,7 @@ object MessengerInstants {
                             outFile.outputStream().use { output -> input.copyTo(output) }
                         }
                         pendingGalleryFile = outFile
-                        Toast.makeText(ctx, "Gallery photo ready — tap Capture to use it", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, "Gallery photo ready — tap Capture", Toast.LENGTH_SHORT).show()
                     } catch (t: Throwable) {
                         XposedBridge.log("${Resolver.TAG}: Instant gallery copy failed: $t")
                         Toast.makeText(ctx, "Failed to load image: ${t.message}", Toast.LENGTH_SHORT).show()
@@ -160,26 +184,78 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapComposerFragment hook failed: $t")
         }
 
+        // Intercept BitmapFactory.decodeByteArray / decodeFile when pendingGalleryFile is armed
         try {
-            val camCls = XposedHelpers.findClass(CAMERA_LISTENER, cl)
-            XposedBridge.hookAllMethods(camCls, "onPhotoCaptureFinished", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+            XposedBridge.hookAllMethods(BitmapFactory::class.java, "decodeByteArray", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
                     val file = pendingGalleryFile ?: return
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
                     pendingGalleryFile = null
-                    for (i in param.args.indices) {
-                        when (param.args[i]) {
-                            is File -> param.args[i] = file
-                            is String -> param.args[i] = file.absolutePath
-                            is Uri -> param.args[i] = Uri.fromFile(file)
-                            is Bitmap -> param.args[i] = BitmapFactory.decodeFile(file.absolutePath)
-                        }
-                    }
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                    if (bmp != null) param.result = bmp
                 }
             })
-        } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: CameraListener hook failed: $t")
+            XposedBridge.hookAllMethods(BitmapFactory::class.java, "decodeFile", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val file = pendingGalleryFile ?: return
+                    val path = param.args.firstOrNull() as? String ?: return
+                    if (path == file.absolutePath) return
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                    pendingGalleryFile = null
+                    param.args[0] = file.absolutePath
+                }
+            })
+        } catch (_: Throwable) {
         }
+
+        // Also resolve the obfuscated onPhotoCaptureFinished coroutine via DexKit to swap File/String/Uri args
+        try {
+            Resolver.resolve(lpparam, modulePath, "instants_capture", 1) {
+                findMethod {
+                    matcher {
+                        usingStrings("onPhotoCaptureFinished")
+                    }
+                }
+            }?.firstOrNull()?.let { method ->
+                XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                        val file = pendingGalleryFile ?: return
+                        pendingGalleryFile = null
+                        for (i in param.args.indices) {
+                            when (param.args[i]) {
+                                is File -> param.args[i] = file
+                                is String -> param.args[i] = file.absolutePath
+                                is Uri -> param.args[i] = Uri.fromFile(file)
+                                is Bitmap -> param.args[i] = BitmapFactory.decodeFile(file.absolutePath)
+                            }
+                        }
+                    }
+                })
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun getOverlayRoot(fragment: Any): ViewGroup? {
+        try {
+            val dialog = XposedHelpers.callMethod(fragment, "getDialog") as? Dialog
+            val decor = dialog?.window?.decorView as? ViewGroup
+            if (decor != null) return decor
+        } catch (_: Throwable) {
+        }
+        return try {
+            XposedHelpers.callMethod(fragment, "getView") as? ViewGroup
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun isOriginalMediaUrl(u: String): Boolean {
+        if (!u.startsWith("http://") && !u.startsWith("https://") && !u.startsWith("file://")) return false
+        val l = u.lowercase()
+        if (l.contains("profile") || l.contains("avatar") || l.contains("emoji") || l.contains("sticker")) return false
+        return true
     }
 
     private fun extractUrl(obj: Any?): String? {
@@ -200,9 +276,14 @@ object MessengerInstants {
             } catch (_: Throwable) {
             }
         }
+        // Prefer original photo/video (.jpg/.mp4) over frame/overlay/preview/thumb (.png/.webp)
         return candidates.firstOrNull { u ->
             val l = u.lowercase()
-            !l.contains("thumb") && !l.contains("preview") && !l.contains("frame")
+            (l.contains(".jpg") || l.contains(".jpeg") || l.contains(".mp4")) &&
+                !l.contains("thumb") && !l.contains("preview") && !l.contains("frame") && !l.contains("overlay")
+        } ?: candidates.firstOrNull { u ->
+            val l = u.lowercase()
+            !l.contains("thumb") && !l.contains("preview") && !l.contains("frame") && !l.contains("overlay") && !l.contains(".png")
         } ?: candidates.firstOrNull()
     }
 
@@ -233,7 +314,7 @@ object MessengerInstants {
         }
 
         val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.END).apply {
-            bottomMargin = px(32)
+            bottomMargin = px(40)
             marginEnd = px(16)
         }
         root.addView(btn, lp)
@@ -269,7 +350,7 @@ object MessengerInstants {
         }
 
         val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.START).apply {
-            bottomMargin = px(32)
+            bottomMargin = px(40)
             marginStart = px(16)
         }
         root.addView(btn, lp)
@@ -281,7 +362,7 @@ object MessengerInstants {
                 val isVideo = source.contains(".mp4", ignoreCase = true)
                 val ext = if (isVideo) "mp4" else "jpg"
                 val mime = if (isVideo) "video/mp4" else "image/jpeg"
-                val name = "Instant_${System.currentTimeMillis()}.$ext"
+                val name = "Media_${System.currentTimeMillis()}.$ext"
 
                 val input: InputStream = if (source.startsWith("http://") || source.startsWith("https://")) {
                     val conn = (URL(source).openConnection() as HttpURLConnection).apply {
@@ -320,7 +401,7 @@ object MessengerInstants {
                     Toast.makeText(ctx, "Saved $name", Toast.LENGTH_SHORT).show()
                 }
             } catch (t: Throwable) {
-                XposedBridge.log("${Resolver.TAG}: Instant download failed: $t")
+                XposedBridge.log("${Resolver.TAG}: Download failed: $t")
                 Handler(Looper.getMainLooper()).post {
                     Toast.makeText(ctx, "Download failed: ${t.message}", Toast.LENGTH_SHORT).show()
                 }
