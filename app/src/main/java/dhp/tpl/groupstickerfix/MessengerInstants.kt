@@ -17,7 +17,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.TextView
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -32,12 +33,18 @@ object MessengerInstants {
     private const val VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.viewer.MsgrQuicksnapViewerFragment"
     private const val COMPOSER_FRAG = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragment"
     private const val MEDIA_MODEL = "com.facebook.messaging.quicksnap.data.model.MsgrQuicksnapMedia"
+    private const val EPHEMERAL_FRAG = "com.facebook.messaging.media.ephemeralmedia.viewer.EphemeralMediaViewerFragment"
+    private const val EPHEMERAL_DATA = "com.facebook.messaging.model.attachment.EphemeralMediaData"
     private const val BTN_TAG = "gsf_instants_dl"
+    private const val EPHEMERAL_BTN_TAG = "gsf_ephemeral_dl"
     private const val UPLOAD_BTN_TAG = "gsf_instants_ul"
     private const val REQ_PICK_INSTANT = 0x4753 // "GS"
 
     @Volatile
     private var lastMediaUrl: String? = null
+
+    @Volatile
+    private var lastEphemeralUrl: String? = null
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
         val cl = lpparam.classLoader
@@ -56,13 +63,40 @@ object MessengerInstants {
         }
 
         try {
+            val ephDataCls = XposedHelpers.findClass(EPHEMERAL_DATA, cl)
+            XposedBridge.hookAllConstructors(ephDataCls, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                    val url = extractUrl(param.thisObject)
+                    if (url != null) lastEphemeralUrl = url
+                }
+            })
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: EphemeralMediaData hook failed: $t")
+        }
+
+        try {
+            val ephFragCls = XposedHelpers.findClass(EPHEMERAL_FRAG, cl)
+            XposedBridge.hookAllMethods(ephFragCls, "onViewCreated", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
+                    val root = param.args.firstOrNull() as? ViewGroup ?: return
+                    if (root.findViewWithTag<View>(EPHEMERAL_BTN_TAG) != null) return
+                    addDownloadButton(root, EPHEMERAL_BTN_TAG) { lastEphemeralUrl }
+                }
+            })
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: EphemeralMediaViewerFragment hook failed: $t")
+        }
+
+        try {
             val fragCls = XposedHelpers.findClass(VIEWER_FRAG, cl)
             XposedBridge.hookAllMethods(fragCls, "onViewCreated", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)) return
                     val root = param.args.firstOrNull() as? ViewGroup ?: return
                     if (root.findViewWithTag<View>(BTN_TAG) != null) return
-                    addDownloadButton(root)
+                    addDownloadButton(root, BTN_TAG) { lastMediaUrl }
                 }
             })
         } catch (t: Throwable) {
@@ -99,6 +133,7 @@ object MessengerInstants {
 
     private fun extractUrl(obj: Any?): String? {
         if (obj == null) return null
+        val candidates = mutableListOf<String>()
         for (f in obj.javaClass.declaredFields) {
             try {
                 f.isAccessible = true
@@ -109,43 +144,45 @@ object MessengerInstants {
                     else -> null
                 } ?: continue
                 if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("file://") || s.startsWith("/")) {
-                    return s
+                    candidates.add(s)
                 }
             } catch (_: Throwable) {
             }
         }
-        return null
+        return candidates.firstOrNull { u ->
+            val l = u.lowercase()
+            !l.contains("thumb") && !l.contains("preview") && !l.contains("frame")
+        } ?: candidates.firstOrNull()
     }
 
-    private fun addDownloadButton(root: ViewGroup) {
+    private fun addDownloadButton(root: ViewGroup, viewTag: String, urlProvider: () -> String?) {
         val ctx = root.context
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val btn = TextView(ctx).apply {
-            tag = BTN_TAG
-            text = "⬇"
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
+        val btn = ImageButton(ctx).apply {
+            tag = viewTag
+            setImageResource(android.R.drawable.stat_sys_download)
+            setColorFilter(Color.WHITE)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(0x99000000.toInt())
             }
-            setPadding(px(12), px(8), px(12), px(8))
+            setPadding(px(10), px(10), px(10), px(10))
             setOnClickListener {
-                val url = lastMediaUrl
+                val url = urlProvider()
                 if (url == null) {
-                    Toast.makeText(ctx, "No Instant media found yet", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "No media found yet", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                Toast.makeText(ctx, "Downloading Instant...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, "Downloading...", Toast.LENGTH_SHORT).show()
                 downloadAndSave(ctx.applicationContext, url)
             }
         }
 
-        val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.TOP or Gravity.END).apply {
-            topMargin = px(56)
+        val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = px(32)
             marginEnd = px(16)
         }
         root.addView(btn, lp)
@@ -156,17 +193,16 @@ object MessengerInstants {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val btn = TextView(ctx).apply {
+        val btn = ImageButton(ctx).apply {
             tag = UPLOAD_BTN_TAG
-            text = "🖼"
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
+            setImageResource(android.R.drawable.ic_menu_gallery)
+            setColorFilter(Color.WHITE)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(0x99000000.toInt())
             }
-            setPadding(px(12), px(8), px(12), px(8))
+            setPadding(px(10), px(10), px(10), px(10))
             setOnClickListener {
                 try {
                     val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
