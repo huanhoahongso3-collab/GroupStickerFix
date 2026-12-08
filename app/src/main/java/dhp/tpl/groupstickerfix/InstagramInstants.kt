@@ -71,6 +71,8 @@ object InstagramInstants {
     @Volatile private var previewBitmap: Bitmap? = null
     @Volatile private var recentSwapFile: File? = null
     @Volatile private var recentSwapAtMs: Long = 0L
+    @Volatile private var photoSwappedInShutter: Boolean = false
+    @Volatile private var videoSwappedInCtor: Boolean = false
     @Volatile private var lastMismatchToastMs: Long = 0L
     @Volatile private var cameraPreviewHostRef: WeakReference<ViewGroup>? = null
     @Volatile private var currentActivityRef: WeakReference<Activity>? = null
@@ -455,12 +457,16 @@ object InstagramInstants {
                                     VideoCropDialog.show(act, dest) { croppedFile ->
                                         pendingGalleryFile = croppedFile
                                         pendingIsVideo = true
+                                        photoSwappedInShutter = false
+                                        videoSwappedInCtor = false
                                         showCameraPreview(croppedFile, true)
                                         Toast.makeText(act, "Video ready! Hold shutter to send", Toast.LENGTH_SHORT).show()
                                     }
                                 } else {
                                     pendingGalleryFile = dest
                                     pendingIsVideo = false
+                                    photoSwappedInShutter = false
+                                    videoSwappedInCtor = false
                                     showCameraPreview(dest, false)
                                     Toast.makeText(act, "Photo ready! Tap shutter to send", Toast.LENGTH_SHORT).show()
                                 }
@@ -521,6 +527,66 @@ object InstagramInstants {
             cl,
         )
 
+        // Hook QuickSnapCameraShutterButtonComponent$processCapturedFrame$1$job$1$1 BEFORE
+        // Instagram's caption/timestamp composer burns the caption onto the photo Bitmap in-place.
+        val shutterJobClass = findClassOrNull(
+            "com.instagram.quicksnap.camera.ui.QuickSnapCameraShutterButtonComponent\$processCapturedFrame\$1\$job\$1\$1",
+            cl,
+        )
+        if (shutterJobClass != null) {
+            var hooked = 0
+            for (ctor in shutterJobClass.declaredConstructors) {
+                val p = ctor.parameterTypes
+                val bmpIdx = p.indexOfFirst { it == Bitmap::class.java }
+                if (bmpIdx >= 0) {
+                    XposedBridge.hookMethod(
+                        ctor,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
+                                if (pendingIsVideo && pendingGalleryFile != null) return
+                                val file = pendingGalleryFile ?: return
+                                if (!file.exists()) {
+                                    pendingGalleryFile = null
+                                    return
+                                }
+                                val orig = param.args.getOrNull(bmpIdx) as? Bitmap ?: return
+                                val targetW = orig.width.coerceAtLeast(360)
+                                val targetH = orig.height.coerceAtLeast(360)
+                                val replacement = decodeCroppedBitmap(file, targetW, targetH) ?: return
+                                param.args[bmpIdx] = replacement
+                                photoSwappedInShutter = true
+                                recentSwapFile = file
+                                recentSwapAtMs = System.currentTimeMillis()
+                                pendingGalleryFile = null
+                                clearCameraPreview()
+                                XposedBridge.log("${Resolver.TAG}: swapped IG Instant photo pre-caption in ShutterButton (${targetW}x$targetH)")
+                            }
+                        },
+                    )
+                    hooked++
+                }
+            }
+            runCatching {
+                XposedHelpers.findAndHookMethod(
+                    shutterJobClass,
+                    "invokeSuspend",
+                    Any::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
+                            if (pendingIsVideo && pendingGalleryFile != null) {
+                                param.result = Unit
+                                showMismatchToast("Video ready — hold shutter to send!")
+                                XposedBridge.log("${Resolver.TAG}: blocked photo capture in ShutterButton while video is queued")
+                            }
+                        }
+                    },
+                )
+            }
+            XposedBridge.log("${Resolver.TAG}: hooked $hooked ShutterButton pre-caption constructor(s)")
+        }
+
         // Hook QuickSnapStillRenderer: structural match on (Bitmap, FilterModel, ...)
         val rendererClass = findClassOrNull("com.instagram.quicksnap.camera.hq.QuickSnapStillRenderer", cl)
         if (rendererClass != null) {
@@ -531,7 +597,10 @@ object InstagramInstants {
                 val bmpIdx = p.indexOfFirst { it == Bitmap::class.java }
                 val hasFilter = filterModelClass != null && p.any { filterModelClass.isAssignableFrom(it) }
                 if (bmpIdx >= 0 && (hasFilter || p.size >= 4)) {
-                    XposedBridge.hookMethod(m, makeBitmapSwapHook(bmpIdx, "QuickSnapStillRenderer.${m.name}", consume = false))
+                    XposedBridge.hookMethod(
+                        m,
+                        makeBitmapSwapHook(bmpIdx, "QuickSnapStillRenderer.${m.name}", consume = false, blockIfVideo = true, respectPreSwap = false),
+                    )
                     hooked++
                 }
             }
@@ -556,10 +625,19 @@ object InstagramInstants {
                     )
                     hooked++
                 } else if (bmpIdx >= 0 && hasContext) {
-                    // Void helpers (e.g. capture animation/thumbnail) must NOT consume pendingGalleryFile
-                    // before the actual suspend upload method (non-void Object return) runs.
+                    // Void helpers (e.g. capture animation/thumbnail, also called during video upload!)
+                    // must NOT consume pendingGalleryFile and must NOT block valid video uploads.
                     val isUploadMethod = m.returnType != Void.TYPE
-                    XposedBridge.hookMethod(m, makeBitmapSwapHook(bmpIdx, "QuickSnapCameraViewModel.${m.name}", consume = isUploadMethod))
+                    XposedBridge.hookMethod(
+                        m,
+                        makeBitmapSwapHook(
+                            bmpIdx = bmpIdx,
+                            label = "QuickSnapCameraViewModel.${m.name}",
+                            consume = isUploadMethod,
+                            blockIfVideo = isUploadMethod,
+                            respectPreSwap = true,
+                        ),
+                    )
                     hooked++
                 }
             }
@@ -675,16 +753,24 @@ object InstagramInstants {
                     }
                 }
                 if (bmpIdx >= 0) {
+                    // When onVideoRecorded$2/$2$1 constructors already swapped the File, Instagram's own
+                    // thumbnail extractor already extracted frame 0 from our gallery MP4 AND burned the
+                    // caption onto it — preserve that caption-burned cover bitmap!
                     val orig = param.args.getOrNull(bmpIdx) as? Bitmap
-                    val tw = (orig?.width ?: 984).coerceAtLeast(360)
-                    val th = (orig?.height ?: 984).coerceAtLeast(360)
-                    extractVideoFirstFrame(file, tw, th)?.let { param.args[bmpIdx] = it }
+                    if (!videoSwappedInCtor || orig == null) {
+                        val tw = (orig?.width ?: 984).coerceAtLeast(360)
+                        val th = (orig?.height ?: 984).coerceAtLeast(360)
+                        extractVideoFirstFrame(file, tw, th)?.let { param.args[bmpIdx] = it }
+                    }
                 }
                 recentSwapFile = file
                 recentSwapAtMs = now
-                if (consume) {
+                if (!consume) {
+                    videoSwappedInCtor = true
+                } else {
                     pendingGalleryFile = null
                     pendingIsVideo = false
+                    videoSwappedInCtor = false
                     clearCameraPreview()
                 }
                 XposedBridge.log("${Resolver.TAG}: swapped IG Instant video in $label (src=${vw}x$vh, ${durMs}ms, consume=$consume)")
@@ -692,16 +778,32 @@ object InstagramInstants {
         }
     }
 
-    private fun makeBitmapSwapHook(bmpIdx: Int, label: String, consume: Boolean): XC_MethodHook =
+    private fun makeBitmapSwapHook(
+        bmpIdx: Int,
+        label: String,
+        consume: Boolean,
+        blockIfVideo: Boolean,
+        respectPreSwap: Boolean,
+    ): XC_MethodHook =
         object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_UPLOAD)) return
                 if (pendingIsVideo && pendingGalleryFile != null) {
-                    // Block photo capture/send when a video is queued
-                    val retType = (param.method as? Method)?.returnType
-                    param.result = if (retType == Void.TYPE) null else Unit
-                    showMismatchToast("Video ready — hold shutter to send!")
-                    XposedBridge.log("${Resolver.TAG}: blocked photo capture ($label) while video is queued")
+                    if (blockIfVideo) {
+                        val retType = (param.method as? Method)?.returnType
+                        param.result = if (retType == Void.TYPE) null else Unit
+                        showMismatchToast("Video ready — hold shutter to send!")
+                        XposedBridge.log("${Resolver.TAG}: blocked photo capture ($label) while video is queued")
+                    }
+                    return
+                }
+                // If ShutterButton already swapped the photo BEFORE caption burning, do NOT overwrite
+                // the caption-burned bitmap in A09/A1C!
+                if (respectPreSwap && photoSwappedInShutter && pendingGalleryFile == null) {
+                    if (consume) {
+                        photoSwappedInShutter = false
+                    }
+                    XposedBridge.log("${Resolver.TAG}: preserving caption-burned gallery bitmap in $label")
                     return
                 }
                 val now = System.currentTimeMillis()
@@ -1191,7 +1293,11 @@ object InstagramInstants {
         if (cropped !== src) src.recycle()
         val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
         if (scaled !== cropped) cropped.recycle()
-        return scaled
+        return if (scaled.isMutable) {
+            scaled
+        } else {
+            scaled.copy(Bitmap.Config.ARGB_8888, true).also { scaled.recycle() }
+        }
     }
 
     private fun hasMp4FtypHeader(file: File): Boolean = runCatching {
