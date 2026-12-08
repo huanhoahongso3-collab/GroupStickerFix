@@ -44,9 +44,8 @@ import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Interactive 1:1 square video cropper & rotator dialog with fast hardware MediaCodec/GLES
- * transcoding (AFAP operating rate, non-blocking pipeline, 30fps decimation, and zero-copy
- * remux fast path for already-square videos).
+ * Interactive 1:1 square video cropper & 90° rotator dialog + hardware MediaCodec/GLES transcoder
+ * so Instagram QuickSnap videos (which display in a 1:1 square) never look stretched.
  */
 object VideoCropDialog {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -300,7 +299,7 @@ object VideoCropDialog {
             rotateBtn.alpha = 0.5f
             progressBar.visibility = View.VISIBLE
             progressText.visibility = View.VISIBLE
-            progressText.text = "Processing video… 0%"
+            progressText.text = "Cropping video… 0%"
             runCatching { player?.pause() }
 
             val curPanX = panX
@@ -309,42 +308,22 @@ object VideoCropDialog {
             val outFile = File(ctx.cacheDir, "gsf_ig_instant_cropped.mp4")
 
             Thread {
-                val startMs = System.currentTimeMillis()
-                val ok = if (dispW == dispH && dispW <= 1080) {
-                    // Zero-copy fast path: video is already 1:1 square — remux with rotation hint in ~30ms!
-                    fastRemuxSquareMp4(
-                        srcFile = srcFile,
-                        dstFile = outFile,
-                        orientationHint = (meta.rotation + curRot) % 360,
-                        durationMs = meta.durationMs,
-                        cancelled = cancelled,
-                        onProgress = { pct ->
-                            mainHandler.post {
-                                progressBar.progress = pct
-                                progressText.text = "Processing video… $pct%"
-                            }
-                        },
-                    )
-                } else {
-                    transcodeSquareMp4(
-                        srcFile = srcFile,
-                        dstFile = outFile,
-                        meta = meta,
-                        outSize = outSize,
-                        panX = curPanX,
-                        panY = curPanY,
-                        userRotation = curRot,
-                        cancelled = cancelled,
-                        onProgress = { pct ->
-                            mainHandler.post {
-                                progressBar.progress = pct
-                                progressText.text = "Cropping video… $pct%"
-                            }
-                        },
-                    )
-                }
-                val elapsedMs = System.currentTimeMillis() - startMs
-                XposedBridge.log("${Resolver.TAG}: VideoCropDialog finished ok=$ok rot=$curRot elapsed=${elapsedMs}ms")
+                val ok = transcodeSquareMp4(
+                    srcFile = srcFile,
+                    dstFile = outFile,
+                    meta = meta,
+                    outSize = outSize,
+                    panX = curPanX,
+                    panY = curPanY,
+                    userRotation = curRot,
+                    cancelled = cancelled,
+                    onProgress = { pct ->
+                        mainHandler.post {
+                            progressBar.progress = pct
+                            progressText.text = "Cropping video… $pct%"
+                        }
+                    },
+                )
                 mainHandler.post {
                     if (cancelled.get()) return@post
                     dialog.dismiss()
@@ -404,79 +383,7 @@ object VideoCropDialog {
     }
 
     // -------------------------------------------------------------------------
-    // Zero-Copy Fast Remux Path (for already-1:1 videos, with instant rotation)
-    // -------------------------------------------------------------------------
-
-    private fun fastRemuxSquareMp4(
-        srcFile: File,
-        dstFile: File,
-        orientationHint: Int,
-        durationMs: Long,
-        cancelled: AtomicBoolean,
-        onProgress: (Int) -> Unit,
-    ): Boolean {
-        var extractor: MediaExtractor? = null
-        var muxer: MediaMuxer? = null
-        try {
-            if (dstFile.exists()) dstFile.delete()
-            extractor = MediaExtractor().apply { setDataSource(srcFile.absolutePath) }
-            muxer = MediaMuxer(dstFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            muxer.setOrientationHint(((orientationHint % 360) + 360) % 360)
-
-            val trackMap = HashMap<Int, Int>()
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                    val dstIdx = runCatching { muxer.addTrack(fmt) }.getOrDefault(-1)
-                    if (dstIdx >= 0) {
-                        trackMap[i] = dstIdx
-                        extractor.selectTrack(i)
-                    }
-                }
-            }
-            if (trackMap.isEmpty()) return false
-            muxer.start()
-
-            val buf = ByteBuffer.allocateDirect(512 * 1024)
-            val info = MediaCodec.BufferInfo()
-            val totalUs = durationMs.coerceAtLeast(1000L) * 1000L
-            var lastPct = -1
-
-            while (!cancelled.get()) {
-                buf.clear()
-                val size = extractor.readSampleData(buf, 0)
-                if (size < 0) break
-                val srcTrack = extractor.sampleTrackIndex
-                val dstTrack = trackMap[srcTrack]
-                if (dstTrack != null) {
-                    info.offset = 0
-                    info.size = size
-                    info.presentationTimeUs = extractor.sampleTime
-                    info.flags = extractor.sampleFlags
-                    muxer.writeSampleData(dstTrack, buf, info)
-                    val pct = ((info.presentationTimeUs * 100L) / totalUs).toInt().coerceIn(0, 99)
-                    if (pct != lastPct) {
-                        lastPct = pct
-                        onProgress(pct)
-                    }
-                }
-                extractor.advance()
-            }
-            onProgress(100)
-            return !cancelled.get()
-        } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: fastRemuxSquareMp4 failed: $t")
-            return false
-        } finally {
-            runCatching { muxer?.stop() }
-            runCatching { muxer?.release() }
-            runCatching { extractor?.release() }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // High-Speed Hardware MediaCodec + GLES20 1:1 Crop & Rotate Transcoder
+    // Hardware MediaCodec + GLES20 1:1 Square Crop & Rotate Transcoder (preserves audio)
     // -------------------------------------------------------------------------
 
     private fun transcodeSquareMp4(
@@ -521,31 +428,16 @@ object VideoCropDialog {
             if (videoTrack < 0 || videoFormat == null) return false
             videoExtractor.selectTrack(videoTrack)
 
-            // Adaptive bitrate proportional to square output area (faster encode, crisp quality)
-            val targetBitrate = (outSize.toLong() * outSize.toLong() * 6L).toInt().coerceIn(1_500_000, 3_500_000)
-            fun buildEncFormat(fastRate: Boolean): MediaFormat =
-                MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outSize, outSize).apply {
-                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-                    if (fastRate) {
-                        setInteger(MediaFormat.KEY_PRIORITY, 0)
-                        setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
-                    }
-                }
-            val enc = try {
-                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).also {
-                    it.configure(buildEncFormat(fastRate = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                }
-            } catch (_: Throwable) {
-                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).also {
-                    it.configure(buildEncFormat(fastRate = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                }
+            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outSize, outSize).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
-            encoder = enc
-            val encInputSurface = enc.createInputSurface()
-            enc.start()
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val encInputSurface = encoder.createInputSurface()
+            encoder.start()
 
             // Compute normalized 1:1 square crop window in rotated display coordinates [0..1]
             val effW = (if (userRotation == 90 || userRotation == 270) meta.dispH else meta.dispW).toFloat()
@@ -570,27 +462,9 @@ object VideoCropDialog {
             decoderSurface = Surface(renderer.surfaceTexture)
 
             val decMime = videoFormat.getString(MediaFormat.KEY_MIME)!!
-            // Request AFAP decoding speed on hardware decoder (with safe fallback if unsupported)
-            val dec = try {
-                val fastDecFmt = videoExtractor.getTrackFormat(videoTrack).apply {
-                    setInteger(MediaFormat.KEY_PRIORITY, 0)
-                    setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
-                }
-                MediaCodec.createDecoderByType(decMime).also {
-                    it.configure(fastDecFmt, decoderSurface, null, 0)
-                }
-            } catch (_: Throwable) {
-                MediaCodec.createDecoderByType(decMime).also {
-                    it.configure(videoFormat, decoderSurface, null, 0)
-                }
-            }
-            decoder = dec
-            dec.start()
-
-            // 30fps frame-decimation threshold: skips redundant frames on 60fps/120fps videos (~2x faster)
-            val srcFps = runCatching { videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE) }.getOrDefault(30)
-            val minFrameIntervalUs = if (srcFps > 35) 31_000L else 0L
-            var lastEncodedPtsUs = Long.MIN_VALUE
+            decoder = MediaCodec.createDecoderByType(decMime)
+            decoder.configure(videoFormat, decoderSurface, null, 0)
+            decoder.start()
 
             muxer = MediaMuxer(dstFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var muxerVideoTrack = -1
@@ -607,17 +481,16 @@ object VideoCropDialog {
 
             fun drainEncoder(endOfStream: Boolean) {
                 if (endOfStream) {
-                    enc.signalEndOfInputStream()
+                    encoder.signalEndOfInputStream()
                 }
-                val timeoutUs = if (endOfStream) 2_000L else 0L
                 while (true) {
-                    val outIdx = enc.dequeueOutputBuffer(encInfo, timeoutUs)
+                    val outIdx = encoder.dequeueOutputBuffer(encInfo, 10_000L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) break
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            muxerVideoTrack = muxer.addTrack(enc.outputFormat)
+                            muxerVideoTrack = muxer.addTrack(encoder.outputFormat)
                             if (audioTrack >= 0 && audioFormat != null) {
                                 muxerAudioTrack = runCatching { muxer.addTrack(audioFormat) }.getOrDefault(-1)
                             }
@@ -625,7 +498,7 @@ object VideoCropDialog {
                             muxerStarted = true
                         }
                         outIdx >= 0 -> {
-                            val encoded = enc.getOutputBuffer(outIdx)
+                            val encoded = encoder.getOutputBuffer(outIdx)
                             if (encoded != null && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
                                 encInfo.size > 0 && muxerStarted
                             ) {
@@ -633,7 +506,7 @@ object VideoCropDialog {
                                 encoded.limit(encInfo.offset + encInfo.size)
                                 muxer.writeSampleData(muxerVideoTrack, encoded, encInfo)
                             }
-                            enc.releaseOutputBuffer(outIdx, false)
+                            encoder.releaseOutputBuffer(outIdx, false)
                             if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                                 encodeDone = true
                                 break
@@ -643,45 +516,30 @@ object VideoCropDialog {
                 }
             }
 
-            // Tight non-blocking pipeline: batch-feed decoder, render & decimate frames, drain encoder with 0us stalls
             while (!encodeDone && !cancelled.get()) {
-                var didWork = false
-
-                // 1. Saturate decoder input queue without stalling
-                while (!inputDone) {
-                    val inIdx = dec.dequeueInputBuffer(0L)
-                    if (inIdx < 0) break
-                    didWork = true
-                    val buf = dec.getInputBuffer(inIdx)!!
-                    val sampleSize = videoExtractor.readSampleData(buf, 0)
-                    if (sampleSize < 0) {
-                        dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        inputDone = true
-                    } else {
-                        val pts = videoExtractor.sampleTime
-                        dec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
-                        videoExtractor.advance()
+                if (!inputDone) {
+                    val inIdx = decoder.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val buf = decoder.getInputBuffer(inIdx)!!
+                        val sampleSize = videoExtractor.readSampleData(buf, 0)
+                        if (sampleSize < 0) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            val pts = videoExtractor.sampleTime
+                            decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                            videoExtractor.advance()
+                        }
                     }
                 }
 
-                // 2. Drain encoder non-blocking to free encoder input buffers immediately
-                drainEncoder(endOfStream = false)
-
-                // 3. Pull decoded frame (short wait only when pipeline had no immediate work)
                 if (!decodeDone) {
-                    val waitUs = if (didWork) 0L else 1_500L
-                    val outIdx = dec.dequeueOutputBuffer(decInfo, waitUs)
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 10_000L)
                     if (outIdx >= 0) {
                         val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                        val hasFrame = decInfo.size > 0
-                        val keepFrame = hasFrame && (
-                            minFrameIntervalUs == 0L ||
-                                lastEncodedPtsUs == Long.MIN_VALUE ||
-                                (decInfo.presentationTimeUs - lastEncodedPtsUs) >= minFrameIntervalUs
-                            )
-                        dec.releaseOutputBuffer(outIdx, keepFrame)
-                        if (keepFrame) {
-                            lastEncodedPtsUs = decInfo.presentationTimeUs
+                        val doRender = decInfo.size > 0
+                        decoder.releaseOutputBuffer(outIdx, doRender)
+                        if (doRender) {
                             if (renderer.awaitNewFrame()) {
                                 renderer.drawFrame(decInfo.presentationTimeUs * 1000L)
                                 val pct = ((decInfo.presentationTimeUs * 100L) / totalUs).toInt().coerceIn(0, 99)
@@ -694,16 +552,20 @@ object VideoCropDialog {
                         if (eos) {
                             decodeDone = true
                             drainEncoder(endOfStream = true)
+                        } else {
+                            drainEncoder(endOfStream = false)
                         }
+                    } else {
+                        drainEncoder(endOfStream = false)
                     }
                 }
             }
 
-            // Copy audio track untouched using direct ByteBuffer (zero JNI heap copy)
+            // Copy audio track untouched if present
             if (!cancelled.get() && muxerStarted && muxerAudioTrack >= 0) {
                 audioExtractor = MediaExtractor().apply { setDataSource(srcFile.absolutePath) }
                 audioExtractor.selectTrack(audioTrack)
-                val audioBuf = ByteBuffer.allocateDirect(256 * 1024)
+                val audioBuf = ByteBuffer.allocate(256 * 1024)
                 val audioInfo = MediaCodec.BufferInfo()
                 while (!cancelled.get()) {
                     audioBuf.clear()
@@ -875,16 +737,6 @@ object VideoCropDialog {
                 .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
                     put(tex); position(0)
                 }
-
-            // Bind static GL state once instead of per-frame
-            GLES20.glViewport(0, 0, width, height)
-            GLES20.glUseProgram(program)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-            GLES20.glEnableVertexAttribArray(aPosHandle)
-            GLES20.glVertexAttribPointer(aPosHandle, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
-            GLES20.glEnableVertexAttribArray(aTexHandle)
-            GLES20.glVertexAttribPointer(aTexHandle, 2, GLES20.GL_FLOAT, false, 0, quadTexCoords)
         }
 
         override fun onFrameAvailable(st: SurfaceTexture) {
@@ -910,7 +762,19 @@ object VideoCropDialog {
         }
 
         fun drawFrame(ptsNs: Long) {
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+
+            GLES20.glEnableVertexAttribArray(aPosHandle)
+            GLES20.glVertexAttribPointer(aPosHandle, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
+            GLES20.glEnableVertexAttribArray(aTexHandle)
+            GLES20.glVertexAttribPointer(aTexHandle, 2, GLES20.GL_FLOAT, false, 0, quadTexCoords)
             GLES20.glUniformMatrix4fv(uStMatrixHandle, 1, false, stMatrix, 0)
+
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
