@@ -110,6 +110,9 @@ object MessengerInstants {
     private var capturedDecryptedMp4: File? = null
 
     @Volatile
+    private var capturedExoSourceFile: File? = null
+
+    @Volatile
     private var pendingGalleryFile: File? = null
 
     @Volatile
@@ -999,6 +1002,7 @@ object MessengerInstants {
                         bestEphemeralArea = 0L
                         lastEphemeralVideoUrl = null
                         capturedDecryptedMp4 = null
+                        capturedExoSourceFile = null
                     }
                 })
                 for (endMethod in listOf("onDismiss", "onDestroyView")) {
@@ -1104,23 +1108,60 @@ object MessengerInstants {
                 if (raf.read(hdr) < 12) return
             }
             if (hdr[4] == 'f'.code.toByte() && hdr[5] == 't'.code.toByte() && hdr[6] == 'y'.code.toByte() && hdr[7] == 'p'.code.toByte()) {
-                val prev = capturedDecryptedMp4
-                if (prev != null && prev.exists() && prev.length() >= len) return
                 val ctx = appContext
+                if (f.name.endsWith(".v3.exo")) {
+                    capturedExoSourceFile = f
+                }
+                val prev = capturedDecryptedMp4
+                if (prev != null && prev.exists() && prev.length() >= len && !f.name.endsWith(".v3.exo")) return
                 if (ctx != null) {
                     val copy = File(ctx.cacheDir, "gsf_vo_video.mp4")
-                    if (copy.length() != len) f.copyTo(copy, overwrite = true)
+                    if (f.name.endsWith(".v3.exo")) {
+                        assembleExoChunks(f, copy)
+                    } else if (copy.length() != len) {
+                        f.copyTo(copy, overwrite = true)
+                    }
                     capturedDecryptedMp4 = copy
                     lastEphemeralVideoUrl = copy.absolutePath
                 } else {
                     capturedDecryptedMp4 = f
                     lastEphemeralVideoUrl = f.absolutePath
                 }
-                XposedBridge.log("${Resolver.TAG}: captured view-once MP4 (${len}B) from ${f.name}")
+                XposedBridge.log("${Resolver.TAG}: captured view-once MP4 (${capturedDecryptedMp4?.length() ?: len}B) from ${f.name}")
             }
         } catch (_: Throwable) {
         } finally {
             inMp4Check.set(false)
+        }
+    }
+
+    private fun assembleExoChunks(firstChunk: File, dst: File) {
+        val dir = firstChunk.parentFile ?: run {
+            firstChunk.copyTo(dst, overwrite = true)
+            return
+        }
+        val keyPrefix = firstChunk.name.substringBefore('.') + "."
+        val chunks = dir.listFiles { f ->
+            f.isFile && f.name.startsWith(keyPrefix) && f.name.endsWith(".v3.exo")
+        }?.mapNotNull { f ->
+            val parts = f.name.split('.')
+            val offset = parts.getOrNull(1)?.toLongOrNull() ?: return@mapNotNull null
+            offset to f
+        }?.sortedBy { it.first } ?: emptyList()
+
+        if (chunks.size <= 1) {
+            firstChunk.copyTo(dst, overwrite = true)
+            return
+        }
+        val tmp = File(dst.parentFile, "${dst.name}.tmp")
+        tmp.outputStream().use { out ->
+            for ((_, cf) in chunks) {
+                cf.inputStream().use { it.copyTo(out) }
+            }
+        }
+        if (!tmp.renameTo(dst)) {
+            tmp.copyTo(dst, overwrite = true)
+            tmp.delete()
         }
     }
 
@@ -1143,6 +1184,32 @@ object MessengerInstants {
 
     @Suppress("DEPRECATION")
     private fun pickViewOnceUrl(frag: Any): String? {
+        // 0. Check captured decrypted local MP4 FIRST (before any reflection that could throw NoClassDefFoundError)
+        val ctx = appContext
+        val exoSrc = capturedExoSourceFile
+        if (exoSrc != null && exoSrc.exists() && ctx != null) {
+            runCatching {
+                val copy = File(ctx.cacheDir, "gsf_vo_video.mp4")
+                assembleExoChunks(exoSrc, copy)
+                if (copy.exists() && copy.length() >= 30_000L) {
+                    capturedDecryptedMp4 = copy
+                }
+            }
+        }
+        capturedDecryptedMp4?.takeIf { it.exists() && it.length() >= 30_000L }?.let { f ->
+            XposedBridge.log("${Resolver.TAG}: view-once video selected (decrypted MP4, ${f.length()}B): ${f.absolutePath}")
+            return "VIDEO::" + f.absolutePath
+        }
+        if (ctx != null) {
+            val cached = File(ctx.cacheDir, "gsf_vo_video.mp4")
+            if (cached.exists() && cached.length() >= 30_000L &&
+                System.currentTimeMillis() - cached.lastModified() <= 60_000L
+            ) {
+                XposedBridge.log("${Resolver.TAG}: view-once video selected (recent cache MP4, ${cached.length()}B)")
+                return "VIDEO::" + cached.absolutePath
+            }
+        }
+
         val cands = ArrayList<Cand>()
         val seen = IdentityHashMap<Any, Boolean>()
 
@@ -1150,7 +1217,8 @@ object MessengerInstants {
         val items = ArrayList<Any>()
         var c: Class<*>? = frag.javaClass
         while (c != null && c != Any::class.java) {
-            for (f in c.declaredFields) {
+            val fields = try { c.declaredFields } catch (_: Throwable) { emptyArray() }
+            for (f in fields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 if (f.type.name == MEDIA_MSG_ITEM) {
                     try {
@@ -1163,7 +1231,8 @@ object MessengerInstants {
             c = c.superclass
         }
         for (item in items) {
-            for (m in item.javaClass.methods) {
+            val methods = try { item.javaClass.methods } catch (_: Throwable) { emptyArray() }
+            for (m in methods) {
                 if (m.parameterTypes.isNotEmpty() || Modifier.isStatic(m.modifiers)) continue
                 try {
                     when (m.returnType.name) {
@@ -1381,7 +1450,12 @@ object MessengerInstants {
             }
             setPadding(px(10), px(10), px(10), px(10))
             setOnClickListener {
-                val url = try { urlProvider() } catch (_: Throwable) { null }
+                val url = try {
+                    urlProvider()
+                } catch (t: Throwable) {
+                    XposedBridge.log("${Resolver.TAG}: urlProvider threw: $t")
+                    null
+                }
                 val bmp = if (url == null) bitmapProvider() else null
                 if (url == null && bmp == null) {
                     Toast.makeText(ctx, "No media found yet", Toast.LENGTH_SHORT).show()
