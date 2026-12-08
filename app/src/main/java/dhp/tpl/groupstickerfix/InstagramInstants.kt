@@ -74,7 +74,9 @@ object InstagramInstants {
     @Volatile private var lastMismatchToastMs: Long = 0L
     @Volatile private var cameraPreviewHostRef: WeakReference<ViewGroup>? = null
     @Volatile private var currentActivityRef: WeakReference<Activity>? = null
+    @Volatile private var activeViewerFragRef: WeakReference<Any>? = null
     @Volatile private var viewerActive: Boolean = false
+    @Volatile private var cameraActive: Boolean = false
     @Volatile private var coverPathField: Field? = null
 
     private val seenArchivedKeys = Collections.synchronizedSet(HashSet<String>())
@@ -111,8 +113,20 @@ object InstagramInstants {
     // 1. Viewer UI (QuickSnapShapeLayout -> Download + Vault buttons)
     // -------------------------------------------------------------------------
 
+    private fun isQuickSnapViewerModule(mod: String?): Boolean {
+        if (mod.isNullOrBlank()) return false
+        val low = mod.lowercase()
+        val isQs = low.contains("quicksnap") || low.contains("quick_snap")
+        if (!isQs) return false
+        if (low.contains("camera") && !low.contains("unified")) return false
+        return low.contains("viewer") || low.contains("consumption") || low.contains("unified") || low.contains("archive")
+    }
+
+    private fun getFragmentModuleName(frag: Any): String? =
+        runCatching { XposedHelpers.callMethod(frag, "getModuleName") as? String }.getOrNull()
+
     private fun hookViewerUi(cl: ClassLoader) {
-        // Track currently resumed Activity so Compose-only QuickSnap viewers can attach overlay buttons
+        // Track currently resumed Activity
         XposedHelpers.findAndHookMethod(
             Activity::class.java,
             "onResume",
@@ -121,30 +135,47 @@ object InstagramInstants {
                     val act = param.thisObject as? Activity ?: return
                     appContext = act.applicationContext
                     currentActivityRef = WeakReference(act)
-                    if (viewerActive) {
-                        val decor = act.window?.decorView as? ViewGroup ?: return
-                        decor.post { attachViewerButtons(decor, act) }
-                    }
                 }
             },
         )
 
-        val shapeLayout = findClassOrNull("com.instagram.quicksnap.consumption.view.QuickSnapShapeLayout", cl)
-        if (shapeLayout != null) {
+        // Anchor Viewer Download & Vault buttons strictly to QuickSnap viewer Fragments
+        val fragClass = findClassOrNull("androidx.fragment.app.Fragment", cl)
+        if (fragClass != null) {
             XposedHelpers.findAndHookMethod(
-                View::class.java,
-                "onAttachedToWindow",
+                fragClass,
+                "onResume",
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        val v = param.thisObject as? View ?: return
-                        if (!shapeLayout.isInstance(v)) return
-                        appContext = v.context.applicationContext
-                        val act = findActivity(v.context) ?: return
-                        val decor = act.window?.decorView as? ViewGroup ?: return
-                        decor.post { attachViewerButtons(decor, act) }
+                        val frag = param.thisObject ?: return
+                        val mod = getFragmentModuleName(frag) ?: return
+                        if (!isQuickSnapViewerModule(mod)) return
+                        viewerActive = true
+                        activeViewerFragRef = WeakReference(frag)
+                        val act = runCatching { XposedHelpers.callMethod(frag, "getActivity") as? Activity }.getOrNull()
+                            ?: currentActivityRef?.get() ?: return
+                        appContext = act.applicationContext
+                        currentActivityRef = WeakReference(act)
+                        if (!cameraActive) {
+                            showViewerButtonsOnCurrentActivity()
+                        }
                     }
                 },
             )
+
+            val hideHook = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val frag = param.thisObject ?: return
+                    val isTracked = activeViewerFragRef?.get() === frag || isQuickSnapViewerModule(getFragmentModuleName(frag))
+                    if (!isTracked) return
+                    viewerActive = false
+                    activeViewerFragRef = null
+                    currentItem = null
+                    hideViewerButtonsOnCurrentActivity()
+                }
+            }
+            XposedHelpers.findAndHookMethod(fragClass, "onPause", hideHook)
+            XposedHelpers.findAndHookMethod(fragClass, "onDestroyView", hideHook)
         }
     }
 
@@ -264,10 +295,13 @@ object InstagramInstants {
                     val v = param.thisObject as? ViewGroup ?: return
                     if (!coverLayout.isInstance(v)) return
                     appContext = v.context.applicationContext
+                    cameraActive = true
                     cameraPreviewHostRef = WeakReference(v)
                     val act = findActivity(v.context) ?: return
                     val decor = act.window?.decorView as? ViewGroup ?: return
                     decor.post {
+                        removeTag(decor, DL_BTN_TAG)
+                        removeTag(decor, VAULT_VIEWER_BTN_TAG)
                         attachCameraButtons(decor, act)
                         pendingGalleryFile?.takeIf { it.exists() }?.let { showCameraPreview(it) }
                     }
@@ -289,8 +323,12 @@ object InstagramInstants {
                     val decor = act.window?.decorView as? ViewGroup ?: return
                     decor.post {
                         if (!hasAttachedDescendant(decor, coverLayout)) {
+                            cameraActive = false
                             removeTag(decor, UPLOAD_BTN_TAG)
                             removeTag(decor, VAULT_CAMERA_BTN_TAG)
+                            if (viewerActive) {
+                                attachViewerButtons(decor, act)
+                            }
                         }
                     }
                 }
@@ -663,30 +701,13 @@ object InstagramInstants {
             // Resolve DirectShareTarget static helper once structurally for sender username extraction
             resolveShareTargetMethod(vmClass, cl)
 
-            // Hook constructors to capture logged-in UserSession.userId and attach Compose viewer buttons
+            // Hook constructors to capture logged-in UserSession.userId
             for (ctor in vmClass.declaredConstructors) {
                 XposedBridge.hookMethod(
                     ctor,
                     object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             captureUserSessionId(param.args)
-                            viewerActive = true
-                            showViewerButtonsOnCurrentActivity()
-                        }
-                    },
-                )
-            }
-
-            // Clean up viewer buttons when QuickSnapConsumptionViewModel is cleared on viewer close
-            runCatching {
-                XposedHelpers.findAndHookMethod(
-                    vmClass,
-                    "onCleared",
-                    object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            viewerActive = false
-                            currentItem = null
-                            hideViewerButtonsOnCurrentActivity()
                         }
                     },
                 )
