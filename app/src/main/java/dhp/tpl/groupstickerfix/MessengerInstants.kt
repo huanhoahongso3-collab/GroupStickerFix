@@ -107,6 +107,9 @@ object MessengerInstants {
     private var lastEphemeralVideoUrl: String? = null
 
     @Volatile
+    private var capturedDecryptedMp4: File? = null
+
+    @Volatile
     private var pendingGalleryFile: File? = null
 
     @Volatile
@@ -995,6 +998,7 @@ object MessengerInstants {
                         bestEphemeralBitmap = null
                         bestEphemeralArea = 0L
                         lastEphemeralVideoUrl = null
+                        capturedDecryptedMp4 = null
                     }
                 })
                 for (endMethod in listOf("onDismiss", "onDestroyView")) {
@@ -1100,12 +1104,16 @@ object MessengerInstants {
                 if (raf.read(hdr) < 12) return
             }
             if (hdr[4] == 'f'.code.toByte() && hdr[5] == 't'.code.toByte() && hdr[6] == 'y'.code.toByte() && hdr[7] == 'p'.code.toByte()) {
+                val prev = capturedDecryptedMp4
+                if (prev != null && prev.exists() && prev.length() >= len) return
                 val ctx = appContext
                 if (ctx != null) {
                     val copy = File(ctx.cacheDir, "gsf_vo_video.mp4")
                     if (copy.length() != len) f.copyTo(copy, overwrite = true)
+                    capturedDecryptedMp4 = copy
                     lastEphemeralVideoUrl = copy.absolutePath
                 } else {
+                    capturedDecryptedMp4 = f
                     lastEphemeralVideoUrl = f.absolutePath
                 }
                 XposedBridge.log("${Resolver.TAG}: captured view-once MP4 (${len}B) from ${f.name}")
@@ -1192,12 +1200,18 @@ object MessengerInstants {
         } catch (_: Throwable) {
         }
 
-        // 3. Captured decrypted MP4 / video data source
+        // 3. Captured decrypted local MP4 (highest priority — E2EE remote/content URIs are often encrypted/unreadable)
+        capturedDecryptedMp4?.takeIf { it.exists() && it.length() >= 30_000L }?.let { f ->
+            cands.add(Cand(f.absolutePath, 10_000_000L, true))
+        }
         lastEphemeralVideoUrl?.let { v ->
             cands.add(Cand(v, 500_000L, true))
         }
 
-        cands.filter { it.video }.maxByOrNull { it.score }?.let { return "VIDEO::" + it.value }
+        cands.filter { it.video }.maxByOrNull { it.score }?.let {
+            XposedBridge.log("${Resolver.TAG}: view-once video selected (score=${it.score}): ${it.value}")
+            return "VIDEO::" + it.value
+        }
         cands.filter { !it.video }.maxByOrNull { it.score }?.let { return it.value }
         return null
     }
