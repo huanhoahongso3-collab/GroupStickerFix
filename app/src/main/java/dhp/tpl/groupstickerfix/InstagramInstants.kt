@@ -76,7 +76,7 @@ object InstagramInstants {
     @Volatile private var currentActivityRef: WeakReference<Activity>? = null
     @Volatile private var activeViewerFragRef: WeakReference<Any>? = null
     @Volatile private var viewerActive: Boolean = false
-    @Volatile private var cameraActive: Boolean = false
+    @Volatile private var coverLayoutClass: Class<*>? = null
     @Volatile private var coverPathField: Field? = null
 
     private val seenArchivedKeys = Collections.synchronizedSet(HashSet<String>())
@@ -193,7 +193,9 @@ object InstagramInstants {
                             ?: currentActivityRef?.get() ?: return
                         appContext = act.applicationContext
                         currentActivityRef = WeakReference(act)
-                        if (!cameraActive) {
+                        val decor = act.window?.decorView as? ViewGroup
+                        val camAttached = decor != null && coverLayoutClass?.let { hasAttachedDescendant(decor, it) } == true
+                        if (!camAttached) {
                             showViewerButtonsOnCurrentActivity()
                         }
                     }
@@ -203,8 +205,9 @@ object InstagramInstants {
             val hideHook = object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val frag = param.thisObject ?: return
-                    val isTracked = activeViewerFragRef?.get() === frag || isQuickSnapViewerFragment(frag)
-                    if (!isTracked) return
+                    // Only hide if THIS exact fragment is the currently active viewer (never let a previous
+                    // fragment's delayed onDestroyView wipe out a newly resumed viewer's buttons!)
+                    if (activeViewerFragRef?.get() !== frag) return
                     viewerActive = false
                     activeViewerFragRef = null
                     currentItem = null
@@ -289,6 +292,7 @@ object InstagramInstants {
             XposedBridge.log("${Resolver.TAG}: QuickSnapCoverFrameLayout not found")
             return
         }
+        coverLayoutClass = coverLayout
         coverPathField = coverLayout.declaredFields.firstOrNull {
             !Modifier.isStatic(it.modifiers) && it.type == Path::class.java
         }?.apply { isAccessible = true }
@@ -332,7 +336,6 @@ object InstagramInstants {
                     val v = param.thisObject as? ViewGroup ?: return
                     if (!coverLayout.isInstance(v)) return
                     appContext = v.context.applicationContext
-                    cameraActive = true
                     cameraPreviewHostRef = WeakReference(v)
                     val act = findActivity(v.context) ?: return
                     val decor = act.window?.decorView as? ViewGroup ?: return
@@ -360,7 +363,6 @@ object InstagramInstants {
                     val decor = act.window?.decorView as? ViewGroup ?: return
                     decor.post {
                         if (!hasAttachedDescendant(decor, coverLayout)) {
-                            cameraActive = false
                             removeTag(decor, UPLOAD_BTN_TAG)
                             removeTag(decor, VAULT_CAMERA_BTN_TAG)
                             if (viewerActive) {
