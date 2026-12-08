@@ -113,6 +113,43 @@ object InstagramInstants {
     // 1. Viewer UI (QuickSnapShapeLayout -> Download + Vault buttons)
     // -------------------------------------------------------------------------
 
+    private fun isQuickSnapViewerFragment(frag: Any): Boolean {
+        val clsName = frag.javaClass.name.lowercase()
+        if (clsName.contains("quicksnap") || clsName.contains("quick_snap")) {
+            return !(clsName.contains("camera") && !clsName.contains("unified"))
+        }
+        // 1. Check unobfuscated Bundle argument keys (e.g. quick_snap_viewer_media_id, quick_snap_archive, etc.)
+        val args = runCatching { XposedHelpers.callMethod(frag, "getArguments") as? android.os.Bundle }.getOrNull()
+        if (args != null) {
+            val keys = runCatching { args.keySet() }.getOrNull()
+            if (keys != null && keys.any { k ->
+                    val lk = k.lowercase()
+                    (lk.contains("quicksnap") || lk.contains("quick_snap")) &&
+                        !(lk.contains("camera") && !lk.contains("unified") && !lk.contains("viewer"))
+                }
+            ) {
+                return true
+            }
+        }
+        // 2. Check declared field types referencing com.instagram.quicksnap.* (excluding camera-only fragments)
+        var hasQsViewerField = false
+        var hasQsCameraOnlyField = false
+        for (f in frag.javaClass.declaredFields) {
+            val tn = f.type.name.lowercase()
+            if (tn.contains("quicksnap")) {
+                if (tn.contains("camera") && !tn.contains("unified") && !tn.contains("consumption") && !tn.contains("viewer")) {
+                    hasQsCameraOnlyField = true
+                } else {
+                    hasQsViewerField = true
+                }
+            }
+        }
+        if (hasQsViewerField) return true
+        if (hasQsCameraOnlyField) return false
+        // 3. Fallback: unobfuscated getModuleName() if present
+        return isQuickSnapViewerModule(getFragmentModuleName(frag))
+    }
+
     private fun isQuickSnapViewerModule(mod: String?): Boolean {
         if (mod.isNullOrBlank()) return false
         val low = mod.lowercase()
@@ -148,10 +185,10 @@ object InstagramInstants {
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val frag = param.thisObject ?: return
-                        val mod = getFragmentModuleName(frag) ?: return
-                        if (!isQuickSnapViewerModule(mod)) return
+                        if (!isQuickSnapViewerFragment(frag)) return
                         viewerActive = true
                         activeViewerFragRef = WeakReference(frag)
+                        XposedBridge.log("${Resolver.TAG}: IG QuickSnap viewer fragment resumed: ${frag.javaClass.name}")
                         val act = runCatching { XposedHelpers.callMethod(frag, "getActivity") as? Activity }.getOrNull()
                             ?: currentActivityRef?.get() ?: return
                         appContext = act.applicationContext
@@ -166,7 +203,7 @@ object InstagramInstants {
             val hideHook = object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val frag = param.thisObject ?: return
-                    val isTracked = activeViewerFragRef?.get() === frag || isQuickSnapViewerModule(getFragmentModuleName(frag))
+                    val isTracked = activeViewerFragRef?.get() === frag || isQuickSnapViewerFragment(frag)
                     if (!isTracked) return
                     viewerActive = false
                     activeViewerFragRef = null
