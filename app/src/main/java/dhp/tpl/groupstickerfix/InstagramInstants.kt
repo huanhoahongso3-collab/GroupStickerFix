@@ -36,6 +36,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.Collections
+import java.util.concurrent.Executors
 
 /**
  * Instagram Instants (QuickSnap) tweaks:
@@ -75,6 +76,9 @@ object InstagramInstants {
     @Volatile private var coverPathField: Field? = null
 
     private val seenArchivedKeys = Collections.synchronizedSet(HashSet<String>())
+    private val extractedItemCache = Collections.synchronizedMap(java.util.WeakHashMap<Any, QuickSnapItem>())
+    private val inHookGuard = ThreadLocal<Boolean>()
+    private val captureExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // Cached structural reflection lookups (populated once lazily)
@@ -662,6 +666,8 @@ object InstagramInstants {
             var hooked = 0
             for (m in vmClass.declaredMethods) {
                 if (m.isSynthetic || Modifier.isAbstract(m.modifiers)) continue
+                // NEVER hook shareTargetMethod (called by extractSenderName -> would cause infinite recursion!)
+                if (m == shareTargetMethod) continue
                 val params = m.parameterTypes
                 val takesList = params.any { List::class.java.isAssignableFrom(it) }
                 val returnsList = List::class.java.isAssignableFrom(m.returnType)
@@ -672,21 +678,31 @@ object InstagramInstants {
                     m,
                     object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
-                            // First capture single active item arguments (marks current viewer item)
-                            for (arg in param.args) {
-                                if (arg != null && isQuickSnapItemClass(arg.javaClass)) {
-                                    handleCapturedObject(arg, setAsCurrent = true)
+                            if (inHookGuard.get() == true) return
+                            // Copy lightweight references off the UI/caller thread immediately
+                            val argsSnapshot = param.args.clone()
+                            val resSnapshot = param.result
+                            captureExecutor.execute {
+                                if (inHookGuard.get() == true) return@execute
+                                inHookGuard.set(true)
+                                try {
+                                    for (arg in argsSnapshot) {
+                                        if (arg != null && isQuickSnapItemClass(arg.javaClass)) {
+                                            handleCapturedObject(arg, setAsCurrent = true)
+                                        }
+                                    }
+                                    for (arg in argsSnapshot) {
+                                        if (arg is List<*>) {
+                                            handleCapturedList(ArrayList(arg), allowSetCurrent = true)
+                                        }
+                                    }
+                                    if (resSnapshot is List<*>) {
+                                        handleCapturedList(ArrayList(resSnapshot), allowSetCurrent = true)
+                                    }
+                                } catch (_: Throwable) {
+                                } finally {
+                                    inHookGuard.set(false)
                                 }
-                            }
-                            // Then scan List arguments & return value (archives all & sets current if none set)
-                            for (arg in param.args) {
-                                if (arg is List<*>) {
-                                    handleCapturedList(arg, allowSetCurrent = true)
-                                }
-                            }
-                            val res = param.result
-                            if (res is List<*>) {
-                                handleCapturedList(res, allowSetCurrent = true)
                             }
                         }
                     },
@@ -724,16 +740,27 @@ object InstagramInstants {
                     m,
                     object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
-                            for (arg in param.args) {
-                                when {
-                                    arg is List<*> -> handleCapturedList(arg, allowSetCurrent = false)
-                                    arg != null -> handleCapturedObject(arg, setAsCurrent = false)
+                            if (inHookGuard.get() == true) return
+                            val argsSnapshot = param.args.clone()
+                            val resSnapshot = param.result
+                            captureExecutor.execute {
+                                if (inHookGuard.get() == true) return@execute
+                                inHookGuard.set(true)
+                                try {
+                                    for (arg in argsSnapshot) {
+                                        when {
+                                            arg is List<*> -> handleCapturedList(ArrayList(arg), allowSetCurrent = false)
+                                            arg != null -> handleCapturedObject(arg, setAsCurrent = false)
+                                        }
+                                    }
+                                    when {
+                                        resSnapshot is List<*> -> handleCapturedList(ArrayList(resSnapshot), allowSetCurrent = false)
+                                        resSnapshot != null -> handleCapturedObject(resSnapshot, setAsCurrent = false)
+                                    }
+                                } catch (_: Throwable) {
+                                } finally {
+                                    inHookGuard.set(false)
                                 }
-                            }
-                            val res = param.result
-                            when {
-                                res is List<*> -> handleCapturedList(res, allowSetCurrent = false)
-                                res != null -> handleCapturedObject(res, setAsCurrent = false)
                             }
                         }
                     },
@@ -801,6 +828,7 @@ object InstagramInstants {
     }
 
     private fun extractQuickSnapItem(obj: Any): QuickSnapItem? {
+        extractedItemCache[obj]?.let { return it }
         val mc = mediaClass ?: return null
         val uc = userClass
 
@@ -836,7 +864,7 @@ object InstagramInstants {
             isVideo = isVideo,
             sender = sender,
             ownerId = ownerId,
-        )
+        ).also { extractedItemCache[obj] = it }
     }
 
     private fun extractMediaUrl(media: Any): Pair<String, Boolean>? {
