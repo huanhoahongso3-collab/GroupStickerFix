@@ -138,7 +138,7 @@ We **do not** hook camera capture. Instead, we let Messenger capture normally an
     2. Fallback: hooks `BaseCanvas` / `BaseRecordingCanvas` / `Canvas.drawBitmap` and `ImageDecoder.decodeBitmap` while the viewer is open, keeping the largest non-screen-sized bitmap.
   - **View-Once Videos:**
     - Messenger plays E2EE View-Once videos via HeroPlayer/ExoPlayer, which opens the decrypted local MP4 directly.
-    - While the viewer is active (`ephemeralActive == true`), hooks `FileInputStream`, `RandomAccessFile`, and `ParcelFileDescriptor.open`, checks bytes `4..7 == "ftyp"` (ISO BMFF / MP4 header), and caches a copy (`gsf_vo_video.mp4`) immediately.
+    - While the viewer is active (`ephemeralActive == true`), hooks `FileInputStream`, `RandomAccessFile`, and `ParcelFileDescriptor.open`, checks bytes `4..7 == "ftyp"` (ISO BMFF / MP4 header), reassembles multi-chunk ExoPlayer `.v3.exo` files in offset order into `cacheDir/gsf_vo_video.mp4`, and prioritizes this decrypted local MP4 before `MediaMessageItem` reflection.
 - **Smali search if viewer fragment is renamed:**
   ```bash
   grep -rn "EphemeralMediaData\|MediaMessageItem" smali_out/
@@ -151,10 +151,10 @@ We **do not** hook camera capture. Instead, we let Messenger capture normally an
 Instagram's Instants feature is internally named **QuickSnap** (`com.instagram.quicksnap.*`) and uses Jetpack Compose hosted inside unobfuscated Android view containers. All hooks resolve **structurally at runtime** with zero hardcoded obfuscated names:
 
 ### A. Viewer UI & Download (`Prefs.INSTAGRAM_INSTANTS_DOWNLOAD`)
-- **UI anchor:** `com.instagram.quicksnap.consumption.view.QuickSnapShapeLayout` (`View.onAttachedToWindow` / `onDetachedFromWindow`). Attaches Download (`stat_sys_download`) and Vault (`ic_menu_recent_history`) buttons to the host `Activity`'s `decorView`.
+- **UI anchor:** Hooks `androidx.fragment.app.Fragment.onResume()` / `onPause()` / `onDestroyView()` and identifies QuickSnap viewer Fragments structurally via unobfuscated `Bundle` argument keys (`quick_snap_*` / `quicksnap_*`) and `com.instagram.quicksnap.*` field types. Attaches Download (`stat_sys_download`) and Vault (`ic_menu_recent_history`) buttons to the host `Activity`'s `decorView`, toggling cleanly with Camera buttons when `QuickSnapCoverFrameLayout` attaches/detaches and ignoring delayed `onDestroyView()` calls from previous Fragments.
 - **Media extraction:**
-  - `com.instagram.quicksnap.viewer.viewmodel.QuickSnapConsumptionViewModel`: hooks constructors (captures `UserSession.userId`) and all non-synthetic methods accepting a QuickSnap item (structurally identified as any class holding both `com.instagram.feed.media.Media` and `com.instagram.user.model.User` fields) or taking/returning `List`.
-  - Extracts photo URLs via `com.instagram.feed.media.MediaExtKt`'s static `(Media, int) -> ExtendedImageUrl` helper (`ImageUrl.getUrl()`), and video URLs by scanning `Media` for `.mp4` URLs.
+  - `com.instagram.quicksnap.viewer.viewmodel.QuickSnapConsumptionViewModel`: hooks constructors (captures `UserSession.userId`) and non-synthetic methods accepting a QuickSnap item or taking/returning `List` (explicitly excluding the `DirectShareTarget` helper to prevent recursion, offloading extraction to a background executor, and caching extracted items in a `WeakHashMap`).
+  - Extracts photo URLs via `com.instagram.feed.media.MediaExtKt`'s static `(Media, int) -> ExtendedImageUrl` helper (`ImageUrl.getUrl()`), and video URLs by scanning `Media` / `VideoVersion.getUrl()` for `.mp4` URLs.
   - Saves via `InstantsVault.saveToGallery(...)` (`MediaStore` -> `Pictures/GroupStickerFix` or `Movies/GroupStickerFix`).
 
 ### B. Persistent Instants Vault (`Prefs.INSTAGRAM_INSTANTS_VAULT`)
