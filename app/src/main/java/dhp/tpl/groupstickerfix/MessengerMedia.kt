@@ -394,26 +394,54 @@ object MessengerMedia {
         if (uriSetter != null) uriSetter.invoke(b, uri)
         else builderCls.declaredFields.first { it.type == Uri::class.java }.also { it.isAccessible = true }.set(b, uri)
         if (mimeSetter != null) mimeSetter.invoke(b, mime)
-        else builderCls.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+        else builderCls.declaredFields
+            .filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+            .sortedBy { it.name }
             .lastOrNull()?.also { it.isAccessible = true }?.set(b, mime)
-        // Copy primitive Int/Long metadata (width, height, timestamps, size) structurally without hardcoded field names
-        val mrInts = mr.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
-        val bInts = builderCls.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
-        for (i in 0 until minOf(mrInts.size, bInts.size)) {
+        // Populate Builder Int/Long metadata deterministically (sorted by field name, no hardcoded A0* names)
+        // Builder ints (sorted): [0]=height, [1]=orientation, [2]=width
+        // Builder longs (sorted): [0]=dateAdded, [1]=id, [2]=sizeBytes, [3]=durationMs
+        val bInts = builderCls.declaredFields
+            .filter { !Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+            .sortedBy { it.name }
+            .onEach { it.isAccessible = true }
+        val bLongs = builderCls.declaredFields
+            .filter { !Modifier.isStatic(it.modifiers) && it.type == Long::class.javaPrimitiveType }
+            .sortedBy { it.name }
+            .onEach { it.isAccessible = true }
+        val fileObj = path?.let { java.io.File(it) }?.takeIf { it.exists() }
+        val fileSize = fileObj?.length() ?: 0L
+        val isVideo = mime.startsWith("video/", ignoreCase = true)
+        var mediaW = opts.outWidth.coerceAtLeast(0)
+        var mediaH = opts.outHeight.coerceAtLeast(0)
+        var durationMs = 0L
+        if (isVideo && fileObj != null) {
+            val mmr = android.media.MediaMetadataRetriever()
             try {
-                mrInts[i].isAccessible = true; bInts[i].isAccessible = true
-                bInts[i].setInt(b, mrInts[i].getInt(mr))
-            } catch (_: Throwable) {}
+                mmr.setDataSource(fileObj.absolutePath)
+                mediaW = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: mediaW
+                mediaH = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: mediaH
+                durationMs = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } catch (_: Throwable) {
+            } finally {
+                try { mmr.release() } catch (_: Throwable) {}
+            }
         }
-        val mrLongs = mr.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == Long::class.javaPrimitiveType }
-        val bLongs = builderCls.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == Long::class.javaPrimitiveType }
-        for (i in 0 until minOf(mrLongs.size, bLongs.size)) {
-            try {
-                mrLongs[i].isAccessible = true; bLongs[i].isAccessible = true
-                val v = mrLongs[i].getLong(mr)
-                bLongs[i].setLong(b, if (v == 0L) System.currentTimeMillis() + index else v)
-            } catch (_: Throwable) {}
-        }
+        val now = System.currentTimeMillis()
+        try {
+            if (bInts.size >= 3) {
+                bInts[0].setInt(b, mediaH)
+                bInts[2].setInt(b, mediaW)
+            }
+            if (bLongs.size >= 4) {
+                bLongs[0].setLong(b, now / 1000L)
+                bLongs[1].setLong(b, now + index)
+                bLongs[2].setLong(b, fileSize)
+                bLongs[3].setLong(b, durationMs)
+            } else if (bLongs.isNotEmpty()) {
+                bLongs[0].setLong(b, now + index)
+            }
+        } catch (_: Throwable) {}
         ctor.isAccessible = true
         return ctor.newInstance(b)
     }
@@ -435,7 +463,9 @@ object MessengerMedia {
             val list = Class.forName(GUAVA_LIST, false, cl).getMethod("copyOf", java.util.Collection::class.java).invoke(null, items)
             val source = mediaResource.declaredFields.firstOrNull { it.type.name == SEND_SOURCE }?.also { it.isAccessible = true }?.get(resources[0])
             val event = allocate(eventCls)
-            val strFields = eventCls.declaredFields.filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+            val strFields = eventCls.declaredFields
+                .filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+                .sortedBy { it.name }
             val lastStrField = strFields.lastOrNull()
             for (f in eventCls.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
