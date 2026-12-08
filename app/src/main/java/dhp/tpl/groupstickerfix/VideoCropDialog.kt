@@ -534,7 +534,7 @@ object VideoCropDialog {
                         setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
                     }
                 }
-            encoder = try {
+            val enc = try {
                 MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).also {
                     it.configure(buildEncFormat(fastRate = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 }
@@ -543,8 +543,9 @@ object VideoCropDialog {
                     it.configure(buildEncFormat(fastRate = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 }
             }
-            val encInputSurface = encoder.createInputSurface()
-            encoder.start()
+            encoder = enc
+            val encInputSurface = enc.createInputSurface()
+            enc.start()
 
             // Compute normalized 1:1 square crop window in rotated display coordinates [0..1]
             val effW = (if (userRotation == 90 || userRotation == 270) meta.dispH else meta.dispW).toFloat()
@@ -570,7 +571,7 @@ object VideoCropDialog {
 
             val decMime = videoFormat.getString(MediaFormat.KEY_MIME)!!
             // Request AFAP decoding speed on hardware decoder (with safe fallback if unsupported)
-            decoder = try {
+            val dec = try {
                 val fastDecFmt = videoExtractor.getTrackFormat(videoTrack).apply {
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
@@ -583,7 +584,8 @@ object VideoCropDialog {
                     it.configure(videoFormat, decoderSurface, null, 0)
                 }
             }
-            decoder.start()
+            decoder = dec
+            dec.start()
 
             // 30fps frame-decimation threshold: skips redundant frames on 60fps/120fps videos (~2x faster)
             val srcFps = runCatching { videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE) }.getOrDefault(30)
@@ -605,17 +607,17 @@ object VideoCropDialog {
 
             fun drainEncoder(endOfStream: Boolean) {
                 if (endOfStream) {
-                    encoder.signalEndOfInputStream()
+                    enc.signalEndOfInputStream()
                 }
                 val timeoutUs = if (endOfStream) 2_000L else 0L
                 while (true) {
-                    val outIdx = encoder.dequeueOutputBuffer(encInfo, timeoutUs)
+                    val outIdx = enc.dequeueOutputBuffer(encInfo, timeoutUs)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) break
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            muxerVideoTrack = muxer.addTrack(encoder.outputFormat)
+                            muxerVideoTrack = muxer.addTrack(enc.outputFormat)
                             if (audioTrack >= 0 && audioFormat != null) {
                                 muxerAudioTrack = runCatching { muxer.addTrack(audioFormat) }.getOrDefault(-1)
                             }
@@ -623,7 +625,7 @@ object VideoCropDialog {
                             muxerStarted = true
                         }
                         outIdx >= 0 -> {
-                            val encoded = encoder.getOutputBuffer(outIdx)
+                            val encoded = enc.getOutputBuffer(outIdx)
                             if (encoded != null && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
                                 encInfo.size > 0 && muxerStarted
                             ) {
@@ -631,7 +633,7 @@ object VideoCropDialog {
                                 encoded.limit(encInfo.offset + encInfo.size)
                                 muxer.writeSampleData(muxerVideoTrack, encoded, encInfo)
                             }
-                            encoder.releaseOutputBuffer(outIdx, false)
+                            enc.releaseOutputBuffer(outIdx, false)
                             if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                                 encodeDone = true
                                 break
@@ -647,17 +649,17 @@ object VideoCropDialog {
 
                 // 1. Saturate decoder input queue without stalling
                 while (!inputDone) {
-                    val inIdx = decoder.dequeueInputBuffer(0L)
+                    val inIdx = dec.dequeueInputBuffer(0L)
                     if (inIdx < 0) break
                     didWork = true
-                    val buf = decoder.getInputBuffer(inIdx)!!
+                    val buf = dec.getInputBuffer(inIdx)!!
                     val sampleSize = videoExtractor.readSampleData(buf, 0)
                     if (sampleSize < 0) {
-                        decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         inputDone = true
                     } else {
                         val pts = videoExtractor.sampleTime
-                        decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                        dec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
                         videoExtractor.advance()
                     }
                 }
@@ -668,7 +670,7 @@ object VideoCropDialog {
                 // 3. Pull decoded frame (short wait only when pipeline had no immediate work)
                 if (!decodeDone) {
                     val waitUs = if (didWork) 0L else 1_500L
-                    val outIdx = decoder.dequeueOutputBuffer(decInfo, waitUs)
+                    val outIdx = dec.dequeueOutputBuffer(decInfo, waitUs)
                     if (outIdx >= 0) {
                         val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val hasFrame = decInfo.size > 0
@@ -677,7 +679,7 @@ object VideoCropDialog {
                                 lastEncodedPtsUs == Long.MIN_VALUE ||
                                 (decInfo.presentationTimeUs - lastEncodedPtsUs) >= minFrameIntervalUs
                             )
-                        decoder.releaseOutputBuffer(outIdx, keepFrame)
+                        dec.releaseOutputBuffer(outIdx, keepFrame)
                         if (keepFrame) {
                             lastEncodedPtsUs = decInfo.presentationTimeUs
                             if (renderer.awaitNewFrame()) {
