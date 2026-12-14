@@ -47,7 +47,9 @@ For maintaining or re-finding Messenger hooks in smali after major app rewrites,
 ## Troubleshooting
 The module logs lines tagged `GroupStickerFix` to the LSPosed module log. In Zalo every received image logs its source, MIME, label, extras and the decision taken, which shows what tag your keyboard sets. If a sticker still arrives as an image, open an issue with those lines and the app version.
 
-Tested against Messenger 587.0.0.54.96 and 588.1.0.66.98, and Zalo 26.10.02. Other versions rely on the DexKit fingerprints still matching.
+Tested against Messenger 587.0.0.54.96, 588.1.0.66.98, and 590.0.0.61.199, Instagram 458.0.0.58.163, and Zalo 26.10.02 / 26.12.01. Other versions rely on the DexKit fingerprints still matching.
+
+> **Note:** When sending videos via the Google Photos / Native Photo Picker hook in Messenger, `GalleryMediaItem.Builder`'s `long` fields are ordered alphabetically (`dateAdded`, `durationMs`, `id`, `sizeBytes`). Setting `durationMs` at index `1` prevents videos from showing an inflated duration (billions of seconds).
 
 ## Build
 CI (`.github/workflows/build.yml`) builds and signs a release APK with Gradle 8.9 and JDK 17. It needs these repository secrets: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Pushing a `v*` tag attaches the APK to a GitHub release.

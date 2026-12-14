@@ -400,7 +400,7 @@ object MessengerMedia {
             .lastOrNull()?.also { it.isAccessible = true }?.set(b, mime)
         // Populate Builder Int/Long metadata deterministically (sorted by field name, no hardcoded A0* names)
         // Builder ints (sorted): [0]=height, [1]=orientation, [2]=width
-        // Builder longs (sorted): [0]=dateAdded, [1]=id, [2]=sizeBytes, [3]=durationMs
+        // Builder longs (sorted): [0]=dateAdded, [1]=durationMs, [2]=id, [3]=sizeBytes
         val bInts = builderCls.declaredFields
             .filter { !Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
             .sortedBy { it.name }
@@ -435,9 +435,9 @@ object MessengerMedia {
             }
             if (bLongs.size >= 4) {
                 bLongs[0].setLong(b, now / 1000L)
-                bLongs[1].setLong(b, now + index)
-                bLongs[2].setLong(b, fileSize)
-                bLongs[3].setLong(b, durationMs)
+                bLongs[1].setLong(b, durationMs)
+                bLongs[2].setLong(b, now + index)
+                bLongs[3].setLong(b, fileSize)
             } else if (bLongs.isNotEmpty()) {
                 bLongs[0].setLong(b, now + index)
             }

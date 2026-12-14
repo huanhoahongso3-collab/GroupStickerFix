@@ -73,6 +73,7 @@ apktool d -r -f --no-debug-info -o smali_out target.apk
 - **What it hooks:**
   - `Intent.ACTION_GET_CONTENT` / `ACTION_PICK` launcher to add `EXTRA_ALLOW_MULTIPLE = true`.
   - The chat gallery button click listener (`MessengerNativePicker.kt`) and the `MediaResource` send method.
+  - `GalleryMediaItem.Builder` (`toGalleryItem` in `MessengerMedia.kt`): `long` fields sorted by name map to `[0]=dateAdded`, `[1]=durationMs`, `[2]=id`, `[3]=sizeBytes` (ensuring `durationMs` is not written with `System.currentTimeMillis()`).
 - **Smali search:**
   ```bash
   grep -rn "android.intent.action.GET_CONTENT\|android.intent.extra.ALLOW_MULTIPLE" smali_out/
@@ -154,7 +155,7 @@ Instagram's Instants feature is internally named **QuickSnap** (`com.instagram.q
 - **UI anchor:** Hooks `androidx.fragment.app.Fragment.onResume()` / `onPause()` / `onDestroyView()` and identifies QuickSnap viewer Fragments structurally via unobfuscated `Bundle` argument keys (`quick_snap_*` / `quicksnap_*`) and `com.instagram.quicksnap.*` field types. Attaches Download (`stat_sys_download`) and Vault (`ic_menu_recent_history`) buttons to the host `Activity`'s `decorView`, toggling cleanly with Camera buttons when `QuickSnapCoverFrameLayout` attaches/detaches and ignoring delayed `onDestroyView()` calls from previous Fragments.
 - **Media extraction:**
   - `com.instagram.quicksnap.viewer.viewmodel.QuickSnapConsumptionViewModel`: hooks constructors (captures `UserSession.userId`) and non-synthetic methods accepting a QuickSnap item or taking/returning `List` (explicitly excluding the `DirectShareTarget` helper to prevent recursion, offloading extraction to a background executor, and caching extracted items in a `WeakHashMap`).
-  - Extracts photo URLs via `com.instagram.feed.media.MediaExtKt`'s static `(Media, int) -> ExtendedImageUrl` helper (`ImageUrl.getUrl()`), and video URLs by scanning `Media` / `VideoVersion.getUrl()` for `.mp4` URLs.
+  - Extracts photo URLs via `com.instagram.feed.media.MediaExtKt`'s static `(Media, int) -> ExtendedImageUrl` helper (`ImageUrl.getUrl()`, with a fallback scanning `Media`'s declared fields for `ImageUrl` when `MediaExtKt` is obfuscated, e.g. `LX/03My;` in `458.0.0.58.163`), and video URLs by scanning `Media` / `VideoVersion.getUrl()` for `.mp4` URLs.
   - Saves via `InstantsVault.saveToGallery(...)` (`MediaStore` -> `Pictures/GroupStickerFix` or `Movies/GroupStickerFix`).
 
 ### B. Persistent Instants Vault (`Prefs.INSTAGRAM_INSTANTS_VAULT`)
