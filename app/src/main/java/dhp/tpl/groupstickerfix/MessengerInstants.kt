@@ -176,6 +176,7 @@ object MessengerInstants {
             })
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapMedia hook failed: $t")
+            PatchMonitor.reportFailure("Messenger Instants Media", Prefs.MESSENGER_INSTANTS_DOWNLOAD)
         }
 
         for (fragName in listOf(VIEWER_FRAG, ARCHIVE_VIEWER_FRAG)) {
@@ -227,6 +228,7 @@ object MessengerInstants {
                 }
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: $fragName hook failed: $t")
+                PatchMonitor.reportFailure("Messenger Instants Viewer", Prefs.MESSENGER_INSTANTS_DOWNLOAD)
             }
         }
 
@@ -251,6 +253,7 @@ object MessengerInstants {
             }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapBucketMapper hook failed: $t")
+            PatchMonitor.reportFailure("Messenger Instants Vault", Prefs.MESSENGER_INSTANTS_VAULT)
         }
 
         // Also show Vault button on the Instants Archive Grid screen
@@ -592,6 +595,7 @@ object MessengerInstants {
             })
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapComposerFragment hook failed: $t")
+            PatchMonitor.reportFailure("Messenger Instants Composer", Prefs.MESSENGER_INSTANTS_UPLOAD)
         }
 
         // Gallery picker result
@@ -662,9 +666,11 @@ object MessengerInstants {
                 XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants upload step (${uploadMethod.name})")
             } else {
                 XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapUploadStep static upload method not found")
+                PatchMonitor.reportFailure("Messenger Instants Upload", Prefs.MESSENGER_INSTANTS_UPLOAD)
             }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapUploadStep hook failed: $t")
+            PatchMonitor.reportFailure("Messenger Instants Upload", Prefs.MESSENGER_INSTANTS_UPLOAD)
         }
 
         // Capture caption from MsgrQuicksnapCornerArcCaptionView: hook all 1-arg (String) void methods
@@ -707,9 +713,10 @@ object MessengerInstants {
                     }
                 })
                 XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants publish (${pubMethod.name})")
-            }
+            } ?: PatchMonitor.reportFailure("Messenger Instants Publish", Prefs.MESSENGER_INSTANTS_UPLOAD)
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: Instants publish DexKit resolve failed: $t")
+            PatchMonitor.reportFailure("Messenger Instants Publish", Prefs.MESSENGER_INSTANTS_UPLOAD)
         }
     }
 
@@ -1032,6 +1039,7 @@ object MessengerInstants {
                 })
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: $fragName hook failed: $t")
+                PatchMonitor.reportFailure("Messenger Instants Viewer", Prefs.MESSENGER_INSTANTS_DOWNLOAD)
             }
         }
 

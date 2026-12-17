@@ -70,6 +70,7 @@ object ZaloNativePicker {
             XposedBridge.log("$TAG: [zalo] hooked native image picker (button $GALLERY_BUTTON)")
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [zalo] native picker hook failed: $t")
+            PatchMonitor.reportFailure("Zalo Native Picker", Prefs.ZALO_NATIVE_PICKER)
         }
     }
 
@@ -86,12 +87,14 @@ object ZaloNativePicker {
             }?.firstOrNull()
             if (m == null) {
                 XposedBridge.log("$TAG: [zalo] send-photos method not found in this version")
+                PatchMonitor.reportFailure("Zalo Native Picker", Prefs.ZALO_NATIVE_PICKER)
                 return
             }
             sendPhotos = m
             XposedBridge.log("$TAG: [zalo] send-photos method hooked up (${m.declaringClass.name}.${m.name})")
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [zalo] send-photos lookup failed: $t")
+            PatchMonitor.reportFailure("Zalo Native Picker", Prefs.ZALO_NATIVE_PICKER)
         }
     }
 

@@ -46,6 +46,7 @@ object MessengerMedia {
             installGooglePhotos(lp, modulePath)
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [messenger] gphotos hook failed: $t")
+            PatchMonitor.reportFailure("Messenger GPhotos Multi-Select", Prefs.MESSENGER_GPHOTOS_MULTI)
         }
     }
 
@@ -85,6 +86,7 @@ object MessengerMedia {
         if (entries == null || handlers == null || editor == null) {
             XposedBridge.log("$TAG: [messenger] google photos code not found in this version " +
                 "(entries=${entries != null} handlers=${handlers != null} editor=${editor != null})")
+            PatchMonitor.reportFailure("Messenger GPhotos Multi-Select", Prefs.MESSENGER_GPHOTOS_MULTI)
             return
         }
 

@@ -38,6 +38,7 @@ object MessengerHook {
             null
         } ?: run {
             XposedBridge.log("$TAG: [messenger] sticker handler not found in this version")
+            PatchMonitor.reportFailure("Messenger Group Sticker", Prefs.MESSENGER_STICKER)
             return
         }
         XposedBridge.hookMethod(handler, object : XC_MethodHook() {

@@ -60,6 +60,7 @@ object ZaloHook {
             listOf(g0, test)
         } ?: run {
             XposedBridge.log("$TAG: [zalo] sticker decision methods not found in this version")
+            PatchMonitor.reportFailure("Zalo Group Sticker", Prefs.ZALO_STICKER)
             return
         }
 
@@ -69,6 +70,7 @@ object ZaloHook {
         val testPayload: Field? = spriteTest.declaringClass.declaredFields.firstOrNull { it.type == payloadType }?.also { it.isAccessible = true }
         if (testPayload == null) {
             XposedBridge.log("$TAG: [zalo] payload field not found in ${spriteTest.declaringClass.name}")
+            PatchMonitor.reportFailure("Zalo Group Sticker", Prefs.ZALO_STICKER)
             return
         }
 

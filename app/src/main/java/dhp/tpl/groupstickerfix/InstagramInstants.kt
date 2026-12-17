@@ -295,6 +295,7 @@ object InstagramInstants {
         val coverLayout = findClassOrNull("com.instagram.quicksnap.camera.ui.QuickSnapCoverFrameLayout", cl)
         if (coverLayout == null) {
             XposedBridge.log("${Resolver.TAG}: QuickSnapCoverFrameLayout not found")
+            PatchMonitor.reportFailure("IG QuickSnap Camera UI", Prefs.INSTAGRAM_INSTANTS_UPLOAD)
             return
         }
         coverLayoutClass = coverLayout
@@ -588,6 +589,9 @@ object InstagramInstants {
                 )
             }
             XposedBridge.log("${Resolver.TAG}: hooked $hooked ShutterButton pre-caption constructor(s)")
+            if (hooked == 0) PatchMonitor.reportFailure("IG QuickSnap Caption Hook", Prefs.INSTAGRAM_INSTANTS_UPLOAD)
+        } else {
+            PatchMonitor.reportFailure("IG QuickSnap Caption Hook", Prefs.INSTAGRAM_INSTANTS_UPLOAD)
         }
 
         // Hook QuickSnapStillRenderer: structural match on (Bitmap, FilterModel, ...)
@@ -608,6 +612,9 @@ object InstagramInstants {
                 }
             }
             XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapStillRenderer method(s)")
+            if (hooked == 0) PatchMonitor.reportFailure("IG QuickSnap Still Renderer", Prefs.INSTAGRAM_INSTANTS_UPLOAD)
+        } else {
+            PatchMonitor.reportFailure("IG QuickSnap Still Renderer", Prefs.INSTAGRAM_INSTANTS_UPLOAD)
         }
 
         // Hook QuickSnapCameraViewModel: structural match on any method accepting (Context, Bitmap, ...)
@@ -645,10 +652,14 @@ object InstagramInstants {
                 }
             }
             XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapCameraViewModel capture method(s)")
+            if (hooked == 0) PatchMonitor.reportFailure("IG QuickSnap Camera Capture", Prefs.INSTAGRAM_INSTANTS_UPLOAD)
+        } else {
+            PatchMonitor.reportFailure("IG QuickSnap Camera Capture", Prefs.INSTAGRAM_INSTANTS_UPLOAD)
         }
 
         // Hook QuickSnapCameraViewModel$onVideoRecorded$2 and $2$1 constructors so the picked gallery MP4
         // replaces the recorded video File before thumbnail extraction, animation, and upload.
+        var videoCtorHooked = 0
         for (clsName in listOf(
             "com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel\$onVideoRecorded\$2",
             "com.instagram.quicksnap.camera.domain.QuickSnapCameraViewModel\$onVideoRecorded\$2\$1",
@@ -672,7 +683,11 @@ object InstagramInstants {
                     hooked++
                 }
             }
+            videoCtorHooked += hooked
             XposedBridge.log("${Resolver.TAG}: hooked $hooked ${clsName.substringAfterLast('.')} constructor(s)")
+        }
+        if (videoCtorHooked == 0) {
+            PatchMonitor.reportFailure("IG QuickSnap Video Capture", Prefs.INSTAGRAM_INSTANTS_UPLOAD)
         }
 
         // Block video recording upload when a photo is queued (hook invokeSuspend on onVideoRecorded$2)
@@ -905,6 +920,9 @@ object InstagramInstants {
                 hooked++
             }
             XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapConsumptionViewModel method(s)")
+            if (hooked == 0) PatchMonitor.reportFailure("IG QuickSnap Viewer", Prefs.INSTAGRAM_INSTANTS_DOWNLOAD)
+        } else {
+            PatchMonitor.reportFailure("IG QuickSnap Viewer", Prefs.INSTAGRAM_INSTANTS_DOWNLOAD)
         }
 
         // Hook QuickSnapRepository for background prefetch archiving (before viewer is opened)
@@ -963,6 +981,9 @@ object InstagramInstants {
                 hooked++
             }
             XposedBridge.log("${Resolver.TAG}: hooked $hooked QuickSnapRepository method(s)")
+            if (hooked == 0) PatchMonitor.reportFailure("IG QuickSnap Repository", Prefs.INSTAGRAM_INSTANTS_VAULT)
+        } else {
+            PatchMonitor.reportFailure("IG QuickSnap Repository", Prefs.INSTAGRAM_INSTANTS_VAULT)
         }
     }
 
@@ -981,7 +1002,13 @@ object InstagramInstants {
     }
 
     private fun handleCapturedObject(obj: Any, setAsCurrent: Boolean) {
-        val item = extractQuickSnapItem(obj) ?: return
+        val item = extractQuickSnapItem(obj)
+        if (item == null) {
+            if (setAsCurrent && isQuickSnapItemClass(obj.javaClass)) {
+                PatchMonitor.reportFailure("IG QuickSnap Media Extraction", Prefs.INSTAGRAM_INSTANTS_DOWNLOAD)
+            }
+            return
+        }
         if (setAsCurrent) {
             currentItem = item
         }

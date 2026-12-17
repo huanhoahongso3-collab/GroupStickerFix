@@ -41,6 +41,7 @@ object MessengerNativePicker {
                 listOf(queue, dispatch)
             } ?: run {
                 XposedBridge.log("$TAG: [messenger] composer event bus not found in this version")
+                PatchMonitor.reportFailure("Messenger Native Picker", Prefs.MESSENGER_NATIVE_PICKER)
                 return
             }
             val (queue, dispatch) = methods
@@ -79,6 +80,7 @@ object MessengerNativePicker {
             XposedBridge.log("$TAG: [messenger] hooked native image picker (${dispatch.declaringClass.name})")
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [messenger] native picker hook failed: $t")
+            PatchMonitor.reportFailure("Messenger Native Picker", Prefs.MESSENGER_NATIVE_PICKER)
         }
     }
 
