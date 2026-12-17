@@ -658,6 +658,70 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: Activity.onActivityResult hook failed: $t")
         }
 
+        // Video attach hook: replace recorded cache MP4 and durationMs BEFORE CreationEngine packages MsgrQuicksnapSendFile
+        try {
+            val sendActionsCls = Class.forName(
+                "com.facebook.messaging.quicksnap.creation.engine.MsgrQuicksnapCaptureSendActionsImpl",
+                false,
+                cl,
+            )
+            val attachMethods = sendActionsCls.declaredMethods.filter { m ->
+                val p = m.parameterTypes
+                Modifier.isStatic(m.modifiers) &&
+                    p.size == 11 &&
+                    p[0] == android.net.Uri::class.java &&
+                    p[1] == sendActionsCls &&
+                    p[3] == String::class.java &&
+                    p[4] == String::class.java &&
+                    p[7] == Long::class.javaPrimitiveType &&
+                    p[8] == Long::class.javaPrimitiveType &&
+                    p[9] == Long::class.javaPrimitiveType &&
+                    p[10] == Boolean::class.javaPrimitiveType
+            }
+            if (attachMethods.isNotEmpty()) {
+                val attachHook = object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
+                        val now = System.currentTimeMillis()
+                        val src = pendingGalleryFile ?: return
+                        if (!pendingIsVideo) return
+                        if (now - pendingSince > PENDING_TTL_MS) {
+                            pendingGalleryFile = null
+                            pendingIsVideo = false
+                            clearGalleryPreview()
+                            return
+                        }
+                        val uri = param.args[0] as? android.net.Uri ?: return
+                        if (!uri.scheme.equals("file", ignoreCase = true)) return
+                        val path = uri.path ?: return
+                        val origDur = param.args[8] as? Long ?: 0L
+                        if (!path.endsWith(".mp4", ignoreCase = true) && origDur <= 0L) return
+                        try {
+                            val target = File(path)
+                            src.inputStream().use { inp -> target.outputStream().use { out -> inp.copyTo(out) } }
+                            val realDur = getVideoDurationMs(src)
+                            if (realDur > 0L) {
+                                param.args[8] = realDur
+                            }
+                            recentVideoFile = src
+                            recentVideoAtMs = now
+                            pendingGalleryFile = null
+                            pendingIsVideo = false
+                            clearGalleryPreview()
+                            XposedBridge.log("${Resolver.TAG}: replaced attachMedia video ${target.name} (${origDur}ms -> ${realDur}ms)")
+                            toastMain("Video Instant sent from gallery")
+                        } catch (t: Throwable) {
+                            XposedBridge.log("${Resolver.TAG}: replacing attachMedia video failed: $t")
+                        }
+                    }
+                }
+                for (m in attachMethods) XposedBridge.hookMethod(m, attachHook)
+                XposedBridge.log("${Resolver.TAG}: [messenger] hooked attachMedia (${attachMethods.joinToString { it.name }})")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapCaptureSendActionsImpl hook failed: $t")
+        }
+
         // Upload step: resolve static upload method structurally by parameter types (no hardcoded obfuscated names)
         try {
             val upCls = XposedHelpers.findClass(UPLOAD_STEP, cl)
@@ -710,10 +774,16 @@ object MessengerInstants {
                                     XposedBridge.log("${Resolver.TAG}: replaced Instant upload file ${target.name} with gallery photo")
                                     toastMain("Instant sent from gallery photo")
                                 }
-                            } else if (vidSrc != null && !isTargetVideo) {
-                                extractVideoFirstFrameToJpeg(vidSrc, target)?.let {
-                                    recentVideoFile = null
-                                    XposedBridge.log("${Resolver.TAG}: replaced post-video Instant cover ${target.name}")
+                            } else if (vidSrc != null) {
+                                if (isTargetVideo) {
+                                    if (target.length() != vidSrc.length()) {
+                                        vidSrc.inputStream().use { inp -> target.outputStream().use { out -> inp.copyTo(out) } }
+                                        XposedBridge.log("${Resolver.TAG}: synced Instant video upload ${target.name}")
+                                    }
+                                } else {
+                                    extractVideoFirstFrameToJpeg(vidSrc, target)?.let {
+                                        XposedBridge.log("${Resolver.TAG}: replaced post-video Instant cover ${target.name}")
+                                    }
                                 }
                             }
                         } catch (t: Throwable) {
@@ -1847,6 +1917,18 @@ object MessengerInstants {
         buf[4] == 'f'.code.toByte() && buf[5] == 't'.code.toByte() &&
             buf[6] == 'y'.code.toByte() && buf[7] == 'p'.code.toByte()
     }.getOrDefault(false)
+
+    private fun getVideoDurationMs(videoFile: File): Long {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(videoFile.absolutePath)
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
 
     private fun extractVideoFirstFrameToJpeg(videoFile: File, targetJpg: File): File? {
         val mmr = MediaMetadataRetriever()
