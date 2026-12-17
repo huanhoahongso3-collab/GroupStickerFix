@@ -1952,12 +1952,29 @@ object MessengerInstants {
     }
 
     private fun installFiltersUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
-        val filterMcId = 0x101043a00033aa3L
+        unlockMobileConfigFlag(
+            lpparam = lpparam,
+            modulePath = modulePath,
+            cacheName = "instants_filters_mc",
+            mcId = 0x101043a00033aa3L,
+            label = "Messenger Instant Filters",
+            prefKey = Prefs.MESSENGER_INSTANTS_FILTERS,
+        )
+    }
+
+    private fun unlockMobileConfigFlag(
+        lpparam: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        cacheName: String,
+        mcId: Long,
+        label: String,
+        prefKey: String,
+    ) {
         try {
-            val mcMethods = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc") { bridge ->
+            val mcMethods = Resolver.resolve(lpparam, modulePath, Resolver.ANY, cacheName) { bridge ->
                 val callers = bridge.findMethod {
                     matcher {
-                        usingNumbers(filterMcId)
+                        usingNumbers(mcId)
                     }
                 }
                 callers.flatMap { it.invokes }.filter { inv ->
@@ -1967,28 +1984,37 @@ object MessengerInstants {
                 }.distinctBy { it.descriptor }.ifEmpty { null }
             }
             if (mcMethods.isNullOrEmpty()) {
-                XposedBridge.log("${Resolver.TAG}: [messenger] Instant filters MC method not found")
-                PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
+                XposedBridge.log("${Resolver.TAG}: [messenger] $label MC method not found")
+                PatchMonitor.reportFailure(label, prefKey)
                 return
             }
             val hook = object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) return
-                    if (param.args.lastOrNull() == filterMcId) {
+                    if (!HookPrefs.enabled(prefKey)) return
+                    if (param.args.lastOrNull() == mcId) {
                         param.result = true
                     }
                 }
             }
             for (m in mcMethods) XposedBridge.hookMethod(m, hook)
-            XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant filters (${mcMethods.joinToString { it.name }})")
+            XposedBridge.log("${Resolver.TAG}: [messenger] unlocked $label (${mcMethods.joinToString { it.name }})")
         } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: [messenger] Instant filters unlock failed: $t")
-            PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
+            XposedBridge.log("${Resolver.TAG}: [messenger] $label unlock failed: $t")
+            PatchMonitor.reportFailure(label, prefKey)
         }
     }
 
     private fun installVideoGateUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         val cl = lpparam.classLoader
+        // 0. Unlock fetch_quicksnap_video GraphQL flag so uploaded video Instants don't disappear on server sync
+        unlockMobileConfigFlag(
+            lpparam = lpparam,
+            modulePath = modulePath,
+            cacheName = "instants_video_fetch_mc",
+            mcId = 0x2101049600043e43L,
+            label = "Messenger Video Instant Fetch",
+            prefKey = Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD,
+        )
         val forceTrueHook = object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return

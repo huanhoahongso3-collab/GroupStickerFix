@@ -12,14 +12,18 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.Surface
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -80,6 +84,9 @@ object InstagramInstants {
     @Volatile private var viewerActive: Boolean = false
     @Volatile private var coverLayoutClass: Class<*>? = null
     @Volatile private var coverPathField: Field? = null
+    @Volatile private var previewMediaPlayer: MediaPlayer? = null
+
+    private const val GALLERY_PREVIEW_TAG = "gsf_ig_gallery_preview"
 
     private val seenArchivedKeys = Collections.synchronizedSet(HashSet<String>())
     private val extractedItemCache = Collections.synchronizedMap(java.util.WeakHashMap<Any, QuickSnapItem>())
@@ -499,30 +506,122 @@ object InstagramInstants {
     }
 
     private fun showCameraPreview(file: File, isVideo: Boolean = pendingIsVideo) {
-        val bmp = if (isVideo) {
-            extractVideoFirstFrame(file, 1080, 1080)
-        } else {
-            decodeCroppedBitmap(file, 1080, 1080)
-        } ?: return
-        previewBitmap = bmp
         mainHandler.post {
-            val host = cameraPreviewHostRef?.get() ?: return@post
-            setSurfaceViewsVisible(host, false)
-            host.invalidate()
+            try {
+                val host = cameraPreviewHostRef?.get() ?: return@post
+                releasePreviewPlayer()
+                val existing = host.findViewWithTag<View>(GALLERY_PREVIEW_TAG)
+                setSurfaceViewsVisible(host, false)
+
+                val size = (runCatching { XposedHelpers.callMethod(host, "getPreviewSizePx") as? Int }.getOrNull() ?: 0)
+                    .takeIf { it > 0 } ?: minOf(host.width, host.height)
+                val lp = if (size > 0) {
+                    val left = (runCatching { XposedHelpers.callMethod(host, "getHorizontalMarginPx") as? Float }.getOrNull()
+                        ?: ((host.width - size) / 2f)).toInt()
+                    val top = (runCatching { XposedHelpers.callMethod(host, "getVerticalCropOffsetPx") as? Float }.getOrNull()
+                        ?: ((host.height - size) / 2f)).toInt()
+                    FrameLayout.LayoutParams(size, size).apply {
+                        leftMargin = left
+                        topMargin = top
+                    }
+                } else {
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+
+                if (isVideo) {
+                    previewBitmap = null
+                    if (existing != null) host.removeView(existing)
+                    val tv = TextureView(host.context).apply {
+                        tag = GALLERY_PREVIEW_TAG
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                try {
+                                    val mp = MediaPlayer()
+                                    previewMediaPlayer = mp
+                                    mp.setSurface(Surface(st))
+                                    mp.setDataSource(file.absolutePath)
+                                    mp.isLooping = true
+                                    mp.setVolume(0f, 0f)
+                                    mp.setOnPreparedListener { readyMp ->
+                                        applyCenterCropTransform(this@apply, readyMp.videoWidth, readyMp.videoHeight)
+                                        readyMp.start()
+                                    }
+                                    mp.setOnVideoSizeChangedListener { _, vw, vh ->
+                                        applyCenterCropTransform(this@apply, vw, vh)
+                                    }
+                                    mp.prepareAsync()
+                                } catch (t: Throwable) {
+                                    XposedBridge.log("${Resolver.TAG}: IG video preview failed: $t")
+                                }
+                            }
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                releasePreviewPlayer()
+                                return true
+                            }
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                        }
+                    }
+                    host.addView(tv, lp)
+                    host.invalidate()
+                    return@post
+                }
+
+                val bmp = decodeCroppedBitmap(file, 1080, 1080) ?: return@post
+                previewBitmap = bmp
+                if (existing is ImageView) {
+                    existing.setImageBitmap(bmp)
+                    existing.layoutParams = lp
+                    existing.visibility = View.VISIBLE
+                } else {
+                    if (existing != null) host.removeView(existing)
+                    val iv = ImageView(host.context).apply {
+                        tag = GALLERY_PREVIEW_TAG
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        setImageBitmap(bmp)
+                    }
+                    host.addView(iv, lp)
+                }
+                host.invalidate()
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: IG showCameraPreview failed: $t")
+            }
         }
+    }
+
+    private fun applyCenterCropTransform(tv: TextureView, videoW: Int, videoH: Int) {
+        val viewW = tv.width.toFloat()
+        val viewH = tv.height.toFloat()
+        if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) return
+        val scale = maxOf(viewW / videoW, viewH / videoH)
+        val sx = (videoW * scale) / viewW
+        val sy = (videoH * scale) / viewH
+        val m = Matrix()
+        m.setScale(sx, sy, viewW / 2f, viewH / 2f)
+        tv.setTransform(m)
+    }
+
+    private fun releasePreviewPlayer() {
+        val mp = previewMediaPlayer ?: return
+        previewMediaPlayer = null
+        runCatching { mp.stop() }
+        runCatching { mp.release() }
     }
 
     private fun clearCameraPreview() {
         previewBitmap = null
         mainHandler.post {
+            releasePreviewPlayer()
             val host = cameraPreviewHostRef?.get() ?: return@post
+            host.findViewWithTag<View>(GALLERY_PREVIEW_TAG)?.let { host.removeView(it) }
             setSurfaceViewsVisible(host, true)
             host.invalidate()
         }
     }
 
     private fun setSurfaceViewsVisible(root: View, visible: Boolean) {
-        if (root is SurfaceView) {
+        if (root.tag == GALLERY_PREVIEW_TAG) return
+        if (root is SurfaceView || root is TextureView) {
             root.visibility = if (visible) View.VISIBLE else View.INVISIBLE
             return
         }
