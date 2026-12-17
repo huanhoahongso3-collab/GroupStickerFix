@@ -95,6 +95,9 @@ object InstagramInstants {
     @Volatile private var mediaExtResolved = false
     @Volatile private var shareTargetMethod: Method? = null
     @Volatile private var shareTargetResolved = false
+    @Volatile private var quickSnapItemClass: Class<*>? = null
+    @Volatile private var quickSnapImageMethod: Method? = null
+    @Volatile private var quickSnapImageResolved = false
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam, @Suppress("UNUSED_PARAMETER") modulePath: String) {
         val cl = lpparam.classLoader
@@ -1005,35 +1008,62 @@ object InstagramInstants {
     // -------------------------------------------------------------------------
 
     private fun isQuickSnapItemClass(cls: Class<*>): Boolean {
-        val mc = mediaClass ?: return false
-        val uc = userClass ?: return false
         if (cls.isPrimitive || cls.name.startsWith("java.") || cls.name.startsWith("android.")) return false
-        var hasMedia = false
-        var hasUser = false
-        for (f in cls.declaredFields) {
-            if (Modifier.isStatic(f.modifiers)) continue
-            if (mc.isAssignableFrom(f.type)) hasMedia = true
-            if (uc.isAssignableFrom(f.type)) hasUser = true
-            if (hasMedia && hasUser) return true
+        quickSnapItemClass?.let { if (it.isAssignableFrom(cls)) return true }
+        val mc = mediaClass
+        val uc = userClass
+        if (mc != null && uc != null) {
+            var hasMedia = false
+            var hasUser = false
+            for (f in cls.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                if (mc.isAssignableFrom(f.type)) hasMedia = true
+                if (uc.isAssignableFrom(f.type)) hasUser = true
+                if (hasMedia && hasUser) return true
+            }
+        }
+        val iuc = imageUrlClass
+        if (iuc != null) {
+            val hasImageGetter = cls.declaredMethods.any { m ->
+                !Modifier.isStatic(m.modifiers) && !m.isSynthetic &&
+                    m.parameterTypes.isEmpty() && iuc.isAssignableFrom(m.returnType)
+            }
+            if (hasImageGetter) {
+                quickSnapItemClass = cls
+                return true
+            }
         }
         return false
     }
 
+    private fun resolveQuickSnapImageMethod(cls: Class<*>): Method? {
+        if (quickSnapImageResolved) return quickSnapImageMethod
+        quickSnapImageResolved = true
+        val iuc = imageUrlClass ?: return null
+        quickSnapImageMethod = cls.declaredMethods.firstOrNull { m ->
+            !Modifier.isStatic(m.modifiers) &&
+                !m.isSynthetic &&
+                m.parameterTypes.isEmpty() &&
+                iuc.isAssignableFrom(m.returnType)
+        }?.apply { isAccessible = true }
+        return quickSnapImageMethod
+    }
+
     private fun extractQuickSnapItem(obj: Any): QuickSnapItem? {
         extractedItemCache[obj]?.let { return it }
-        val mc = mediaClass ?: return null
+        val mc = mediaClass
         val uc = userClass
 
         var mediaObj: Any? = null
         var userObj: Any? = null
 
-        if (mc.isInstance(obj)) {
+        if (mc != null && mc.isInstance(obj)) {
             mediaObj = obj
         } else {
             for (f in obj.javaClass.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 val t = f.type
-                if (mediaObj == null && mc.isAssignableFrom(t)) {
+                if (mediaObj == null && mc != null && mc.isAssignableFrom(t)) {
                     f.isAccessible = true
                     mediaObj = runCatching { f.get(obj) }.getOrNull()
                 } else if (userObj == null && uc != null && uc.isAssignableFrom(t)) {
@@ -1042,10 +1072,20 @@ object InstagramInstants {
                 }
             }
         }
-        if (mediaObj == null) return null
 
-        val (url, isVideo) = extractMediaUrl(mediaObj) ?: return null
-        val mediaId = extractMediaId(mediaObj)
+        val urlAndType: Pair<String, Boolean>?
+        val mediaId: String?
+        if (mediaObj != null) {
+            urlAndType = extractMediaUrl(mediaObj)
+            mediaId = extractMediaId(mediaObj)
+        } else if (isQuickSnapItemClass(obj.javaClass)) {
+            urlAndType = extractQuickSnapModelUrl(obj)
+            mediaId = extractMediaId(obj)
+        } else {
+            return null
+        }
+
+        val (url, isVideo) = urlAndType ?: return null
         val ownerId = mediaId?.substringAfter('_', "")?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
             ?: userObj?.let { extractUserId(it) }
         val sender = extractSenderName(obj, userObj)
@@ -1057,6 +1097,16 @@ object InstagramInstants {
             sender = sender,
             ownerId = ownerId,
         ).also { extractedItemCache[obj] = it }
+    }
+
+    private fun extractQuickSnapModelUrl(item: Any): Pair<String, Boolean>? {
+        findVideoUrl(item, 0, java.util.IdentityHashMap())?.let { return it to true }
+        resolveQuickSnapImageMethod(item.javaClass)?.let { m ->
+            val imgUrlObj = runCatching { m.invoke(item) }.getOrNull()
+            val url = extractUrlFromImageUrl(imgUrlObj)
+            if (!url.isNullOrBlank()) return url to false
+        }
+        return null
     }
 
     private fun extractMediaUrl(media: Any): Pair<String, Boolean>? {
@@ -1087,7 +1137,7 @@ object InstagramInstants {
     }
 
     private fun findVideoUrl(obj: Any?, depth: Int, visited: java.util.IdentityHashMap<Any, Boolean>): String? {
-        if (obj == null || depth > 3) return null
+        if (obj == null || depth > 5) return null
         if (obj is String) {
             return if (obj.startsWith("http") && obj.substringBefore('?').contains(".mp4", ignoreCase = true)) {
                 obj
@@ -1099,6 +1149,12 @@ object InstagramInstants {
         if (obj is Collection<*>) {
             for (e in obj) {
                 findVideoUrl(e, depth + 1, visited)?.let { return it }
+            }
+            return null
+        }
+        if (obj is Map<*, *>) {
+            for (v in obj.values) {
+                findVideoUrl(v, depth + 1, visited)?.let { return it }
             }
             return null
         }
@@ -1116,8 +1172,9 @@ object InstagramInstants {
             val ft = f.type
             val interesting = ft == String::class.java ||
                 Collection::class.java.isAssignableFrom(ft) ||
+                Map::class.java.isAssignableFrom(ft) ||
                 ft.name.contains("Video", ignoreCase = true) ||
-                (depth == 0 && !ft.name.startsWith("java.") && !ft.name.startsWith("android."))
+                (depth <= 2 && !ft.name.startsWith("java.") && !ft.name.startsWith("android."))
             if (interesting) {
                 val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull()
                 findVideoUrl(v, depth + 1, visited)?.let { return it }
@@ -1165,6 +1222,10 @@ object InstagramInstants {
                 m.parameterTypes.size == 1 &&
                 m.returnType == targetClass
         }?.apply { isAccessible = true }
+        val paramType = shareTargetMethod?.parameterTypes?.firstOrNull()
+        if (paramType != null && !paramType.isPrimitive && !paramType.name.startsWith("java.")) {
+            quickSnapItemClass = paramType
+        }
     }
 
     private fun extractMediaId(media: Any): String? {
