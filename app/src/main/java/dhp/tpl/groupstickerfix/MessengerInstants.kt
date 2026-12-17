@@ -629,10 +629,18 @@ object MessengerInstants {
                         act.contentResolver.openInputStream(uri)?.use { input ->
                             outFile.outputStream().use { output -> input.copyTo(output) }
                         }
-                        val detectedVideo = (isVidMime || hasMp4FtypHeader(outFile)) &&
-                            HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)
-                        if (detectedVideo) {
-                            VideoCropDialog.show(act, outFile) { croppedFile ->
+                        val videoEnabled = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)
+                        val detectedVideo = (isVidMime || hasMp4FtypHeader(outFile)) && videoEnabled
+                        val queuePhoto: (File) -> Unit = { file ->
+                            pendingGalleryFile = file
+                            pendingIsVideo = false
+                            pendingSince = System.currentTimeMillis()
+                            showGalleryPreview(file, isVideo = false)
+                            restoreCaptionIfNeeded()
+                            Toast.makeText(act, "Gallery photo ready — tap Capture to send", Toast.LENGTH_SHORT).show()
+                        }
+                        val queueVideo: (File) -> Unit = { file ->
+                            VideoCropDialog.show(act, file) { croppedFile ->
                                 pendingGalleryFile = croppedFile
                                 pendingIsVideo = true
                                 pendingSince = System.currentTimeMillis()
@@ -640,13 +648,17 @@ object MessengerInstants {
                                 restoreCaptionIfNeeded()
                                 Toast.makeText(act, "Video ready — hold Capture to send", Toast.LENGTH_SHORT).show()
                             }
-                        } else {
-                            pendingGalleryFile = outFile
-                            pendingIsVideo = false
-                            pendingSince = System.currentTimeMillis()
-                            showGalleryPreview(outFile, isVideo = false)
-                            restoreCaptionIfNeeded()
-                            Toast.makeText(act, "Gallery photo ready — tap Capture to send", Toast.LENGTH_SHORT).show()
+                        }
+                        val liveMp4 = File(act.cacheDir, "gsf_instant_live.mp4")
+                        when {
+                            detectedVideo -> queueVideo(outFile)
+                            videoEnabled && LivePhotoHelper.extractEmbeddedMp4(outFile, liveMp4) ->
+                                LivePhotoHelper.askPhotoOrVideo(
+                                    act,
+                                    onPhoto = { queuePhoto(outFile) },
+                                    onVideo = { queueVideo(liveMp4) },
+                                )
+                            else -> queuePhoto(outFile)
                         }
                     } catch (t: Throwable) {
                         XposedBridge.log("${Resolver.TAG}: Instant gallery copy failed: $t")

@@ -457,8 +457,16 @@ object InstagramInstants {
                             if (dest.exists() && dest.length() > 0L) {
                                 val detectedVideo = isVid || hasMp4FtypHeader(dest)
                                 XposedBridge.log("${Resolver.TAG}: picked IG gallery media: isVideo=$detectedVideo mime=$mime size=${dest.length()}")
-                                if (detectedVideo) {
-                                    VideoCropDialog.show(act, dest) { croppedFile ->
+                                val queuePhoto: (File) -> Unit = { file ->
+                                    pendingGalleryFile = file
+                                    pendingIsVideo = false
+                                    photoSwappedInShutter = false
+                                    videoSwappedInCtor = false
+                                    showCameraPreview(file, false)
+                                    Toast.makeText(act, "Photo ready! Tap shutter to send", Toast.LENGTH_SHORT).show()
+                                }
+                                val queueVideo: (File) -> Unit = { file ->
+                                    VideoCropDialog.show(act, file) { croppedFile ->
                                         pendingGalleryFile = croppedFile
                                         pendingIsVideo = true
                                         photoSwappedInShutter = false
@@ -466,13 +474,17 @@ object InstagramInstants {
                                         showCameraPreview(croppedFile, true)
                                         Toast.makeText(act, "Video ready! Hold shutter to send", Toast.LENGTH_SHORT).show()
                                     }
-                                } else {
-                                    pendingGalleryFile = dest
-                                    pendingIsVideo = false
-                                    photoSwappedInShutter = false
-                                    videoSwappedInCtor = false
-                                    showCameraPreview(dest, false)
-                                    Toast.makeText(act, "Photo ready! Tap shutter to send", Toast.LENGTH_SHORT).show()
+                                }
+                                val liveMp4 = File(act.cacheDir, "gsf_ig_instant_live.mp4")
+                                when {
+                                    detectedVideo -> queueVideo(dest)
+                                    LivePhotoHelper.extractEmbeddedMp4(dest, liveMp4) ->
+                                        LivePhotoHelper.askPhotoOrVideo(
+                                            act,
+                                            onPhoto = { queuePhoto(dest) },
+                                            onVideo = { queueVideo(liveMp4) },
+                                        )
+                                    else -> queuePhoto(dest)
                                 }
                             }
                         } catch (t: Throwable) {
