@@ -724,6 +724,8 @@ object MessengerInstants {
                         captureCurrentCaption()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
                         val now = System.currentTimeMillis()
+                        val logTarget = findUploadFile(param.args)
+                        XposedBridge.log("${Resolver.TAG}: [messenger] uploadStep ns=${param.args.firstOrNull()} file=${logTarget?.name} size=${logTarget?.length()} dur=${param.args.getOrNull(5)}")
                         val src = pendingGalleryFile ?: return
                         if (!pendingIsVideo || now - pendingSince > PENDING_TTL_MS) return
                         val realDur = getVideoDurationMs(src)
@@ -787,6 +789,8 @@ object MessengerInstants {
                         captureCurrentCaption()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
                         val now = System.currentTimeMillis()
+                        val logTarget = findUploadFile(param.args)
+                        XposedBridge.log("${Resolver.TAG}: [messenger] uploadStep ns=${param.args.firstOrNull()} file=${logTarget?.name} size=${logTarget?.length()} dur=${param.args.getOrNull(5)}")
                         val src = pendingGalleryFile ?: return
                         if (!pendingIsVideo) return
                         if (now - pendingSince > PENDING_TTL_MS) {
@@ -843,6 +847,8 @@ object MessengerInstants {
                         lastOwnSendAtMs = System.currentTimeMillis()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
                         val now = System.currentTimeMillis()
+                        val logTarget = findUploadFile(param.args)
+                        XposedBridge.log("${Resolver.TAG}: [messenger] uploadStep ns=${param.args.firstOrNull()} file=${logTarget?.name} size=${logTarget?.length()} dur=${param.args.getOrNull(5)}")
                         val src = pendingGalleryFile
                         val vidSrc = recentVideoFile?.takeIf { now - recentVideoAtMs <= 8_000L }
                         if (src == null && vidSrc == null) return
@@ -944,6 +950,18 @@ object MessengerInstants {
                 XposedBridge.hookMethod(pubMethod, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         lastOwnSendAtMs = System.currentTimeMillis()
+                        val req = param.args.firstOrNull()
+                        if (req != null) {
+                            val fields = req.javaClass.declaredFields.mapNotNull { f ->
+                                try {
+                                    f.isAccessible = true
+                                    "${f.name}=${f.get(req)}"
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                            }.joinToString(", ")
+                            XposedBridge.log("${Resolver.TAG}: [messenger] publish(${req.javaClass.simpleName}): $fields")
+                        }
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
                         inInstantsPublish.set(true)
                     }
@@ -1010,6 +1028,11 @@ object MessengerInstants {
                     matcher {
                         declaredClass(PUBLISH_REMOTE)
                         usingStrings("FBQuicksnapAudienceDialDiscardUploadMutation")
+                    }
+                } + bridge.findMethod {
+                    matcher {
+                        declaredClass(PUBLISH_REMOTE)
+                        usingStrings("FBQuicksnapStoryNodeQuery")
                     }
                 }
             }?.forEach { m ->
