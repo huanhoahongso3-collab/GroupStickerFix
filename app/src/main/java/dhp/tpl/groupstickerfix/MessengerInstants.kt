@@ -2106,11 +2106,16 @@ object MessengerInstants {
                                 val now = System.currentTimeMillis()
                                 val src = pendingGalleryFile ?: return
                                 if (now - pendingSince > PENDING_TTL_MS || !src.exists()) return
-                                if (!pendingIsVideo) return
                                 val ev = p.args.getOrNull(1) as? MotionEvent ?: return
-                                if (ev.actionMasked == MotionEvent.ACTION_UP && (ev.eventTime - ev.downTime) < 500L) {
-                                    ev.action = MotionEvent.ACTION_CANCEL
-                                    toastMain("Video ready — hold Capture to send")
+                                if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                                    val heldMs = ev.eventTime - ev.downTime
+                                    if (pendingIsVideo && heldMs < 500L) {
+                                        ev.action = MotionEvent.ACTION_CANCEL
+                                        toastMain("Video ready — hold Capture to send")
+                                    } else if (!pendingIsVideo && heldMs >= 500L) {
+                                        ev.action = MotionEvent.ACTION_CANCEL
+                                        toastMain("Photo ready — tap Capture to send")
+                                    }
                                 }
                             }
                         })
@@ -2181,6 +2186,30 @@ object MessengerInstants {
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: [messenger] composer video MC gate unlock failed: $t")
             PatchMonitor.reportFailure("Messenger Video Instant Composer Gate", Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)
+        }
+
+        // 1b. Unlock archive GraphQL video query flag (FBQuicksnapArchiveByNodeIdQuery -> 1tb.A0D) via DexKit
+        try {
+            val archiveGates = Resolver.resolve(lpparam, modulePath, 1, "instants_archive_video_mc") { bridge ->
+                val queryMethod = bridge.findMethod {
+                    matcher {
+                        usingStrings("FBQuicksnapArchiveByNodeIdQuery", "archiveId")
+                    }
+                }.firstOrNull() ?: return@resolve null
+                queryMethod.invokes.filter { inv ->
+                    inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession") &&
+                        (Modifier.isStatic(inv.modifiers) || !inv.className.startsWith("com.facebook."))
+                }.distinctBy { it.descriptor }.take(1).ifEmpty { null }
+            }
+            if (!archiveGates.isNullOrEmpty()) {
+                for (m in archiveGates) XposedBridge.hookMethod(m, forceTrueHook)
+                XposedBridge.log("${Resolver.TAG}: [messenger] unlocked archive video gate (${archiveGates.joinToString { "${it.declaringClass.name}.${it.name}" }})")
+            } else {
+                XposedBridge.log("${Resolver.TAG}: [messenger] archive video gate not found")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] archive video gate unlock failed: $t")
         }
 
         // 2. Unlock QuickSnap video feature-gate helper (Rxu) structurally from MsgrQuicksnapComposerFragment
