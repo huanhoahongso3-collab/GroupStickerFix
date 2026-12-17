@@ -1045,6 +1045,54 @@ object MessengerInstants {
             }
         } catch (_: Throwable) {
         }
+
+        // Diagnostic: log CloseFriendsFeedSelfPostSourcesReader self-post items
+        try {
+            val readerCls = Class.forName(
+                "com.facebook.messaging.closefriendsfeed.data.CloseFriendsFeedSelfPostSourcesReader",
+                false,
+                cl,
+            )
+            val listHook = readerCls.declaredMethods.firstOrNull { m ->
+                Modifier.isStatic(m.modifiers) &&
+                    m.parameterTypes.size == 4 &&
+                    m.parameterTypes[1] == readerCls &&
+                    m.parameterTypes[2] == java.util.List::class.java &&
+                    m.parameterTypes[3] == java.util.Set::class.java
+            }
+            if (listHook != null) {
+                XposedBridge.hookMethod(listHook, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val items = param.args.getOrNull(2) as? List<*> ?: return
+                        XposedBridge.log("${Resolver.TAG}: [messenger] SelfPostReader.${listHook.name} count=${items.size}")
+                    }
+                })
+            }
+            val itemHook = readerCls.declaredMethods.firstOrNull { m ->
+                Modifier.isStatic(m.modifiers) &&
+                    m.parameterTypes.size == 5 &&
+                    m.parameterTypes[0] == readerCls &&
+                    m.parameterTypes[2] == Integer::class.java &&
+                    m.parameterTypes[4] == Boolean::class.javaPrimitiveType
+            }
+            if (itemHook != null) {
+                XposedBridge.hookMethod(itemHook, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val item = param.args.getOrNull(1) ?: return
+                        val summary = item.javaClass.declaredFields.take(8).mapNotNull { f ->
+                            try {
+                                f.isAccessible = true
+                                "${f.name}=${f.get(item)}"
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }.joinToString(", ")
+                        XposedBridge.log("${Resolver.TAG}: [messenger] SelfPostReader.${itemHook.name}($summary)")
+                    }
+                })
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun attachCaptionWatcher(et: EditText) {
