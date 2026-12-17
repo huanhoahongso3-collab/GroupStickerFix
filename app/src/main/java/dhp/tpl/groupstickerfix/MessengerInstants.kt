@@ -721,6 +721,7 @@ object MessengerInstants {
                 XposedBridge.hookMethod(attachOpMethod, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         lastOwnSendAtMs = System.currentTimeMillis()
+                        captureCurrentCaption()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
                         val now = System.currentTimeMillis()
                         val src = pendingGalleryFile ?: return
@@ -783,6 +784,7 @@ object MessengerInstants {
                 val attachHook = object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         lastOwnSendAtMs = System.currentTimeMillis()
+                        captureCurrentCaption()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
                         val now = System.currentTimeMillis()
                         val src = pendingGalleryFile ?: return
@@ -975,13 +977,16 @@ object MessengerInstants {
             }?.firstOrNull()?.let { putParam ->
                 XposedBridge.hookMethod(putParam, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (inInstantsPublish.get() != true) return
                         if (param.args.getOrNull(2) as? String != "caption") return
                         val cur = param.args.getOrNull(1) as? String
-                        if (!cur.isNullOrBlank()) return
+                        val inPub = inInstantsPublish.get() == true
+                        val recentSend = System.currentTimeMillis() - lastOwnSendAtMs <= 30_000L
+                        if (!inPub && !recentSend) return
                         val cap = savedCaption?.takeIf {
                             it.isNotBlank() && System.currentTimeMillis() - savedCaptionSince <= PENDING_TTL_MS
-                        } ?: return
+                        }
+                        XposedBridge.log("${Resolver.TAG}: publish caption check: inPub=$inPub cur='$cur' saved='$cap'")
+                        if (!cur.isNullOrBlank() || cap == null) return
                         param.args[1] = cap
                         XposedBridge.log("${Resolver.TAG}: injected Instant caption into GraphQL publish: $cap")
                     }
@@ -994,23 +999,39 @@ object MessengerInstants {
         }
     }
 
+    private fun attachCaptionWatcher(et: EditText) {
+        if (et.getTag(0x47530001) != null) return
+        et.setTag(0x47530001, true)
+        val initial = et.text?.toString()
+        if (!initial.isNullOrBlank()) {
+            savedCaption = initial
+            savedCaptionSince = System.currentTimeMillis()
+        }
+        et.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val txt = s?.toString()
+                if (!txt.isNullOrBlank()) {
+                    savedCaption = txt
+                    savedCaptionSince = System.currentTimeMillis()
+                }
+            }
+        })
+    }
+
     private fun watchComposerCaption(root: ViewGroup) {
         Handler(Looper.getMainLooper()).postDelayed({
             try {
-                val et = findCaptionEditText(root) ?: return@postDelayed
-                if (et.getTag(0x47530001) != null) return@postDelayed
-                et.setTag(0x47530001, true)
-                et.addTextChangedListener(object : TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                    override fun afterTextChanged(s: Editable?) {
-                        val txt = s?.toString()
-                        if (!txt.isNullOrBlank()) {
-                            savedCaption = txt
-                            savedCaptionSince = System.currentTimeMillis()
+                findCaptionEditText(root)?.let { attachCaptionWatcher(it) }
+                if (root.getTag(0x47530002) == null) {
+                    root.setTag(0x47530002, true)
+                    root.viewTreeObserver.addOnGlobalFocusChangeListener { _, newFocus ->
+                        if (newFocus is EditText) {
+                            attachCaptionWatcher(newFocus)
                         }
                     }
-                })
+                }
             } catch (_: Throwable) {
             }
         }, 300)
