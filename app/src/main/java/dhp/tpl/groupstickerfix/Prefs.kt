@@ -12,6 +12,7 @@ object Prefs {
     const val MESSENGER_NATIVE_PICKER = "messenger_native_picker"
     const val MESSENGER_INSTANTS_DOWNLOAD = "messenger_instants_download"
     const val MESSENGER_INSTANTS_UPLOAD = "messenger_instants_upload"
+    const val MESSENGER_INSTANTS_VIDEO_UPLOAD = "messenger_instants_video_upload"
     const val MESSENGER_INSTANTS_VAULT = "messenger_instants_vault"
     const val MESSENGER_VIEW_ONCE_DOWNLOAD = "messenger_view_once_download"
     const val INSTAGRAM_INSTANTS_DOWNLOAD = "instagram_instants_download"
@@ -28,6 +29,7 @@ object Prefs {
         Tweak(MESSENGER_NATIVE_PICKER, "Messenger: Android photo picker", "The image button opens Android's own photo picker (photos and videos, single or multiple) and sends the picks directly"),
         Tweak(MESSENGER_INSTANTS_DOWNLOAD, "Messenger: download Instants", "Add a download button when viewing someone's Instant"),
         Tweak(MESSENGER_INSTANTS_UPLOAD, "Messenger: upload Instant from gallery", "Add a gallery button in the Instant camera to pick and upload a photo"),
+        Tweak(MESSENGER_INSTANTS_VIDEO_UPLOAD, "Messenger: video Instant gallery upload", "Unlock Messenger video Instants (enable_quicksnap_video) and allow picking & cropping videos from gallery"),
         Tweak(MESSENGER_INSTANTS_VAULT, "Messenger: Instants vault (keep forever)", "Automatically archive received/viewed Instants locally and add a Vault button next to Download"),
         Tweak(MESSENGER_VIEW_ONCE_DOWNLOAD, "Messenger: download View-Once media", "Add a download button when viewing View-Once photos and videos in chat"),
         Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, "Instagram: download Instants", "Add a download button when viewing someone's Instant on Instagram"),

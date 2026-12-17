@@ -116,7 +116,16 @@ object MessengerInstants {
     private var pendingGalleryFile: File? = null
 
     @Volatile
+    private var pendingIsVideo = false
+
+    @Volatile
     private var pendingSince = 0L
+
+    @Volatile
+    private var recentVideoFile: File? = null
+
+    @Volatile
+    private var recentVideoAtMs = 0L
 
     @Volatile
     private var savedCaption: String? = null
@@ -598,6 +607,9 @@ object MessengerInstants {
             PatchMonitor.reportFailure("Messenger Instants Composer", Prefs.MESSENGER_INSTANTS_UPLOAD)
         }
 
+        // Unlock Messenger server/MobileConfig video Instant gate ("enable_quicksnap_video" / video-gate helper)
+        installVideoGateUnlock(cl)
+
         // Gallery picker result
         try {
             XposedBridge.hookAllMethods(Activity::class.java, "onActivityResult", object : XC_MethodHook() {
@@ -611,18 +623,34 @@ object MessengerInstants {
                     val uri = data?.data ?: return
                     val act = param.thisObject as? Activity ?: return
                     try {
-                        val outFile = File(act.cacheDir, "gsf_instant_pick.bin")
+                        val mime = act.contentResolver.getType(uri).orEmpty()
+                        val isVidMime = mime.startsWith("video/", ignoreCase = true)
+                        val outFile = File(act.cacheDir, if (isVidMime) "gsf_instant_pick.mp4" else "gsf_instant_pick.bin")
                         act.contentResolver.openInputStream(uri)?.use { input ->
                             outFile.outputStream().use { output -> input.copyTo(output) }
                         }
-                        pendingGalleryFile = outFile
-                        pendingSince = System.currentTimeMillis()
-                        showGalleryPreview(outFile)
-                        restoreCaptionIfNeeded()
-                        Toast.makeText(act, "Gallery photo ready — tap Capture to send", Toast.LENGTH_SHORT).show()
+                        val detectedVideo = (isVidMime || hasMp4FtypHeader(outFile)) &&
+                            HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)
+                        if (detectedVideo) {
+                            VideoCropDialog.show(act, outFile) { croppedFile ->
+                                pendingGalleryFile = croppedFile
+                                pendingIsVideo = true
+                                pendingSince = System.currentTimeMillis()
+                                showGalleryPreview(croppedFile, isVideo = true)
+                                restoreCaptionIfNeeded()
+                                Toast.makeText(act, "Video ready — hold Capture to send", Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            pendingGalleryFile = outFile
+                            pendingIsVideo = false
+                            pendingSince = System.currentTimeMillis()
+                            showGalleryPreview(outFile, isVideo = false)
+                            restoreCaptionIfNeeded()
+                            Toast.makeText(act, "Gallery photo ready — tap Capture to send", Toast.LENGTH_SHORT).show()
+                        }
                     } catch (t: Throwable) {
                         XposedBridge.log("${Resolver.TAG}: Instant gallery copy failed: $t")
-                        Toast.makeText(act, "Failed to load image: ${t.message}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(act, "Failed to load media: ${t.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
             })
@@ -630,7 +658,7 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: Activity.onActivityResult hook failed: $t")
         }
 
-        // Upload step: resolve static upload method structurally by parameter types (no hardcoded "A00")
+        // Upload step: resolve static upload method structurally by parameter types (no hardcoded obfuscated names)
         try {
             val upCls = XposedHelpers.findClass(UPLOAD_STEP, cl)
             val uploadMethod = upCls.declaredMethods.firstOrNull { m ->
@@ -644,19 +672,48 @@ object MessengerInstants {
                 XposedBridge.hookMethod(uploadMethod, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
-                        val src = pendingGalleryFile ?: return
-                        if (System.currentTimeMillis() - pendingSince > PENDING_TTL_MS) {
+                        val now = System.currentTimeMillis()
+                        val src = pendingGalleryFile
+                        val vidSrc = recentVideoFile?.takeIf { now - recentVideoAtMs <= 8_000L }
+                        if (src == null && vidSrc == null) return
+                        if (src != null && now - pendingSince > PENDING_TTL_MS) {
                             pendingGalleryFile = null
+                            pendingIsVideo = false
                             clearGalleryPreview()
                             return
                         }
                         val target = findUploadFile(param.args) ?: return
                         try {
-                            if (swapUploadFile(target, src)) {
-                                pendingGalleryFile = null
-                                clearGalleryPreview()
-                                XposedBridge.log("${Resolver.TAG}: replaced Instant upload file ${target.name} with gallery photo")
-                                toastMain("Instant sent from gallery photo")
+                            val isTargetVideo = target.name.endsWith(".mp4", ignoreCase = true) ||
+                                target.name.contains("video", ignoreCase = true)
+                            if (pendingIsVideo && src != null) {
+                                if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
+                                if (isTargetVideo) {
+                                    src.inputStream().use { inp -> target.outputStream().use { out -> inp.copyTo(out) } }
+                                    recentVideoFile = src
+                                    recentVideoAtMs = now
+                                    pendingGalleryFile = null
+                                    pendingIsVideo = false
+                                    clearGalleryPreview()
+                                    XposedBridge.log("${Resolver.TAG}: replaced Instant video upload ${target.name}")
+                                    toastMain("Video Instant sent from gallery")
+                                } else {
+                                    extractVideoFirstFrameToJpeg(src, target)?.let {
+                                        XposedBridge.log("${Resolver.TAG}: replaced Instant video cover ${target.name}")
+                                    }
+                                }
+                            } else if (!pendingIsVideo && src != null && !isTargetVideo) {
+                                if (swapUploadFile(target, src)) {
+                                    pendingGalleryFile = null
+                                    clearGalleryPreview()
+                                    XposedBridge.log("${Resolver.TAG}: replaced Instant upload file ${target.name} with gallery photo")
+                                    toastMain("Instant sent from gallery photo")
+                                }
+                            } else if (vidSrc != null && !isTargetVideo) {
+                                extractVideoFirstFrameToJpeg(vidSrc, target)?.let {
+                                    recentVideoFile = null
+                                    XposedBridge.log("${Resolver.TAG}: replaced post-video Instant cover ${target.name}")
+                                }
                             }
                         } catch (t: Throwable) {
                             XposedBridge.log("${Resolver.TAG}: replacing upload file failed: $t")
@@ -790,26 +847,40 @@ object MessengerInstants {
         return null
     }
 
-    private fun showGalleryPreview(file: File) {
+    private fun showGalleryPreview(file: File, isVideo: Boolean = false) {
         Handler(Looper.getMainLooper()).post {
             try {
                 val root = composerRootRef?.get() ?: return@post
                 val camView = findCameraPreviewView(root) ?: return@post
                 val parent = camView.parent as? ViewGroup ?: return@post
 
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, opts)
                 val targetW = camView.width.coerceAtLeast(720)
                 val targetH = camView.height.coerceAtLeast(720)
-                var sample = 1
-                while (opts.outWidth / (sample * 2) >= targetW && opts.outHeight / (sample * 2) >= targetH) sample *= 2
-                var bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-                    ?: return@post
-                val rot = exifRotation(file)
-                if (rot != 0f) {
-                    val m = Matrix().apply { postRotate(rot) }
-                    bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                var bmp: Bitmap? = if (isVideo) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(file.absolutePath)
+                        mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+                } else {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                    var sample = 1
+                    while (opts.outWidth / (sample * 2) >= targetW && opts.outHeight / (sample * 2) >= targetH) sample *= 2
+                    BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                        ?.let { decoded ->
+                            val rot = exifRotation(file)
+                            if (rot != 0f) {
+                                val m = Matrix().apply { postRotate(rot) }
+                                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                            } else {
+                                decoded
+                            }
+                        }
                 }
+                if (bmp == null) return@post
 
                 val existing = parent.findViewWithTag<ImageView>(GALLERY_PREVIEW_TAG)
                 if (existing != null) {
@@ -857,7 +928,7 @@ object MessengerInstants {
     }
 
     private fun findUploadFile(args: Array<Any?>): File? {
-        fun isSends(f: File) = f.path.contains("/sends/")
+        fun isSends(f: File) = f.path.contains("/sends/") || f.name.startsWith("quicksnap_", ignoreCase = true)
         for (a in args) {
             if (a == null || a is String || a is Number || a is Boolean) continue
             if (a is File) {
@@ -1541,9 +1612,17 @@ object MessengerInstants {
                 try {
                     captureCurrentCaption()
                     val act = findActivity(ctx)
-                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                        type = "image/*"
-                        addCategory(Intent.CATEGORY_OPENABLE)
+                    val intent = if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) {
+                        Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                    } else {
+                        Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "image/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
                     }
                     if (act != null) {
                         act.startActivityForResult(intent, REQ_PICK_INSTANT)
@@ -1656,5 +1735,81 @@ object MessengerInstants {
                 }
             }
         }.start()
+    }
+
+    private fun installVideoGateUnlock(cl: ClassLoader) {
+        try {
+            val compCls = XposedHelpers.findClass(COMPOSER_FRAG, cl)
+            val fbSessionCls = runCatching {
+                Class.forName("com.facebook.auth.usersession.FbUserSession", false, cl)
+            }.getOrNull() ?: return
+
+            // Locate the QuickSnap video feature-gate helper structurally from MsgrQuicksnapComposerFragment:
+            // a zero-arg getter returning a class that exposes boolean methods taking FbUserSession.
+            val gateCls = compCls.declaredMethods.firstNotNullOfOrNull { m ->
+                if (m.parameterTypes.isNotEmpty() || m.isSynthetic) return@firstNotNullOfOrNull null
+                val rt = m.returnType
+                if (rt.isPrimitive || rt.name.startsWith("java.") || rt.name.startsWith("android.")) return@firstNotNullOfOrNull null
+                val hasSessionBool = rt.declaredMethods.count { gm ->
+                    !gm.isSynthetic &&
+                        gm.returnType == Boolean::class.javaPrimitiveType &&
+                        gm.parameterTypes.any { it == fbSessionCls }
+                }
+                if (hasSessionBool >= 3) rt else null
+            }
+
+            if (gateCls == null) {
+                XposedBridge.log("${Resolver.TAG}: [messenger] video gate helper not found on $COMPOSER_FRAG")
+                PatchMonitor.reportFailure("Messenger Video Instant Gate", Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)
+                return
+            }
+
+            var hooked = 0
+            val forceTrueHook = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
+                    param.result = true
+                }
+            }
+            for (m in gateCls.declaredMethods) {
+                if (m.isSynthetic || m.returnType != Boolean::class.javaPrimitiveType) continue
+                val p = m.parameterTypes
+                val match = (Modifier.isStatic(m.modifiers) && (p.contentEquals(arrayOf(gateCls)) || p.contentEquals(arrayOf(compCls)))) ||
+                    (!Modifier.isStatic(m.modifiers) && (p.contentEquals(arrayOf(fbSessionCls)) || p.contentEquals(arrayOf(Context::class.java, fbSessionCls))))
+                if (match) {
+                    XposedBridge.hookMethod(m, forceTrueHook)
+                    hooked++
+                }
+            }
+            XposedBridge.log("${Resolver.TAG}: [messenger] unlocked video Instant gate (${gateCls.name}, $hooked methods)")
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] video gate unlock failed: $t")
+            PatchMonitor.reportFailure("Messenger Video Instant Gate", Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)
+        }
+    }
+
+    private fun hasMp4FtypHeader(file: File): Boolean = runCatching {
+        val buf = ByteArray(12)
+        file.inputStream().use { if (it.read(buf) < 8) return false }
+        buf[4] == 'f'.code.toByte() && buf[5] == 't'.code.toByte() &&
+            buf[6] == 'y'.code.toByte() && buf[7] == 'p'.code.toByte()
+    }.getOrDefault(false)
+
+    private fun extractVideoFirstFrameToJpeg(videoFile: File, targetJpg: File): File? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(videoFile.absolutePath)
+            val frame = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+            targetJpg.outputStream().use { out ->
+                frame.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            }
+            frame.recycle()
+            targetJpg
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: extractVideoFirstFrameToJpeg failed: $t")
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
     }
 }
