@@ -130,6 +130,9 @@ object MessengerInstants {
     private var recentVideoAtMs = 0L
 
     @Volatile
+    private var lastOwnSendAtMs = 0L
+
+    @Volatile
     private var savedCaption: String? = null
 
     @Volatile
@@ -181,11 +184,13 @@ object MessengerInstants {
                     val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
                     if (!dlOn && !vaultOn) return
                     lastQuicksnapMedia = param.thisObject
-                    if (vaultOn && !isOwnInstantCallStack()) {
+                    if (vaultOn && !isOwnInstantCallStack() && System.currentTimeMillis() - lastOwnSendAtMs >= 15_000L) {
                         val ctx = appContext ?: AndroidAppHelper.currentApplication()?.applicationContext ?: return
                         appContext = ctx
                         val info = extractMediaInfo(param.thisObject) ?: return
-                        InstantsVault.archiveAsync(ctx, info.id, info.url, info.isVideo)
+                        if (info.url.startsWith("http", ignoreCase = true)) {
+                            InstantsVault.archiveAsync(ctx, info.id, info.url, info.isVideo)
+                        }
                     }
                 }
             })
@@ -237,7 +242,9 @@ object MessengerInstants {
                             val frag = param.thisObject
                             val root = getOverlayRoot(frag)
                             archiveActiveViewerInstant(frag, root)
-                            Handler(Looper.getMainLooper()).postDelayed({ archiveActiveViewerInstant(frag, root) }, 500L)
+                            if (fragName == VIEWER_FRAG && HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)) {
+                                Handler(Looper.getMainLooper()).postDelayed({ archiveActiveViewerInstant(frag, root) }, 500L)
+                            }
                         }
                     })
                 }
@@ -417,12 +424,16 @@ object MessengerInstants {
     /** Returns true when MsgrQuicksnapMedia is being built for the user's own archive/send cards/recap. */
     private fun isOwnInstantCallStack(): Boolean {
         val frames = Throwable().stackTrace
-        for (i in 1 until minOf(frames.size, 14)) {
+        for (i in 1 until minOf(frames.size, 18)) {
             val cn = frames[i].className
             if (cn.contains("Archive", ignoreCase = true) ||
                 cn.contains("SendCard", ignoreCase = true) ||
                 cn.contains(".creation.", ignoreCase = true) ||
-                cn.contains("Recap", ignoreCase = true)
+                cn.contains("Recap", ignoreCase = true) ||
+                cn.contains("Publish", ignoreCase = true) ||
+                cn.contains("Upload", ignoreCase = true) ||
+                cn.contains("Preparation", ignoreCase = true) ||
+                cn.contains("SendOperation", ignoreCase = true)
             ) {
                 return true
             }
@@ -694,6 +705,7 @@ object MessengerInstants {
             if (attachOpMethod != null) {
                 XposedBridge.hookMethod(attachOpMethod, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
+                        lastOwnSendAtMs = System.currentTimeMillis()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
                         val now = System.currentTimeMillis()
                         val src = pendingGalleryFile ?: return
@@ -754,6 +766,7 @@ object MessengerInstants {
             if (attachMethods.isNotEmpty()) {
                 val attachHook = object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
+                        lastOwnSendAtMs = System.currentTimeMillis()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
                         val now = System.currentTimeMillis()
                         val src = pendingGalleryFile ?: return
@@ -808,6 +821,7 @@ object MessengerInstants {
             if (uploadMethod != null) {
                 XposedBridge.hookMethod(uploadMethod, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
+                        lastOwnSendAtMs = System.currentTimeMillis()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
                         val now = System.currentTimeMillis()
                         val src = pendingGalleryFile
@@ -909,6 +923,7 @@ object MessengerInstants {
             }?.firstOrNull()?.let { pubMethod ->
                 XposedBridge.hookMethod(pubMethod, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
+                        lastOwnSendAtMs = System.currentTimeMillis()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
                         savedCaption = null
                     }

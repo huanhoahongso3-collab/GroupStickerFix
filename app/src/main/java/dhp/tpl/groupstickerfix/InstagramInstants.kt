@@ -1029,6 +1029,8 @@ object InstagramInstants {
 
     private fun maybeArchive(item: QuickSnapItem) {
         if (!HookPrefs.enabled(Prefs.INSTAGRAM_INSTANTS_VAULT)) return
+        if (!item.url.startsWith("http", ignoreCase = true)) return
+        if (System.currentTimeMillis() - recentSwapAtMs < 15_000L) return
         val ctx = appContext ?: AndroidAppHelper.currentApplication() ?: return
         val selfId = currentUserId
         if (!selfId.isNullOrBlank() && !item.ownerId.isNullOrBlank() && selfId == item.ownerId) {
