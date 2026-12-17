@@ -14,6 +14,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -33,6 +34,7 @@ import android.text.Editable
 import android.text.TextPaint
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.Surface
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
@@ -144,6 +146,9 @@ object MessengerInstants {
 
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var previewMediaPlayer: MediaPlayer? = null
 
     private val inMp4Check = ThreadLocal<Boolean>()
 
@@ -993,40 +998,75 @@ object MessengerInstants {
                 val camView = findCameraPreviewView(root) ?: return@post
                 val parent = camView.parent as? ViewGroup ?: return@post
 
+                // Always release any prior preview player/view when switching modes or files
+                releasePreviewPlayer()
+                val existing = parent.findViewWithTag<View>(GALLERY_PREVIEW_TAG)
+                if (isVideo) {
+                    if (existing != null) parent.removeView(existing)
+                    val tv = TextureView(parent.context).apply {
+                        tag = GALLERY_PREVIEW_TAG
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                try {
+                                    val mp = MediaPlayer()
+                                    previewMediaPlayer = mp
+                                    mp.setSurface(Surface(st))
+                                    mp.setDataSource(file.absolutePath)
+                                    mp.isLooping = true
+                                    mp.setVolume(0f, 0f)
+                                    mp.setOnPreparedListener { readyMp ->
+                                        applyCenterCropTransform(this@apply, readyMp.videoWidth, readyMp.videoHeight)
+                                        readyMp.start()
+                                    }
+                                    mp.setOnVideoSizeChangedListener { _, vw, vh ->
+                                        applyCenterCropTransform(this@apply, vw, vh)
+                                    }
+                                    mp.prepareAsync()
+                                } catch (t: Throwable) {
+                                    XposedBridge.log("${Resolver.TAG}: video preview playback failed: $t")
+                                }
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                releasePreviewPlayer()
+                                return true
+                            }
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                        }
+                    }
+                    val idx = parent.indexOfChild(camView)
+                    val lp = camView.layoutParams ?: ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    parent.addView(tv, idx + 1, lp)
+                    return@post
+                }
+
                 val targetW = camView.width.coerceAtLeast(720)
                 val targetH = camView.height.coerceAtLeast(720)
-                var bmp: Bitmap? = if (isVideo) {
-                    val mmr = MediaMetadataRetriever()
-                    try {
-                        mmr.setDataSource(file.absolutePath)
-                        mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    } finally {
-                        runCatching { mmr.release() }
-                    }
-                } else {
-                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(file.absolutePath, opts)
-                    var sample = 1
-                    while (opts.outWidth / (sample * 2) >= targetW && opts.outHeight / (sample * 2) >= targetH) sample *= 2
-                    BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-                        ?.let { decoded ->
-                            val rot = exifRotation(file)
-                            if (rot != 0f) {
-                                val m = Matrix().apply { postRotate(rot) }
-                                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
-                            } else {
-                                decoded
-                            }
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+                var sample = 1
+                while (opts.outWidth / (sample * 2) >= targetW && opts.outHeight / (sample * 2) >= targetH) sample *= 2
+                val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                    ?.let { decoded ->
+                        val rot = exifRotation(file)
+                        if (rot != 0f) {
+                            val m = Matrix().apply { postRotate(rot) }
+                            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                        } else {
+                            decoded
                         }
-                }
-                if (bmp == null) return@post
+                    } ?: return@post
 
-                val existing = parent.findViewWithTag<ImageView>(GALLERY_PREVIEW_TAG)
-                if (existing != null) {
+                if (existing is ImageView) {
                     existing.setImageBitmap(bmp)
                     existing.visibility = View.VISIBLE
                     return@post
                 }
+                if (existing != null) parent.removeView(existing)
 
                 val iv = ImageView(parent.context).apply {
                     tag = GALLERY_PREVIEW_TAG
@@ -1045,9 +1085,29 @@ object MessengerInstants {
         }
     }
 
+    private fun applyCenterCropTransform(tv: TextureView, videoW: Int, videoH: Int) {
+        val viewW = tv.width.toFloat()
+        val viewH = tv.height.toFloat()
+        if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) return
+        val scale = maxOf(viewW / videoW, viewH / videoH)
+        val sx = (videoW * scale) / viewW
+        val sy = (videoH * scale) / viewH
+        val m = Matrix()
+        m.setScale(sx, sy, viewW / 2f, viewH / 2f)
+        tv.setTransform(m)
+    }
+
+    private fun releasePreviewPlayer() {
+        val mp = previewMediaPlayer ?: return
+        previewMediaPlayer = null
+        runCatching { mp.stop() }
+        runCatching { mp.release() }
+    }
+
     private fun clearGalleryPreview() {
         Handler(Looper.getMainLooper()).post {
             try {
+                releasePreviewPlayer()
                 val root = composerRootRef?.get() ?: return@post
                 val preview = root.findViewWithTag<View>(GALLERY_PREVIEW_TAG) ?: return@post
                 (preview.parent as? ViewGroup)?.removeView(preview)
