@@ -159,6 +159,8 @@ object MessengerInstants {
 
     private val inMp4Check = ThreadLocal<Boolean>()
 
+    private val inInstantsPublish = ThreadLocal<Boolean>()
+
     fun install(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         val cl = lpparam.classLoader
         try {
@@ -922,7 +924,7 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapCornerArcCaptionView hook failed: $t")
         }
 
-        // Resolve GraphQL publish method via DexKit using stable GraphQL input key strings
+        // Resolve GraphQL publish method + GraphQL param setter via DexKit using stable GraphQL input key strings
         try {
             Resolver.resolve(lpparam, modulePath, 1, "instants_publish") { bridge ->
                 bridge.findMethod {
@@ -936,11 +938,52 @@ object MessengerInstants {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         lastOwnSendAtMs = System.currentTimeMillis()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
-                        savedCaption = null
+                        inInstantsPublish.set(true)
+                    }
+
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        inInstantsPublish.set(false)
+                        if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) {
+                            // Clear savedCaption only after publish has consumed it (not on coroutine resume if still active)
+                            if (param.result?.javaClass?.name?.contains("CoroutineSingletons") != true) {
+                                savedCaption = null
+                            }
+                        }
                     }
                 })
                 XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants publish (${pubMethod.name})")
             } ?: PatchMonitor.reportFailure("Messenger Instants Publish", Prefs.MESSENGER_INSTANTS_UPLOAD)
+
+            Resolver.resolve(lpparam, modulePath, 1, "instants_publish_param") { bridge ->
+                val pub = bridge.findMethod {
+                    matcher {
+                        declaredClass(PUBLISH_REMOTE)
+                        usingStrings("caption", "audience_id", "media_id")
+                    }
+                }.firstOrNull() ?: return@resolve null
+                pub.invokes.filter { inv ->
+                    Modifier.isStatic(inv.modifiers) &&
+                        inv.returnTypeName == "void" &&
+                        inv.paramTypeNames.size == 3 &&
+                        inv.paramTypeNames[1] == "java.lang.Object" &&
+                        inv.paramTypeNames[2] == "java.lang.String"
+                }.distinctBy { it.descriptor }.take(1).ifEmpty { null }
+            }?.firstOrNull()?.let { putParam ->
+                XposedBridge.hookMethod(putParam, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (inInstantsPublish.get() != true) return
+                        if (param.args.getOrNull(2) as? String != "caption") return
+                        val cur = param.args.getOrNull(1) as? String
+                        if (!cur.isNullOrBlank()) return
+                        val cap = savedCaption?.takeIf {
+                            it.isNotBlank() && System.currentTimeMillis() - savedCaptionSince <= PENDING_TTL_MS
+                        } ?: return
+                        param.args[1] = cap
+                        XposedBridge.log("${Resolver.TAG}: injected Instant caption into GraphQL publish: $cap")
+                    }
+                })
+                XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants publish param (${putParam.declaringClass.name}.${putParam.name})")
+            }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: Instants publish DexKit resolve failed: $t")
             PatchMonitor.reportFailure("Messenger Instants Publish", Prefs.MESSENGER_INSTANTS_UPLOAD)
