@@ -997,6 +997,31 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: Instants publish DexKit resolve failed: $t")
             PatchMonitor.reportFailure("Messenger Instants Publish", Prefs.MESSENGER_INSTANTS_UPLOAD)
         }
+
+        // Diagnostic: log if Messenger ever calls FBQuicksnapDeleteMutation or FBQuicksnapAudienceDialDiscardUploadMutation
+        try {
+            Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_delete_diag") { bridge ->
+                bridge.findMethod {
+                    matcher {
+                        declaredClass(PUBLISH_REMOTE)
+                        usingStrings("FBQuicksnapDeleteMutation")
+                    }
+                } + bridge.findMethod {
+                    matcher {
+                        declaredClass(PUBLISH_REMOTE)
+                        usingStrings("FBQuicksnapAudienceDialDiscardUploadMutation")
+                    }
+                }
+            }?.forEach { m ->
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val argsStr = param.args.take(2).joinToString { it?.toString() ?: "null" }
+                        XposedBridge.log("${Resolver.TAG}: [messenger] ${m.name} delete/discard called args=[$argsStr]")
+                    }
+                })
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun attachCaptionWatcher(et: EditText) {
@@ -2213,6 +2238,14 @@ object MessengerInstants {
             cacheName = "instants_video_prefetch_mc",
             mcId = 0x101022700c3228fL,
             label = "Messenger Video Instant Prefetch",
+            prefKey = Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD,
+        )
+        unlockMobileConfigFlag(
+            lpparam = lpparam,
+            modulePath = modulePath,
+            cacheName = "instants_video_caption_mc",
+            mcId = 0x101059100114bf0L,
+            label = "Messenger Video Instant Caption",
             prefKey = Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD,
         )
         // Force fetch_quicksnap_video=true at GraphQL param-set level (bypasses 0x2101049600033e42L short-circuit)
