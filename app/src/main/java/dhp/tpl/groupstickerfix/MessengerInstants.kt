@@ -684,7 +684,8 @@ object MessengerInstants {
                         }
                         val target = findUploadFile(param.args) ?: return
                         try {
-                            val isTargetVideo = target.name.endsWith(".mp4", ignoreCase = true) ||
+                            val isTargetVideo = param.args.firstOrNull()?.toString()?.equals("VIDEO", ignoreCase = true) == true ||
+                                target.name.endsWith(".mp4", ignoreCase = true) ||
                                 target.name.contains("video", ignoreCase = true)
                             if (pendingIsVideo && src != null) {
                                 if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
@@ -1778,13 +1779,27 @@ object MessengerInstants {
                     param.result = true
                 }
             }
+            val forceBoxedTrueHook = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
+                    param.result = java.lang.Boolean.TRUE
+                }
+            }
             for (m in gateCls.declaredMethods) {
-                if (m.isSynthetic || m.returnType != Boolean::class.javaPrimitiveType) continue
+                if (m.isSynthetic) continue
                 val p = m.parameterTypes
-                val match = (Modifier.isStatic(m.modifiers) && (p.contentEquals(arrayOf(gateCls)) || p.contentEquals(arrayOf(compCls)))) ||
-                    (!Modifier.isStatic(m.modifiers) && (p.contentEquals(arrayOf(fbSessionCls)) || p.contentEquals(arrayOf(Context::class.java, fbSessionCls))))
-                if (match) {
-                    XposedBridge.hookMethod(m, forceTrueHook)
+                if (m.returnType == Boolean::class.javaPrimitiveType) {
+                    val match = (Modifier.isStatic(m.modifiers) && (p.contentEquals(arrayOf(gateCls)) || p.contentEquals(arrayOf(compCls)))) ||
+                        (!Modifier.isStatic(m.modifiers) && (p.contentEquals(arrayOf(fbSessionCls)) || p.contentEquals(arrayOf(Context::class.java, fbSessionCls))))
+                    if (match) {
+                        XposedBridge.hookMethod(m, forceTrueHook)
+                        hooked++
+                    }
+                } else if (m.returnType == java.lang.Boolean::class.java &&
+                    !Modifier.isStatic(m.modifiers) &&
+                    p.contentEquals(arrayOf(Context::class.java, fbSessionCls))
+                ) {
+                    XposedBridge.hookMethod(m, forceBoxedTrueHook)
                     hooked++
                 }
             }
