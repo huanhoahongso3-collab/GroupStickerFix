@@ -153,6 +153,9 @@ object MessengerInstants {
     @Volatile
     private var previewMediaPlayer: MediaPlayer? = null
 
+    @Volatile
+    private var previewViewRef: WeakReference<View>? = null
+
     private val inMp4Check = ThreadLocal<Boolean>()
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
@@ -611,7 +614,11 @@ object MessengerInstants {
             XposedBridge.hookAllMethods(compCls, "onResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
-                    restoreCaptionIfNeeded()
+                    if (pendingGalleryFile == null) {
+                        clearGalleryPreview()
+                    } else {
+                        restoreCaptionIfNeeded()
+                    }
                 }
             })
             XposedBridge.hookAllMethods(compCls, "onDestroyView", object : XC_MethodHook() {
@@ -735,6 +742,7 @@ object MessengerInstants {
                             }
                         }
                         XposedBridge.log("${Resolver.TAG}: updated SendOperationOwner video duration (${origDur}ms -> ${realDur}ms)")
+                        clearGalleryPreview()
                     }
                 })
                 XposedBridge.log("${Resolver.TAG}: [messenger] hooked SendOperationOwner (${attachOpMethod.name})")
@@ -1056,6 +1064,7 @@ object MessengerInstants {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
                     parent.addView(tv, idx + 1, lp)
+                    previewViewRef = WeakReference(tv)
                     return@post
                 }
 
@@ -1079,6 +1088,7 @@ object MessengerInstants {
                 if (existing is ImageView) {
                     existing.setImageBitmap(bmp)
                     existing.visibility = View.VISIBLE
+                    previewViewRef = WeakReference(existing)
                     return@post
                 }
                 if (existing != null) parent.removeView(existing)
@@ -1094,6 +1104,7 @@ object MessengerInstants {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
                 parent.addView(iv, idx + 1, lp)
+                previewViewRef = WeakReference(iv)
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: showGalleryPreview failed: $t")
             }
@@ -1123,9 +1134,17 @@ object MessengerInstants {
         Handler(Looper.getMainLooper()).post {
             try {
                 releasePreviewPlayer()
+                previewViewRef?.get()?.let { v ->
+                    v.visibility = View.GONE
+                    (v.parent as? ViewGroup)?.removeView(v)
+                }
+                previewViewRef = null
                 val root = composerRootRef?.get() ?: return@post
-                val preview = root.findViewWithTag<View>(GALLERY_PREVIEW_TAG) ?: return@post
-                (preview.parent as? ViewGroup)?.removeView(preview)
+                while (true) {
+                    val preview = root.findViewWithTag<View>(GALLERY_PREVIEW_TAG) ?: break
+                    preview.visibility = View.GONE
+                    (preview.parent as? ViewGroup)?.removeView(preview)
+                }
             } catch (_: Throwable) {
             }
         }
