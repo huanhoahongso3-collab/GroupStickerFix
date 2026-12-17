@@ -1745,17 +1745,24 @@ object MessengerInstants {
             }.getOrNull() ?: return
 
             // Locate the QuickSnap video feature-gate helper structurally from MsgrQuicksnapComposerFragment:
-            // a zero-arg getter returning a class that exposes boolean methods taking FbUserSession.
+            // a zero-arg getter returning a class that exposes BOTH static (ComposerFrag)->boolean
+            // and instance (FbUserSession)->boolean methods (avoids matching generic MC helpers like X.1tb).
             val gateCls = compCls.declaredMethods.firstNotNullOfOrNull { m ->
                 if (m.parameterTypes.isNotEmpty() || m.isSynthetic) return@firstNotNullOfOrNull null
                 val rt = m.returnType
                 if (rt.isPrimitive || rt.name.startsWith("java.") || rt.name.startsWith("android.")) return@firstNotNullOfOrNull null
+                val hasStaticComposerCheck = rt.declaredMethods.any { gm ->
+                    !gm.isSynthetic &&
+                        Modifier.isStatic(gm.modifiers) &&
+                        gm.returnType == Boolean::class.javaPrimitiveType &&
+                        gm.parameterTypes.contentEquals(arrayOf(compCls))
+                }
                 val hasSessionBool = rt.declaredMethods.count { gm ->
                     !gm.isSynthetic &&
                         gm.returnType == Boolean::class.javaPrimitiveType &&
                         gm.parameterTypes.any { it == fbSessionCls }
                 }
-                if (hasSessionBool >= 3) rt else null
+                if (hasStaticComposerCheck && hasSessionBool >= 3) rt else null
             }
 
             if (gateCls == null) {
