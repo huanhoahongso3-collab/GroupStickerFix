@@ -159,6 +159,7 @@ object MessengerInstants {
         }
         installInstantsDownload(cl)
         installInstantsUpload(lpparam, modulePath)
+        installFiltersUnlock(lpparam, modulePath)
         installViewOnce(cl)
     }
 
@@ -1873,6 +1874,42 @@ object MessengerInstants {
                 }
             }
         }.start()
+    }
+
+    private fun installFiltersUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        val filterMcId = 0x101043a00033aa3L
+        try {
+            val mcMethods = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc") { bridge ->
+                val callers = bridge.findMethod {
+                    matcher {
+                        usingNumbers(filterMcId)
+                    }
+                }
+                callers.flatMap { it.invokes }.filter { inv ->
+                    inv.className == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" &&
+                        inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames.lastOrNull() == "long"
+                }.distinctBy { it.descriptor }.ifEmpty { null }
+            }
+            if (mcMethods.isNullOrEmpty()) {
+                XposedBridge.log("${Resolver.TAG}: [messenger] Instant filters MC method not found")
+                PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
+                return
+            }
+            val hook = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) return
+                    if (param.args.lastOrNull() == filterMcId) {
+                        param.result = true
+                    }
+                }
+            }
+            for (m in mcMethods) XposedBridge.hookMethod(m, hook)
+            XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant filters (${mcMethods.joinToString { it.name }})")
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] Instant filters unlock failed: $t")
+            PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
+        }
     }
 
     private fun installVideoGateUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
