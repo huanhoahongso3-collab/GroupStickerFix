@@ -147,6 +147,31 @@ We **do not** hook camera capture. Instead, we let Messenger capture normally an
 
 ---
 
+### F. Messenger Video Instants (`Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD`, `MessengerInstants.kt`)
+- **Composer hold-to-record MobileConfig gate:**
+  - **DexKit fingerprint:** Find the recording-start method using string `"Failed to snapshot recording capture attribution"`, then resolve its invoked `(FbUserSession) -> boolean` gate method (`X.1tb.A0L` in `590.0.0.61.199`) and force it to `true`.
+- **Feature-gate helper (`X.Rxu`):**
+  - **Structural reflection:** From `MsgrQuicksnapComposerFragment`, find the 0-arg getter returning a class that exposes both a static `(MsgrQuicksnapComposerFragment) -> boolean` method and 3+ `(FbUserSession) -> boolean` methods (plus `(Context, FbUserSession) -> Boolean`), forcing them to `true` / `Boolean.TRUE`.
+- **Video & duration replacement pipeline:**
+  1. `com.facebook.messaging.quicksnap.usecase.creation.undo.MsgrQuicksnapSendOperationOwner`: hook the `(RtE, SwV, long, long) -> boolean` method to replace `durationMs` (`args[3]`) and the matching `long`/`Long` field on `SwV` before `VideoPreparation` / `MsgrQuicksnapCreationInfo` / Archive read it.
+  2. `com.facebook.messaging.quicksnap.creation.engine.MsgrQuicksnapCaptureSendActionsImpl`: hook the 11-arg `attachMedia` static methods to overwrite the cache `.mp4` and update `durationMs` (`args[8]`).
+  3. `com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapUploadStep`: detect `VIDEO` via `args[0]?.toString().equals("VIDEO", ignoreCase = true)` (since `/sends/` files can use `.media` or `.mp4`), sync the video file if needed, and generate a JPEG cover from frame 0 when uploading the photo thumbnail.
+
+---
+
+### G. Messenger Instant Camera Filters (`Prefs.MESSENGER_INSTANTS_FILTERS`, `MessengerInstants.kt`)
+- **What it unlocks:** `MsgrQuicksnapSwipeFilterController` (swipe left/right on the QuickSnap camera preview for filters, `applied_filter` in publish, `MsgrInstantsFilterDetailsSheet` in viewer).
+- **DexKit fingerprint:** Find methods `usingNumbers(0x101043a00033aa3L)`, extract their invoked `com.facebook.mobileconfig.factory.MobileConfigUnsafeContext` `boolean` method whose last parameter is `long`, and force the return value to `true` when `args.lastOrNull() == 0x101043a00033aa3L`.
+
+---
+
+### H. Live Photo / Motion Photo Detection (`LivePhotoHelper.kt`)
+- Shared by `MessengerInstants.kt` (when `MESSENGER_INSTANTS_VIDEO_UPLOAD` is enabled) and `InstagramInstants.kt`.
+- Detects embedded MP4 streams inside picked JPEG/HEIC Motion Photos via XMP offsets (`MicroVideoOffset` / `Container:Directory` `video/mp4`) with an `ftyp` MP4 box byte-scan fallback, verified by `MediaMetadataRetriever`.
+- Prompts **Send as Photo** or **Send as Video** (opening `VideoCropDialog` on Video) before queuing the preview.
+
+---
+
 ## 3. Instagram QuickSnap (Instants) Hooks (`InstagramInstants.kt`)
 
 Instagram's Instants feature is internally named **QuickSnap** (`com.instagram.quicksnap.*`) and uses Jetpack Compose hosted inside unobfuscated Android view containers. All hooks resolve **structurally at runtime** with zero hardcoded obfuscated names:
