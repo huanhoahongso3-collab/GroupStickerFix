@@ -1072,7 +1072,7 @@ object MessengerInstants {
                 Modifier.isStatic(m.modifiers) &&
                     m.parameterTypes.size == 5 &&
                     m.parameterTypes[0] == readerCls &&
-                    m.parameterTypes[2] == Integer::class.java &&
+                    m.parameterTypes[2] == Integer::class.javaObjectType &&
                     m.parameterTypes[4] == Boolean::class.javaPrimitiveType
             }
             if (itemHook != null) {
@@ -1091,7 +1091,9 @@ object MessengerInstants {
                     }
                 })
             }
-        } catch (_: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] SelfPostReader hooks: list=${listHook?.name} item=${itemHook?.name}")
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] SelfPostReader hook failed: $t")
         }
     }
 
