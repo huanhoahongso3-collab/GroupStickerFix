@@ -2028,71 +2028,96 @@ object MessengerInstants {
 
     private fun installCaptureMismatchGuards(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         val cl = lpparam.classLoader
-        // 1. Block hold-to-record when a gallery PHOTO is queued
-        try {
-            Resolver.resolve(lpparam, modulePath, 1, "instants_hold_record") { bridge ->
-                bridge.findMethod {
-                    matcher {
-                        declaredClass {
-                            usingStrings("MsgrComposerVideoHandler\$buildCenterRingTouchListener\$1\$1")
-                        }
-                        name("run")
-                        paramCount(0)
-                    }
-                }.ifEmpty { null }
-            }?.firstOrNull()?.let { holdRun ->
-                XposedBridge.hookMethod(holdRun, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
-                        val now = System.currentTimeMillis()
-                        val src = pendingGalleryFile ?: return
-                        if (now - pendingSince > PENDING_TTL_MS || !src.exists()) return
-                        if (!pendingIsVideo) {
-                            param.result = null
-                            toastMain("Photo ready — tap Capture to send")
-                        }
-                    }
-                })
-                XposedBridge.log("${Resolver.TAG}: [messenger] hooked hold-to-record guard (${holdRun.declaringClass.name}.run)")
-            }
-        } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: [messenger] hold-to-record guard failed: $t")
-        }
-
-        // 2. Block tap-to-photo when a gallery VIDEO is queued (convert quick ACTION_UP into ACTION_CANCEL)
-        try {
+        val rylCls = runCatching {
             val compCls = XposedHelpers.findClass(COMPOSER_FRAG, cl)
             val ringCls = Class.forName("com.facebook.messaging.quicksnap.creation.ui.ImmersiveCenterRing", false, cl)
-            val touchListenerCls = compCls.declaredMethods.firstNotNullOfOrNull { m ->
+            compCls.declaredMethods.firstNotNullOfOrNull { m ->
                 if (m.parameterTypes.isNotEmpty() || m.isSynthetic) return@firstNotNullOfOrNull null
                 val rt = m.returnType
                 if (rt.isPrimitive || rt.name.startsWith("java.") || rt.name.startsWith("android.")) return@firstNotNullOfOrNull null
-                rt.declaredMethods.firstNotNullOfOrNull { gm ->
-                    if (!gm.isSynthetic &&
+                val hasTouchBuilder = rt.declaredMethods.any { gm ->
+                    !gm.isSynthetic &&
                         !Modifier.isStatic(gm.modifiers) &&
                         gm.parameterTypes.contentEquals(arrayOf(View::class.java, ringCls, Boolean::class.javaPrimitiveType)) &&
                         View.OnTouchListener::class.java.isAssignableFrom(gm.returnType)
-                    ) gm.returnType else null
                 }
+                if (hasTouchBuilder) rt else null
             }
-            if (touchListenerCls != null) {
-                val onTouchMethod = touchListenerCls.getDeclaredMethod("onTouch", View::class.java, MotionEvent::class.java)
-                XposedBridge.hookMethod(onTouchMethod, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
-                        val now = System.currentTimeMillis()
-                        val src = pendingGalleryFile ?: return
-                        if (now - pendingSince > PENDING_TTL_MS || !src.exists()) return
-                        if (!pendingIsVideo) return
-                        val ev = param.args.getOrNull(1) as? MotionEvent ?: return
-                        if (ev.actionMasked == MotionEvent.ACTION_UP && (ev.eventTime - ev.downTime) < 500L) {
-                            ev.action = MotionEvent.ACTION_CANCEL
-                            toastMain("Video ready — hold Capture to send")
+        }.getOrNull()
+
+        // 1. Block hold-to-record when a gallery PHOTO is queued
+        if (rylCls != null) {
+            try {
+                Resolver.resolve(lpparam, modulePath, 1, "instants_hold_record_v2") { bridge ->
+                    bridge.findMethod {
+                        matcher {
+                            declaredClass(rylCls.name)
+                            paramTypes(listOf(rylCls.name))
+                            returnType("void")
+                            invokeMethods {
+                                add {
+                                    declaredClass(rylCls.name)
+                                    paramTypes(listOf("java.lang.Integer"))
+                                }
+                            }
                         }
-                    }
-                })
-                XposedBridge.log("${Resolver.TAG}: [messenger] hooked tap-to-photo guard (${touchListenerCls.name}.onTouch)")
+                    }.ifEmpty { null }
+                }?.firstOrNull()?.let { holdMethod ->
+                    XposedBridge.hookMethod(holdMethod, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                            val now = System.currentTimeMillis()
+                            val src = pendingGalleryFile ?: return
+                            if (now - pendingSince > PENDING_TTL_MS || !src.exists()) return
+                            if (!pendingIsVideo) {
+                                param.result = null
+                                toastMain("Photo ready — tap Capture to send")
+                            }
+                        }
+                    })
+                    XposedBridge.log("${Resolver.TAG}: [messenger] hooked hold-to-record guard (${holdMethod.declaringClass.name}.${holdMethod.name})")
+                }
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: [messenger] hold-to-record guard failed: $t")
             }
+        }
+
+        // 2. Block tap-to-photo when a gallery VIDEO is queued (hook ImmersiveCenterRing's attached OnTouchListener)
+        try {
+            val ringClsName = "com.facebook.messaging.quicksnap.creation.ui.ImmersiveCenterRing"
+            val hookedTouchClasses = java.util.Collections.synchronizedSet(HashSet<String>())
+            XposedHelpers.findAndHookMethod(
+                View::class.java,
+                "setOnTouchListener",
+                View.OnTouchListener::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val v = param.thisObject as? View ?: return
+                        if (v.javaClass.name != ringClsName) return
+                        val listener = param.args.getOrNull(0) as? View.OnTouchListener ?: return
+                        val lCls = listener.javaClass
+                        if (!hookedTouchClasses.add(lCls.name)) return
+                        val onTouch = runCatching {
+                            lCls.getDeclaredMethod("onTouch", View::class.java, MotionEvent::class.java)
+                        }.getOrNull() ?: return
+                        XposedBridge.hookMethod(onTouch, object : XC_MethodHook() {
+                            override fun beforeHookedMethod(p: MethodHookParam) {
+                                if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
+                                val now = System.currentTimeMillis()
+                                val src = pendingGalleryFile ?: return
+                                if (now - pendingSince > PENDING_TTL_MS || !src.exists()) return
+                                if (!pendingIsVideo) return
+                                val ev = p.args.getOrNull(1) as? MotionEvent ?: return
+                                if (ev.actionMasked == MotionEvent.ACTION_UP && (ev.eventTime - ev.downTime) < 500L) {
+                                    ev.action = MotionEvent.ACTION_CANCEL
+                                    toastMain("Video ready — hold Capture to send")
+                                }
+                            }
+                        })
+                        XposedBridge.log("${Resolver.TAG}: [messenger] hooked tap-to-photo guard (${lCls.name}.onTouch)")
+                    }
+                },
+            )
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: [messenger] tap-to-photo guard failed: $t")
         }
@@ -2100,13 +2125,21 @@ object MessengerInstants {
 
     private fun installVideoGateUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         val cl = lpparam.classLoader
-        // 0. Unlock fetch_quicksnap_video GraphQL flag so uploaded video Instants don't disappear on server sync
+        // 0. Unlock fetch_quicksnap_video & video prefetch GraphQL/MC flags so uploaded video Instants stay playable
         unlockMobileConfigFlag(
             lpparam = lpparam,
             modulePath = modulePath,
             cacheName = "instants_video_fetch_mc",
             mcId = 0x2101049600043e43L,
             label = "Messenger Video Instant Fetch",
+            prefKey = Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD,
+        )
+        unlockMobileConfigFlag(
+            lpparam = lpparam,
+            modulePath = modulePath,
+            cacheName = "instants_video_prefetch_mc",
+            mcId = 0x101022700c3228fL,
+            label = "Messenger Video Instant Prefetch",
             prefKey = Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD,
         )
         val forceTrueHook = object : XC_MethodHook() {
