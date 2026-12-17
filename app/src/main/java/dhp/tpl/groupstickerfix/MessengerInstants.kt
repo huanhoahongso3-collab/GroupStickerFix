@@ -658,6 +658,61 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: Activity.onActivityResult hook failed: $t")
         }
 
+        // SendOperationOwner hook: update durationMs on the send operation & media handle BEFORE VideoPreparation / CreationInfo / Archive use it
+        try {
+            val ownerCls = Class.forName(
+                "com.facebook.messaging.quicksnap.usecase.creation.undo.MsgrQuicksnapSendOperationOwner",
+                false,
+                cl,
+            )
+            val attachOpMethod = ownerCls.declaredMethods.firstOrNull { m ->
+                val p = m.parameterTypes
+                !Modifier.isStatic(m.modifiers) &&
+                    m.returnType == Boolean::class.javaPrimitiveType &&
+                    p.size == 4 &&
+                    p[2] == Long::class.javaPrimitiveType &&
+                    p[3] == Long::class.javaPrimitiveType
+            }
+            if (attachOpMethod != null) {
+                XposedBridge.hookMethod(attachOpMethod, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
+                        val now = System.currentTimeMillis()
+                        val src = pendingGalleryFile ?: return
+                        if (!pendingIsVideo || now - pendingSince > PENDING_TTL_MS) return
+                        val realDur = getVideoDurationMs(src)
+                        if (realDur <= 0L) return
+                        val origDur = param.args[3] as? Long ?: 0L
+                        param.args[3] = realDur
+                        // Also update matching duration field on the media handle (SwV/SGX) if present
+                        val mediaHandle = param.args[1]
+                        if (mediaHandle != null && origDur > 0L) {
+                            var c: Class<*>? = mediaHandle.javaClass
+                            while (c != null && c != Any::class.java) {
+                                for (f in c.declaredFields) {
+                                    if (Modifier.isStatic(f.modifiers)) continue
+                                    try {
+                                        f.isAccessible = true
+                                        if (f.type == Long::class.javaPrimitiveType && f.getLong(mediaHandle) == origDur) {
+                                            f.setLong(mediaHandle, realDur)
+                                        } else if (f.type == java.lang.Long::class.java && (f.get(mediaHandle) as? Long) == origDur) {
+                                            f.set(mediaHandle, java.lang.Long.valueOf(realDur))
+                                        }
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                                c = c.superclass
+                            }
+                        }
+                        XposedBridge.log("${Resolver.TAG}: updated SendOperationOwner video duration (${origDur}ms -> ${realDur}ms)")
+                    }
+                })
+                XposedBridge.log("${Resolver.TAG}: [messenger] hooked SendOperationOwner (${attachOpMethod.name})")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapSendOperationOwner hook failed: $t")
+        }
+
         // Video attach hook: replace recorded cache MP4 and durationMs BEFORE CreationEngine packages MsgrQuicksnapSendFile
         try {
             val sendActionsCls = Class.forName(
