@@ -607,8 +607,8 @@ object MessengerInstants {
             PatchMonitor.reportFailure("Messenger Instants Composer", Prefs.MESSENGER_INSTANTS_UPLOAD)
         }
 
-        // Unlock Messenger server/MobileConfig video Instant gate ("enable_quicksnap_video" / video-gate helper)
-        installVideoGateUnlock(cl)
+        // Unlock Messenger server/MobileConfig video Instant gates ("enable_quicksnap_video" / composer hold-to-record gate)
+        installVideoGateUnlock(lpparam, modulePath)
 
         // Gallery picker result
         try {
@@ -1738,7 +1738,50 @@ object MessengerInstants {
         }.start()
     }
 
-    private fun installVideoGateUnlock(cl: ClassLoader) {
+    private fun installVideoGateUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        val cl = lpparam.classLoader
+        val forceTrueHook = object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
+                param.result = true
+            }
+        }
+        val forceBoxedTrueHook = object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
+                param.result = java.lang.Boolean.TRUE
+            }
+        }
+
+        // 1. Unlock composer hold-to-record MobileConfig gate (invoked inside video recording start method) via DexKit
+        try {
+            val mcGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_video_mc_gate") { bridge ->
+                val startRec = bridge.findMethod {
+                    matcher {
+                        usingStrings("Failed to snapshot recording capture attribution")
+                    }
+                }.singleOrNull() ?: return@resolve null
+                startRec.invokes.filter { inv ->
+                    inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession") &&
+                        (Modifier.isStatic(inv.modifiers) || !inv.className.startsWith("com.facebook."))
+                }.distinctBy { it.descriptor }.ifEmpty { null }
+            }
+            if (!mcGates.isNullOrEmpty()) {
+                for (m in mcGates) {
+                    XposedBridge.hookMethod(m, forceTrueHook)
+                }
+                XposedBridge.log("${Resolver.TAG}: [messenger] unlocked composer video MC gate (${mcGates.joinToString { "${it.declaringClass.name}.${it.name}" }})")
+            } else {
+                XposedBridge.log("${Resolver.TAG}: [messenger] composer video MC gate not found")
+                PatchMonitor.reportFailure("Messenger Video Instant Composer Gate", Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] composer video MC gate unlock failed: $t")
+            PatchMonitor.reportFailure("Messenger Video Instant Composer Gate", Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)
+        }
+
+        // 2. Unlock QuickSnap video feature-gate helper (Rxu) structurally from MsgrQuicksnapComposerFragment
         try {
             val compCls = XposedHelpers.findClass(COMPOSER_FRAG, cl)
             val fbSessionCls = runCatching {
@@ -1747,7 +1790,7 @@ object MessengerInstants {
 
             // Locate the QuickSnap video feature-gate helper structurally from MsgrQuicksnapComposerFragment:
             // a zero-arg getter returning a class that exposes BOTH static (ComposerFrag)->boolean
-            // and instance (FbUserSession)->boolean methods (avoids matching generic MC helpers like X.1tb).
+            // and instance (FbUserSession)->boolean methods (avoids matching generic MC helpers).
             val gateCls = compCls.declaredMethods.firstNotNullOfOrNull { m ->
                 if (m.parameterTypes.isNotEmpty() || m.isSynthetic) return@firstNotNullOfOrNull null
                 val rt = m.returnType
@@ -1773,18 +1816,6 @@ object MessengerInstants {
             }
 
             var hooked = 0
-            val forceTrueHook = object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
-                    param.result = true
-                }
-            }
-            val forceBoxedTrueHook = object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
-                    param.result = java.lang.Boolean.TRUE
-                }
-            }
             for (m in gateCls.declaredMethods) {
                 if (m.isSynthetic) continue
                 val p = m.parameterTypes
