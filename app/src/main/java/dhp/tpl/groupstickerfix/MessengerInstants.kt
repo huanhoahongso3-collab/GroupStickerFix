@@ -131,6 +131,9 @@ object MessengerInstants {
     private var recentVideoAtMs = 0L
 
     @Volatile
+    private var attachMediaReplacedVideo = false
+
+    @Volatile
     private var lastOwnSendAtMs = 0L
 
     @Volatile
@@ -804,6 +807,7 @@ object MessengerInstants {
                             }
                             recentVideoFile = src
                             recentVideoAtMs = now
+                            attachMediaReplacedVideo = true
                             pendingGalleryFile = null
                             pendingIsVideo = false
                             clearGalleryPreview()
@@ -857,6 +861,7 @@ object MessengerInstants {
                                     src.inputStream().use { inp -> target.outputStream().use { out -> inp.copyTo(out) } }
                                     recentVideoFile = src
                                     recentVideoAtMs = now
+                                    attachMediaReplacedVideo = false
                                     pendingGalleryFile = null
                                     pendingIsVideo = false
                                     clearGalleryPreview()
@@ -876,7 +881,7 @@ object MessengerInstants {
                                 }
                             } else if (vidSrc != null) {
                                 if (isTargetVideo) {
-                                    if (target.length() != vidSrc.length()) {
+                                    if (!attachMediaReplacedVideo && target.length() != vidSrc.length()) {
                                         vidSrc.inputStream().use { inp -> target.outputStream().use { out -> inp.copyTo(out) } }
                                         XposedBridge.log("${Resolver.TAG}: synced Instant video upload ${target.name}")
                                     }
@@ -954,7 +959,7 @@ object MessengerInstants {
                 XposedBridge.log("${Resolver.TAG}: [messenger] hooked Instants publish (${pubMethod.name})")
             } ?: PatchMonitor.reportFailure("Messenger Instants Publish", Prefs.MESSENGER_INSTANTS_UPLOAD)
 
-            Resolver.resolve(lpparam, modulePath, 1, "instants_publish_param") { bridge ->
+            Resolver.resolve(lpparam, modulePath, 1, "instants_publish_param_v2") { bridge ->
                 val pub = bridge.findMethod {
                     matcher {
                         declaredClass(PUBLISH_REMOTE)
@@ -962,8 +967,7 @@ object MessengerInstants {
                     }
                 }.firstOrNull() ?: return@resolve null
                 pub.invokes.filter { inv ->
-                    Modifier.isStatic(inv.modifiers) &&
-                        inv.returnTypeName == "void" &&
+                    inv.returnTypeName == "void" &&
                         inv.paramTypeNames.size == 3 &&
                         inv.paramTypeNames[1] == "java.lang.Object" &&
                         inv.paramTypeNames[2] == "java.lang.String"
@@ -2190,6 +2194,37 @@ object MessengerInstants {
             label = "Messenger Video Instant Prefetch",
             prefKey = Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD,
         )
+        // Force fetch_quicksnap_video=true at GraphQL param-set level (bypasses 0x2101049600033e42L short-circuit)
+        try {
+            Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_fetch_video_param") { bridge ->
+                val callers = bridge.findMethod {
+                    matcher {
+                        usingStrings("fetch_quicksnap_video")
+                    }
+                }
+                callers.flatMap { it.invokes }.filter { inv ->
+                    inv.returnTypeName == "void" &&
+                        inv.paramTypeNames == listOf(
+                            "com.facebook.graphql.query.GraphQlQueryParamSet",
+                            "java.lang.String",
+                            "boolean",
+                        )
+                }.distinctBy { it.descriptor }.ifEmpty { null }
+            }?.let { setters ->
+                val paramHook = object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
+                        if (param.args.getOrNull(1) == "fetch_quicksnap_video") {
+                            param.args[2] = true
+                        }
+                    }
+                }
+                for (m in setters) XposedBridge.hookMethod(m, paramHook)
+                XposedBridge.log("${Resolver.TAG}: [messenger] hooked fetch_quicksnap_video GraphQL param (${setters.joinToString { "${it.declaringClass.name}.${it.name}" }})")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] fetch_quicksnap_video GraphQL param hook failed: $t")
+        }
         val forceTrueHook = object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
