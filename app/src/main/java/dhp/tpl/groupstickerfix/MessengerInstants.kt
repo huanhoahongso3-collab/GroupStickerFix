@@ -971,7 +971,28 @@ object MessengerInstants {
                                 }?.let { inv ->
                                     XposedBridge.hookMethod(inv, object : XC_MethodHook() {
                                         override fun beforeHookedMethod(p2: MethodHookParam) {
-                                            XposedBridge.log("${Resolver.TAG}: [messenger] publish resume(${inv.declaringClass.simpleName}): ${p2.args.firstOrNull()}")
+                                            val res = p2.args.firstOrNull()
+                                            var extra = ""
+                                            if (res != null) {
+                                                try {
+                                                    val media = res.javaClass.declaredFields.firstOrNull {
+                                                        it.type.name.endsWith("MsgrQuicksnapCardMedia")
+                                                    }?.apply { isAccessible = true }?.get(res)
+                                                    if (media != null) {
+                                                        val mFields = media.javaClass.declaredFields.mapNotNull { mf ->
+                                                            try {
+                                                                mf.isAccessible = true
+                                                                "${mf.name}=${mf.get(media)}"
+                                                            } catch (_: Throwable) {
+                                                                null
+                                                            }
+                                                        }.joinToString(", ")
+                                                        extra = " media=[$mFields]"
+                                                    }
+                                                } catch (_: Throwable) {
+                                                }
+                                            }
+                                            XposedBridge.log("${Resolver.TAG}: [messenger] publish resume(${inv.declaringClass.simpleName}): $res$extra")
                                         }
                                     })
                                 }
