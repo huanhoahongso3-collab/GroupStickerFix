@@ -947,6 +947,7 @@ object MessengerInstants {
                     }
                 }
             }?.firstOrNull()?.let { pubMethod ->
+                val hookedConts = java.util.Collections.synchronizedSet(HashSet<String>())
                 XposedBridge.hookMethod(pubMethod, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         lastOwnSendAtMs = System.currentTimeMillis()
@@ -961,6 +962,21 @@ object MessengerInstants {
                                 }
                             }.joinToString(", ")
                             XposedBridge.log("${Resolver.TAG}: [messenger] publish(${req.javaClass.simpleName}): $fields")
+                        }
+                        val cont = param.args.getOrNull(1)
+                        if (cont != null && hookedConts.add(cont.javaClass.name)) {
+                            try {
+                                cont.javaClass.declaredMethods.firstOrNull {
+                                    it.name == "invokeSuspend" && it.parameterTypes.size == 1
+                                }?.let { inv ->
+                                    XposedBridge.hookMethod(inv, object : XC_MethodHook() {
+                                        override fun beforeHookedMethod(p2: MethodHookParam) {
+                                            XposedBridge.log("${Resolver.TAG}: [messenger] publish resume(${inv.declaringClass.simpleName}): ${p2.args.firstOrNull()}")
+                                        }
+                                    })
+                                }
+                            } catch (_: Throwable) {
+                            }
                         }
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
                         inInstantsPublish.set(true)
