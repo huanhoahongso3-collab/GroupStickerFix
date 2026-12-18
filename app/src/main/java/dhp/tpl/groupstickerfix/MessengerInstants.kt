@@ -2386,7 +2386,7 @@ object MessengerInstants {
         }
         // Diagnostic: log CloseFriendsFeedQuery GraphQL response when parsed
         try {
-            Resolver.resolve(lpparam, modulePath, 1, "instants_feed_query_builder") { bridge ->
+            Resolver.resolve(lpparam, modulePath, 1, "instants_feed_query_builder_v2") { bridge ->
                 val qMethod = bridge.findMethod {
                     matcher {
                         usingStrings("CloseFriendsFeedQuery")
@@ -2394,6 +2394,7 @@ object MessengerInstants {
                 }.firstOrNull() ?: return@resolve null
                 qMethod.invokes.filter { inv ->
                     !inv.isConstructor &&
+                        inv.returnTypeName != "void" &&
                         inv.paramTypeNames.size == 2 &&
                         inv.paramTypeNames[0] == "com.facebook.graphql.query.GraphQlQueryParamSet"
                 }.distinctBy { it.descriptor }.take(1).ifEmpty { null }
