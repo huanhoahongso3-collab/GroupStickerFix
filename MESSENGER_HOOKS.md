@@ -147,15 +147,19 @@ We **do not** hook camera capture. Instead, we let Messenger capture normally an
 
 ---
 
-### F. Messenger Video Instants (`Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD`, `MessengerInstants.kt`)
-- **Composer hold-to-record MobileConfig gate:**
+### F. Messenger Video Instants (`Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD`, `MessengerInstants.kt`) — *Unstable / GUI Unlocked*
+- **Composer hold-to-record & video MobileConfig gates:**
   - **DexKit fingerprint:** Find the recording-start method using string `"Failed to snapshot recording capture attribution"`, then resolve its invoked `(FbUserSession) -> boolean` gate method (`X.1tb.A0L` in `590.0.0.61.199`) and force it to `true`.
+  - Also unlocks `0x2101049600043e43L` (`fetch_quicksnap_video`), `0x101022700c3228fL` (video prefetch), `0x101059100114bf0L` (video caption burn-in), `FBQuicksnapArchiveByNodeIdQuery` archive video gate, and forces `fetch_quicksnap_video = true` on `GraphQlQueryParamSet` (`usingStrings("fetch_quicksnap_video")`).
 - **Feature-gate helper (`X.Rxu`):**
   - **Structural reflection:** From `MsgrQuicksnapComposerFragment`, find the 0-arg getter returning a class that exposes both a static `(MsgrQuicksnapComposerFragment) -> boolean` method and 3+ `(FbUserSession) -> boolean` methods (plus `(Context, FbUserSession) -> Boolean`), forcing them to `true` / `Boolean.TRUE`.
-- **Video & duration replacement pipeline:**
-  1. `com.facebook.messaging.quicksnap.usecase.creation.undo.MsgrQuicksnapSendOperationOwner`: hook the `(RtE, SwV, long, long) -> boolean` method to replace `durationMs` (`args[3]`) and the matching `long`/`Long` field on `SwV` before `VideoPreparation` / `MsgrQuicksnapCreationInfo` / Archive read it.
-  2. `com.facebook.messaging.quicksnap.creation.engine.MsgrQuicksnapCaptureSendActionsImpl`: hook the 11-arg `attachMedia` static methods to overwrite the cache `.mp4` and update `durationMs` (`args[8]`).
-  3. `com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapUploadStep`: detect `VIDEO` via `args[0]?.toString().equals("VIDEO", ignoreCase = true)` (since `/sends/` files can use `.media` or `.mp4`), sync the video file if needed, and generate a JPEG cover from frame 0 when uploading the photo thumbnail.
+- **Preview, capture guards & upload pipeline:**
+  1. **Looping video preview:** Plays queued gallery videos in a muted looping `TextureView` + `MediaPlayer` over the camera preview (`previewViewRef`), cleared after upload.
+  2. **Tap/hold mismatch guards:** Blocks hold-to-record (`MsgrQuicksnapComposerFragment` touch builder) when a photo is queued and blocks tap-to-photo (`ImmersiveCenterRing` `OnTouchListener`) when a video is queued.
+  3. `com.facebook.messaging.quicksnap.usecase.creation.undo.MsgrQuicksnapSendOperationOwner`: hook the `(RtE, SwV, long, long) -> boolean` method to replace `durationMs` (`args[3]`) and the matching `long`/`Long` field on `SwV` before `VideoPreparation` / `MsgrQuicksnapCreationInfo` / Archive read it.
+  4. `com.facebook.messaging.quicksnap.creation.engine.MsgrQuicksnapCaptureSendActionsImpl`: hook the 11-arg `attachMedia` static methods to overwrite the cache `.mp4` and update `durationMs` (`args[8]`).
+  5. `com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapUploadStep`: preserves Messenger's transcoded MP4 once `attachMedia` has replaced it, and falls back to syncing the video file / generating a JPEG cover from frame 0 if needed.
+- **Known limitations:** GUI and upload pipeline are unlocked, but server-side persistence/rendering is unstable (uploaded videos return `MsgrQuicksnapCardMedia = null` from `FBQuicksnapAudienceDialCreateMutation` and disappear after ~10 minutes; video captions may not render).
 
 ---
 

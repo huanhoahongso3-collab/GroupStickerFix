@@ -724,8 +724,6 @@ object MessengerInstants {
                         captureCurrentCaption()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
                         val now = System.currentTimeMillis()
-                        val logTarget = findUploadFile(param.args)
-                        XposedBridge.log("${Resolver.TAG}: [messenger] uploadStep ns=${param.args.firstOrNull()} file=${logTarget?.name} size=${logTarget?.length()} dur=${param.args.getOrNull(5)}")
                         val src = pendingGalleryFile ?: return
                         if (!pendingIsVideo || now - pendingSince > PENDING_TTL_MS) return
                         val realDur = getVideoDurationMs(src)
@@ -789,8 +787,6 @@ object MessengerInstants {
                         captureCurrentCaption()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
                         val now = System.currentTimeMillis()
-                        val logTarget = findUploadFile(param.args)
-                        XposedBridge.log("${Resolver.TAG}: [messenger] uploadStep ns=${param.args.firstOrNull()} file=${logTarget?.name} size=${logTarget?.length()} dur=${param.args.getOrNull(5)}")
                         val src = pendingGalleryFile ?: return
                         if (!pendingIsVideo) return
                         if (now - pendingSince > PENDING_TTL_MS) {
@@ -847,8 +843,6 @@ object MessengerInstants {
                         lastOwnSendAtMs = System.currentTimeMillis()
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
                         val now = System.currentTimeMillis()
-                        val logTarget = findUploadFile(param.args)
-                        XposedBridge.log("${Resolver.TAG}: [messenger] uploadStep ns=${param.args.firstOrNull()} file=${logTarget?.name} size=${logTarget?.length()} dur=${param.args.getOrNull(5)}")
                         val src = pendingGalleryFile
                         val vidSrc = recentVideoFile?.takeIf { now - recentVideoAtMs <= 8_000L }
                         if (src == null && vidSrc == null) return
@@ -947,53 +941,9 @@ object MessengerInstants {
                     }
                 }
             }?.firstOrNull()?.let { pubMethod ->
-                val hookedConts = java.util.Collections.synchronizedSet(HashSet<String>())
                 XposedBridge.hookMethod(pubMethod, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         lastOwnSendAtMs = System.currentTimeMillis()
-                        val req = param.args.firstOrNull()
-                        if (req != null) {
-                            val fields = req.javaClass.declaredFields.mapNotNull { f ->
-                                try {
-                                    f.isAccessible = true
-                                    "${f.name}=${f.get(req)}"
-                                } catch (_: Throwable) {
-                                    null
-                                }
-                            }.joinToString(", ")
-                            XposedBridge.log("${Resolver.TAG}: [messenger] publish(${req.javaClass.simpleName}): $fields")
-                        }
-                        val cont = param.args.getOrNull(1)
-                        if (cont != null && hookedConts.add(cont.javaClass.name)) {
-                            try {
-                                cont.javaClass.declaredMethods.firstOrNull {
-                                    it.name == "invokeSuspend" && it.parameterTypes.size == 1
-                                }?.let { inv ->
-                                    XposedBridge.hookMethod(inv, object : XC_MethodHook() {
-                                        override fun beforeHookedMethod(p2: MethodHookParam) {
-                                            val res = p2.args.firstOrNull()
-                                            var extra = ""
-                                            if (res != null && res.javaClass.name.startsWith("X.")) {
-                                                try {
-                                                    val rFields = res.javaClass.declaredFields.mapNotNull { rf ->
-                                                        try {
-                                                            rf.isAccessible = true
-                                                            "${rf.name}=${rf.get(res)}"
-                                                        } catch (_: Throwable) {
-                                                            null
-                                                        }
-                                                    }.joinToString(", ")
-                                                    extra = " fields=[$rFields]"
-                                                } catch (_: Throwable) {
-                                                }
-                                            }
-                                            XposedBridge.log("${Resolver.TAG}: [messenger] publish resume(${inv.declaringClass.simpleName}): $res$extra")
-                                        }
-                                    })
-                                }
-                            } catch (_: Throwable) {
-                            }
-                        }
                         if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
                         inInstantsPublish.set(true)
                     }
@@ -1035,7 +985,6 @@ object MessengerInstants {
                         val cap = savedCaption?.takeIf {
                             it.isNotBlank() && System.currentTimeMillis() - savedCaptionSince <= PENDING_TTL_MS
                         }
-                        XposedBridge.log("${Resolver.TAG}: publish caption check: inPub=$inPub cur='$cur' saved='$cap'")
                         if (!cur.isNullOrBlank() || cap == null) return
                         param.args[1] = cap
                         XposedBridge.log("${Resolver.TAG}: injected Instant caption into GraphQL publish: $cap")
@@ -1046,86 +995,6 @@ object MessengerInstants {
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: Instants publish DexKit resolve failed: $t")
             PatchMonitor.reportFailure("Messenger Instants Publish", Prefs.MESSENGER_INSTANTS_UPLOAD)
-        }
-
-        // Diagnostic: log if Messenger ever calls FBQuicksnapDeleteMutation or FBQuicksnapAudienceDialDiscardUploadMutation
-        try {
-            Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_delete_diag") { bridge ->
-                bridge.findMethod {
-                    matcher {
-                        declaredClass(PUBLISH_REMOTE)
-                        usingStrings("FBQuicksnapDeleteMutation")
-                    }
-                } + bridge.findMethod {
-                    matcher {
-                        declaredClass(PUBLISH_REMOTE)
-                        usingStrings("FBQuicksnapAudienceDialDiscardUploadMutation")
-                    }
-                } + bridge.findMethod {
-                    matcher {
-                        declaredClass(PUBLISH_REMOTE)
-                        usingStrings("FBQuicksnapStoryNodeQuery")
-                    }
-                }
-            }?.forEach { m ->
-                XposedBridge.hookMethod(m, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val argsStr = param.args.take(2).joinToString { it?.toString() ?: "null" }
-                        XposedBridge.log("${Resolver.TAG}: [messenger] ${m.name} delete/discard called args=[$argsStr]")
-                    }
-                })
-            }
-        } catch (_: Throwable) {
-        }
-
-        // Diagnostic: log CloseFriendsFeedSelfPostSourcesReader self-post items
-        try {
-            val readerCls = Class.forName(
-                "com.facebook.messaging.closefriendsfeed.data.CloseFriendsFeedSelfPostSourcesReader",
-                false,
-                cl,
-            )
-            val listHook = readerCls.declaredMethods.firstOrNull { m ->
-                Modifier.isStatic(m.modifiers) &&
-                    m.parameterTypes.size == 4 &&
-                    m.parameterTypes[1] == readerCls &&
-                    m.parameterTypes[2] == java.util.List::class.java &&
-                    m.parameterTypes[3] == java.util.Set::class.java
-            }
-            if (listHook != null) {
-                XposedBridge.hookMethod(listHook, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val items = param.args.getOrNull(2) as? List<*> ?: return
-                        XposedBridge.log("${Resolver.TAG}: [messenger] SelfPostReader.${listHook.name} count=${items.size}")
-                    }
-                })
-            }
-            val itemHook = readerCls.declaredMethods.firstOrNull { m ->
-                Modifier.isStatic(m.modifiers) &&
-                    m.parameterTypes.size == 5 &&
-                    m.parameterTypes[0] == readerCls &&
-                    m.parameterTypes[2] == Integer::class.javaObjectType &&
-                    m.parameterTypes[4] == Boolean::class.javaPrimitiveType
-            }
-            if (itemHook != null) {
-                XposedBridge.hookMethod(itemHook, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val item = param.args.getOrNull(1) ?: return
-                        val summary = item.javaClass.declaredFields.take(8).mapNotNull { f ->
-                            try {
-                                f.isAccessible = true
-                                "${f.name}=${f.get(item)}"
-                            } catch (_: Throwable) {
-                                null
-                            }
-                        }.joinToString(", ")
-                        XposedBridge.log("${Resolver.TAG}: [messenger] SelfPostReader.${itemHook.name}($summary)")
-                    }
-                })
-            }
-            XposedBridge.log("${Resolver.TAG}: [messenger] SelfPostReader hooks: list=${listHook?.name} item=${itemHook?.name}")
-        } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: [messenger] SelfPostReader hook failed: $t")
         }
     }
 
@@ -2383,63 +2252,6 @@ object MessengerInstants {
             }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: [messenger] fetch_quicksnap_video GraphQL param hook failed: $t")
-        }
-        // Diagnostic: log CloseFriendsFeedQuery GraphQL response when parsed
-        try {
-            Resolver.resolve(lpparam, modulePath, 1, "instants_feed_query_builder_v2") { bridge ->
-                val qMethod = bridge.findMethod {
-                    matcher {
-                        usingStrings("CloseFriendsFeedQuery")
-                    }
-                }.firstOrNull() ?: return@resolve null
-                qMethod.invokes.filter { inv ->
-                    !inv.isConstructor &&
-                        inv.returnTypeName != "void" &&
-                        inv.paramTypeNames.size == 2 &&
-                        inv.paramTypeNames[0] == "com.facebook.graphql.query.GraphQlQueryParamSet"
-                }.distinctBy { it.descriptor }.take(1).ifEmpty { null }
-            }?.firstOrNull()?.let { buildCall ->
-                val hookedParsers = java.util.Collections.synchronizedSet(HashSet<String>())
-                XposedBridge.hookMethod(buildCall, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val req = param.args.getOrNull(1) ?: return
-                        var qName: String? = null
-                        var parser: Any? = null
-                        var c: Class<*>? = req.javaClass
-                        while (c != null && c != Any::class.java) {
-                            for (f in c.declaredFields) {
-                                if (Modifier.isStatic(f.modifiers)) continue
-                                try {
-                                    f.isAccessible = true
-                                    val v = f.get(req)
-                                    if (v == "CloseFriendsFeedQuery" || v == "CloseFriendsFeedBadgeStoriesQuery") qName = v as String
-                                    if (v != null && f.type.name.contains("Function1")) parser = v
-                                } catch (_: Throwable) {
-                                }
-                            }
-                            c = c.superclass
-                        }
-                        if (qName == null || parser == null) return
-                        XposedBridge.log("${Resolver.TAG}: [messenger] $qName built (parser=${parser.javaClass.name})")
-                        if (hookedParsers.add(parser.javaClass.name)) {
-                            parser.javaClass.declaredMethods.firstOrNull {
-                                it.name == "invoke" && it.parameterTypes.size == 1 && !it.isSynthetic
-                            }?.let { inv ->
-                                XposedBridge.hookMethod(inv, object : XC_MethodHook() {
-                                    override fun beforeHookedMethod(p2: MethodHookParam) {
-                                        val arg = p2.args.firstOrNull() ?: return
-                                        val tree = arg.toString()
-                                        XposedBridge.log("${Resolver.TAG}: [messenger] $qName resp (${tree.length}c): ${tree.take(900)}")
-                                    }
-                                })
-                            }
-                        }
-                    }
-                })
-                XposedBridge.log("${Resolver.TAG}: [messenger] hooked CloseFriendsFeedQuery builder (${buildCall.declaringClass.name}.${buildCall.name})")
-            }
-        } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: [messenger] CloseFriendsFeedQuery parser hook failed: $t")
         }
         val forceTrueHook = object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
