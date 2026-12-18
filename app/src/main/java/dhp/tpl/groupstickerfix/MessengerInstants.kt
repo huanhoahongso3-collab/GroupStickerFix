@@ -2384,6 +2384,45 @@ object MessengerInstants {
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: [messenger] fetch_quicksnap_video GraphQL param hook failed: $t")
         }
+        // Diagnostic: log CloseFriendsFeedQuery GraphQL response when parsed
+        try {
+            Resolver.resolve(lpparam, modulePath, 1, "instants_feed_query_ctor") { bridge ->
+                val qMethod = bridge.findMethod {
+                    matcher {
+                        usingStrings("CloseFriendsFeedQuery")
+                    }
+                }.firstOrNull() ?: return@resolve null
+                qMethod.invokes.filter { inv ->
+                    inv.isConstructor &&
+                        inv.paramTypeNames.size >= 5 &&
+                        inv.paramTypeNames[0] == "java.lang.Class" &&
+                        inv.paramTypeNames[1] == "java.lang.String"
+                }.distinctBy { it.descriptor }.take(1).ifEmpty { null }
+            }?.firstOrNull()?.let { ctor ->
+                val hookedParsers = java.util.Collections.synchronizedSet(HashSet<String>())
+                XposedBridge.hookMethod(ctor, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (param.args.getOrNull(1) != "CloseFriendsFeedQuery") return
+                        val fn = param.args.getOrNull(4) ?: return
+                        if (hookedParsers.add(fn.javaClass.name)) {
+                            fn.javaClass.declaredMethods.firstOrNull {
+                                it.name == "invoke" && it.parameterTypes.size == 1 && !it.isSynthetic
+                            }?.let { inv ->
+                                XposedBridge.hookMethod(inv, object : XC_MethodHook() {
+                                    override fun beforeHookedMethod(p2: MethodHookParam) {
+                                        val tree = p2.args.firstOrNull()?.toString() ?: "null"
+                                        XposedBridge.log("${Resolver.TAG}: [messenger] CloseFriendsFeedQuery resp (${tree.length}c): ${tree.take(800)}")
+                                    }
+                                })
+                            }
+                        }
+                    }
+                })
+                XposedBridge.log("${Resolver.TAG}: [messenger] hooked CloseFriendsFeedQuery parser (${ctor.declaringClass.name})")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] CloseFriendsFeedQuery parser hook failed: $t")
+        }
         val forceTrueHook = object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) return
