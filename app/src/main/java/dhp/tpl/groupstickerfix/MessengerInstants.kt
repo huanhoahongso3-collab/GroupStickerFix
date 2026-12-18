@@ -2386,39 +2386,55 @@ object MessengerInstants {
         }
         // Diagnostic: log CloseFriendsFeedQuery GraphQL response when parsed
         try {
-            Resolver.resolve(lpparam, modulePath, 1, "instants_feed_query_ctor") { bridge ->
+            Resolver.resolve(lpparam, modulePath, 1, "instants_feed_query_builder") { bridge ->
                 val qMethod = bridge.findMethod {
                     matcher {
                         usingStrings("CloseFriendsFeedQuery")
                     }
                 }.firstOrNull() ?: return@resolve null
                 qMethod.invokes.filter { inv ->
-                    inv.isConstructor &&
-                        inv.paramTypeNames.size >= 5 &&
-                        inv.paramTypeNames[0] == "java.lang.Class" &&
-                        inv.paramTypeNames[1] == "java.lang.String"
+                    !inv.isConstructor &&
+                        inv.paramTypeNames.size == 2 &&
+                        inv.paramTypeNames[0] == "com.facebook.graphql.query.GraphQlQueryParamSet"
                 }.distinctBy { it.descriptor }.take(1).ifEmpty { null }
-            }?.firstOrNull()?.let { ctor ->
+            }?.firstOrNull()?.let { buildCall ->
                 val hookedParsers = java.util.Collections.synchronizedSet(HashSet<String>())
-                XposedBridge.hookMethod(ctor, object : XC_MethodHook() {
+                XposedBridge.hookMethod(buildCall, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (param.args.getOrNull(1) != "CloseFriendsFeedQuery") return
-                        val fn = param.args.getOrNull(4) ?: return
-                        if (hookedParsers.add(fn.javaClass.name)) {
-                            fn.javaClass.declaredMethods.firstOrNull {
+                        val req = param.args.getOrNull(1) ?: return
+                        var qName: String? = null
+                        var parser: Any? = null
+                        var c: Class<*>? = req.javaClass
+                        while (c != null && c != Any::class.java) {
+                            for (f in c.declaredFields) {
+                                if (Modifier.isStatic(f.modifiers)) continue
+                                try {
+                                    f.isAccessible = true
+                                    val v = f.get(req)
+                                    if (v == "CloseFriendsFeedQuery") qName = "CloseFriendsFeedQuery"
+                                    if (v != null && f.type.name.contains("Function1")) parser = v
+                                } catch (_: Throwable) {
+                                }
+                            }
+                            c = c.superclass
+                        }
+                        if (qName != "CloseFriendsFeedQuery" || parser == null) return
+                        if (hookedParsers.add(parser.javaClass.name)) {
+                            parser.javaClass.declaredMethods.firstOrNull {
                                 it.name == "invoke" && it.parameterTypes.size == 1 && !it.isSynthetic
                             }?.let { inv ->
                                 XposedBridge.hookMethod(inv, object : XC_MethodHook() {
                                     override fun beforeHookedMethod(p2: MethodHookParam) {
-                                        val tree = p2.args.firstOrNull()?.toString() ?: "null"
-                                        XposedBridge.log("${Resolver.TAG}: [messenger] CloseFriendsFeedQuery resp (${tree.length}c): ${tree.take(800)}")
+                                        val arg = p2.args.firstOrNull() ?: return
+                                        val tree = arg.toString()
+                                        XposedBridge.log("${Resolver.TAG}: [messenger] CloseFriendsFeedQuery resp (${tree.length}c): ${tree.take(900)}")
                                     }
                                 })
                             }
                         }
                     }
                 })
-                XposedBridge.log("${Resolver.TAG}: [messenger] hooked CloseFriendsFeedQuery parser (${ctor.declaringClass.name})")
+                XposedBridge.log("${Resolver.TAG}: [messenger] hooked CloseFriendsFeedQuery builder (${buildCall.declaringClass.name}.${buildCall.name})")
             }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: [messenger] CloseFriendsFeedQuery parser hook failed: $t")
