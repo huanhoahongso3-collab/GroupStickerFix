@@ -2412,14 +2412,15 @@ object MessengerInstants {
                                 try {
                                     f.isAccessible = true
                                     val v = f.get(req)
-                                    if (v == "CloseFriendsFeedQuery") qName = "CloseFriendsFeedQuery"
+                                    if (v == "CloseFriendsFeedQuery" || v == "CloseFriendsFeedBadgeStoriesQuery") qName = v as String
                                     if (v != null && f.type.name.contains("Function1")) parser = v
                                 } catch (_: Throwable) {
                                 }
                             }
                             c = c.superclass
                         }
-                        if (qName != "CloseFriendsFeedQuery" || parser == null) return
+                        if (qName == null || parser == null) return
+                        XposedBridge.log("${Resolver.TAG}: [messenger] $qName built (parser=${parser.javaClass.name})")
                         if (hookedParsers.add(parser.javaClass.name)) {
                             parser.javaClass.declaredMethods.firstOrNull {
                                 it.name == "invoke" && it.parameterTypes.size == 1 && !it.isSynthetic
@@ -2428,7 +2429,7 @@ object MessengerInstants {
                                     override fun beforeHookedMethod(p2: MethodHookParam) {
                                         val arg = p2.args.firstOrNull() ?: return
                                         val tree = arg.toString()
-                                        XposedBridge.log("${Resolver.TAG}: [messenger] CloseFriendsFeedQuery resp (${tree.length}c): ${tree.take(900)}")
+                                        XposedBridge.log("${Resolver.TAG}: [messenger] $qName resp (${tree.length}c): ${tree.take(900)}")
                                     }
                                 })
                             }
