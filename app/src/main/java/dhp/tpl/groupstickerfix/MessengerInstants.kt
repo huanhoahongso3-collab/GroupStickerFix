@@ -973,22 +973,17 @@ object MessengerInstants {
                                         override fun beforeHookedMethod(p2: MethodHookParam) {
                                             val res = p2.args.firstOrNull()
                                             var extra = ""
-                                            if (res != null) {
+                                            if (res != null && res.javaClass.name.startsWith("X.")) {
                                                 try {
-                                                    val media = res.javaClass.declaredFields.firstOrNull {
-                                                        it.type.name.endsWith("MsgrQuicksnapCardMedia")
-                                                    }?.apply { isAccessible = true }?.get(res)
-                                                    if (media != null) {
-                                                        val mFields = media.javaClass.declaredFields.mapNotNull { mf ->
-                                                            try {
-                                                                mf.isAccessible = true
-                                                                "${mf.name}=${mf.get(media)}"
-                                                            } catch (_: Throwable) {
-                                                                null
-                                                            }
-                                                        }.joinToString(", ")
-                                                        extra = " media=[$mFields]"
-                                                    }
+                                                    val rFields = res.javaClass.declaredFields.mapNotNull { rf ->
+                                                        try {
+                                                            rf.isAccessible = true
+                                                            "${rf.name}=${rf.get(res)}"
+                                                        } catch (_: Throwable) {
+                                                            null
+                                                        }
+                                                    }.joinToString(", ")
+                                                    extra = " fields=[$rFields]"
                                                 } catch (_: Throwable) {
                                                 }
                                             }
