@@ -16,6 +16,7 @@ object Prefs {
     const val MESSENGER_INSTANTS_FILTERS = "messenger_instants_filters"
     const val MESSENGER_INSTANTS_VAULT = "messenger_instants_vault"
     const val MESSENGER_VIEW_ONCE_DOWNLOAD = "messenger_view_once_download"
+    const val MESSENGER_NOTES_DOWNLOAD = "messenger_notes_download"
     const val INSTAGRAM_INSTANTS_DOWNLOAD = "instagram_instants_download"
     const val INSTAGRAM_INSTANTS_UPLOAD = "instagram_instants_upload"
     const val INSTAGRAM_INSTANTS_VAULT = "instagram_instants_vault"
@@ -34,12 +35,14 @@ object Prefs {
         Tweak(MESSENGER_INSTANTS_FILTERS, "Messenger: Instant camera filters", "Unlock swipeable QuickSnap camera filters (like Instagram)"),
         Tweak(MESSENGER_INSTANTS_VAULT, "Messenger: Instants vault (keep forever)", "Automatically archive received/viewed Instants locally and add a Vault button next to Download"),
         Tweak(MESSENGER_VIEW_ONCE_DOWNLOAD, "Messenger: download View-Once media", "Add a download button when viewing View-Once photos and videos in chat"),
+        Tweak(MESSENGER_NOTES_DOWNLOAD, "Messenger: download Note photos", "Add a download button when viewing someone else's Note with a photo"),
         Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, "Instagram: download Instants", "Add a download button when viewing someone's Instant on Instagram"),
         Tweak(INSTAGRAM_INSTANTS_UPLOAD, "Instagram: upload Instant from gallery", "Add a gallery button in Instagram's Instant camera to pick and upload a photo"),
         Tweak(INSTAGRAM_INSTANTS_VAULT, "Instagram: Instants vault (keep forever)", "Automatically archive other people's Instagram Instants locally and add a Vault button"),
         Tweak(ZALO_STICKER, "Zalo: stickers", "Send keyboard, pasted and dragged stickers as stickers"),
         Tweak(ZALO_NATIVE_PICKER, "Zalo: Android photo picker", "The image button opens Android's own photo picker (photos and videos, single or multiple) instead of Zalo's gallery"),
     )
+    fun defaultValue(key: String): Boolean = key != MESSENGER_INSTANTS_VIDEO_UPLOAD
 }
 
 /** Hook side: reads the module's prefs file from inside the target app, re-reading on every call. */
@@ -48,8 +51,8 @@ object HookPrefs {
 
     fun enabled(key: String): Boolean = try {
         xprefs.reload()
-        xprefs.getBoolean(key, true)
+        xprefs.getBoolean(key, Prefs.defaultValue(key))
     } catch (_: Throwable) {
-        true
+        Prefs.defaultValue(key)
     }
 }
