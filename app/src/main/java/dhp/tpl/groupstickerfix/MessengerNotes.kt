@@ -22,20 +22,24 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import org.json.JSONObject
 import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * Messenger Notes: adds an overlay top button on [NotesCreationFragment] to pick a custom GIF
- * or video (auto-converted to GIF), uploads it to Meta's rupload endpoint, and delivers the
- * resulting [GIFMetadata] via the fragment's own `NotesGIFSearchFragment` result channel.
+ * Messenger Notes: adds an overlay top button on both `StatusComposerFragment` (modern Notes UI)
+ * and `NotesCreationFragment` (legacy Notes UI) to pick a custom GIF or video (auto-converted to GIF),
+ * uploads it to Meta's `rupload.facebook.com/messenger_gif/`, and injects the resulting GIF into the Note.
  */
 object MessengerNotes {
     private const val TAG = Resolver.TAG
     private const val NOTES_FRAGMENT = "com.facebook.presence.note.ui.creation.NotesCreationFragment"
     private const val GIF_METADATA = "com.facebook.presence.api.model.GIFMetadata"
+    private const val STATUS_VM = "com.facebook.presence.status.creation.composer.viewmodel.StatusComposerViewModel"
+    private const val STATUS_ELEM = "com.facebook.presence.status.data.model.StatusElementModel"
+    private const val STATUS_GIF_ELEM = "com.facebook.presence.status.data.model.StatusElementModel\$StatusGifElementModel"
     private const val FB_USER_SESSION = "com.facebook.auth.usersession.FbUserSession"
     private const val VIEWER_CONTEXT = "com.facebook.auth.viewercontext.ViewerContext"
     private const val REQ_CUSTOM_GIF = 0x7E41
@@ -48,45 +52,95 @@ object MessengerNotes {
     private var activeFragmentRef: WeakReference<Any>? = null
 
     @Volatile
+    private var activeIsStatusComposer: Boolean = false
+
+    @Volatile
     private var activeButtonRef: WeakReference<TextView>? = null
 
     @Volatile
     private var activeContainerRef: WeakReference<ViewGroup>? = null
 
-    fun install(lp: XC_LoadPackage.LoadPackageParam, @Suppress("UNUSED_PARAMETER") modulePath: String) {
+    @Volatile
+    private var statusVmAddMethod: Method? = null
+
+    fun install(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (!HookPrefs.enabled(Prefs.MESSENGER_NOTES_CUSTOM_GIF)) return
         val cl = lp.classLoader
-        val fragClass = XposedHelpers.findClassIfExists(NOTES_FRAGMENT, cl)
-        if (fragClass == null) {
-            XposedBridge.log("$TAG: [msgr-notes] NotesCreationFragment not found")
-            PatchMonitor.reportFailure("Messenger Notes Custom GIF", Prefs.MESSENGER_NOTES_CUSTOM_GIF)
-            return
-        }
 
-        XposedHelpers.findAndHookMethod(
-            fragClass,
-            "onViewCreated",
-            View::class.java,
-            Bundle::class.java,
-            object : XC_MethodHook() {
+        // 1. Modern Notes UI: StatusComposerFragment (obfuscated, resolved via DexKit)
+        val statusFragOvc = Resolver.resolve(lp, modulePath, 1, "msgr-status-frag-ovc") { bridge ->
+            bridge.findClass {
+                matcher { usingStrings("StatusComposerFragment", "fbUserSession") }
+            }.findMethod {
+                matcher {
+                    name = "onViewCreated"
+                    paramTypes("android.view.View", "android.os.Bundle")
+                }
+            }.take(1).ifEmpty { null }
+        }?.singleOrNull()
+
+        // Find the add/set StatusElementModel method on StatusComposerViewModel (called right after StatusGifElementModel.<init>)
+        statusVmAddMethod = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr-status-vm-add") { bridge ->
+            bridge.findMethod {
+                matcher {
+                    usingStrings("status_gif_dropped", "StatusComposerViewModel")
+                }
+            }.flatMap { it.invokes }.filter {
+                it.declaringClassName == STATUS_VM &&
+                    it.returnTypeName == "void" &&
+                    it.paramTypeNames == listOf(STATUS_ELEM)
+            }.takeLast(1).ifEmpty { null }
+        }?.singleOrNull()
+
+        if (statusFragOvc != null) {
+            val statusFragCls = statusFragOvc.declaringClass
+            XposedBridge.hookMethod(statusFragOvc, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (!HookPrefs.enabled(Prefs.MESSENGER_NOTES_CUSTOM_GIF)) return
                     val fragment = param.thisObject ?: return
-                    XposedBridge.log("$TAG: [msgr-notes] NotesCreationFragment.onViewCreated")
-                    attachOverlayButton(fragment)
+                    XposedBridge.log("$TAG: [msgr-notes] StatusComposerFragment.onViewCreated")
+                    attachOverlayButton(fragment, isStatusComposer = true)
                 }
-            }
-        )
-
-        XposedHelpers.findAndHookMethod(
-            fragClass,
-            "onDestroyView",
-            object : XC_MethodHook() {
+            })
+            XposedHelpers.findAndHookMethod(statusFragCls, "onDestroyView", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     removeOverlayButton()
                 }
-            }
-        )
+            })
+            XposedBridge.log("$TAG: [msgr-notes] hooked StatusComposerFragment (${statusFragCls.name}), addMethod=${statusVmAddMethod?.name}")
+        } else {
+            XposedBridge.log("$TAG: [msgr-notes] StatusComposerFragment not found")
+        }
+
+        // 2. Legacy Notes UI: NotesCreationFragment
+        val fragClass = XposedHelpers.findClassIfExists(NOTES_FRAGMENT, cl)
+        if (fragClass != null) {
+            XposedHelpers.findAndHookMethod(
+                fragClass,
+                "onViewCreated",
+                View::class.java,
+                Bundle::class.java,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_NOTES_CUSTOM_GIF)) return
+                        val fragment = param.thisObject ?: return
+                        XposedBridge.log("$TAG: [msgr-notes] NotesCreationFragment.onViewCreated")
+                        attachOverlayButton(fragment, isStatusComposer = false)
+                    }
+                }
+            )
+            XposedHelpers.findAndHookMethod(fragClass, "onDestroyView", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    removeOverlayButton()
+                }
+            })
+            XposedBridge.log("$TAG: [msgr-notes] hooked NotesCreationFragment")
+        }
+
+        if (statusFragOvc == null && fragClass == null) {
+            PatchMonitor.reportFailure("Messenger Notes Custom GIF", Prefs.MESSENGER_NOTES_CUSTOM_GIF)
+            return
+        }
 
         XposedHelpers.findAndHookMethod(
             Activity::class.java,
@@ -104,16 +158,14 @@ object MessengerNotes {
                     val data = param.args[2] as? Intent
                     XposedBridge.log("$TAG: [msgr-notes] onActivityResult res=$resCode uri=${data?.data}")
                     if (resCode == Activity.RESULT_OK && data?.data != null) {
-                        handlePickedMedia(fragment, data.data!!, cl)
+                        handlePickedMedia(fragment, activeIsStatusComposer, data.data!!, cl)
                     }
                 }
             }
         )
-
-        XposedBridge.log("$TAG: [msgr-notes] hooked NotesCreationFragment")
     }
 
-    private fun attachOverlayButton(fragment: Any) {
+    private fun attachOverlayButton(fragment: Any, isStatusComposer: Boolean) {
         val activity = try {
             XposedHelpers.callMethod(fragment, "requireActivity") as Activity
         } catch (t: Throwable) {
@@ -121,7 +173,6 @@ object MessengerNotes {
             return
         }
 
-        // Prefer dialog decorView if NotesCreationFragment is inside a DialogFragment, else activity content
         val container: ViewGroup = try {
             val dialog = try { XposedHelpers.callMethod(fragment, "getDialog") } catch (_: Throwable) { null }
             val win = if (dialog != null) XposedHelpers.callMethod(dialog, "getWindow") as? android.view.Window else activity.window
@@ -167,6 +218,7 @@ object MessengerNotes {
 
         btn.setOnClickListener {
             activeFragmentRef = WeakReference(fragment)
+            activeIsStatusComposer = isStatusComposer
             activeButtonRef = WeakReference(btn)
             val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                 type = "*/*"
@@ -183,9 +235,10 @@ object MessengerNotes {
 
         container.addView(btn, lp)
         activeFragmentRef = WeakReference(fragment)
+        activeIsStatusComposer = isStatusComposer
         activeButtonRef = WeakReference(btn)
         activeContainerRef = WeakReference(container)
-        XposedBridge.log("$TAG: [msgr-notes] attached overlay button to ${container.javaClass.simpleName}")
+        XposedBridge.log("$TAG: [msgr-notes] attached overlay button (statusComposer=$isStatusComposer) to ${container.javaClass.simpleName}")
     }
 
     private fun removeOverlayButton() {
@@ -195,7 +248,7 @@ object MessengerNotes {
         }
     }
 
-    private fun handlePickedMedia(fragment: Any, uri: Uri, cl: ClassLoader) {
+    private fun handlePickedMedia(fragment: Any, isStatusComposer: Boolean, uri: Uri, cl: ClassLoader) {
         val ctx = try {
             XposedHelpers.callMethod(fragment, "requireContext") as Context
         } catch (_: Throwable) {
@@ -217,26 +270,29 @@ object MessengerNotes {
                 val cdnUrl = uploadGifToRupload(gif.bytes, token)
                 XposedBridge.log("$TAG: [msgr-notes] uploaded custom GIF: $cdnUrl (${gif.width}x${gif.height})")
 
-                val gifMetaCls = XposedHelpers.findClass(GIF_METADATA, cl)
-                val gifMeta = XposedHelpers.newInstance(
-                    gifMetaCls,
-                    Uri.parse(cdnUrl),
-                    gif.width,
-                    gif.height
-                ) as android.os.Parcelable
-
                 mainHandler.post {
                     try {
-                        val activity = XposedHelpers.callMethod(fragment, "requireActivity")
-                        val fm = XposedHelpers.callMethod(activity, "getSupportFragmentManager")
-                        val bundle = Bundle().apply { putParcelable("result_gif", gifMeta) }
-                        XposedHelpers.callMethod(fm, "setFragmentResult", "NotesGIFSearchFragment", bundle)
+                        if (isStatusComposer) {
+                            deliverToStatusComposer(fragment, cdnUrl, gif.width, gif.height, cl)
+                        } else {
+                            val gifMetaCls = XposedHelpers.findClass(GIF_METADATA, cl)
+                            val gifMeta = XposedHelpers.newInstance(
+                                gifMetaCls,
+                                Uri.parse(cdnUrl),
+                                gif.width,
+                                gif.height
+                            ) as android.os.Parcelable
+                            val activity = XposedHelpers.callMethod(fragment, "requireActivity")
+                            val fm = XposedHelpers.callMethod(activity, "getSupportFragmentManager")
+                            val bundle = Bundle().apply { putParcelable("result_gif", gifMeta) }
+                            XposedHelpers.callMethod(fm, "setFragmentResult", "NotesGIFSearchFragment", bundle)
+                        }
                         setButtonState(btn, "GIF Ready ✓", enabled = true)
                         mainHandler.postDelayed({
                             setButtonState(btn, "Custom GIF / Video", enabled = true)
                         }, 2000L)
                     } catch (t: Throwable) {
-                        XposedBridge.log("$TAG: [msgr-notes] setFragmentResult failed: $t")
+                        XposedBridge.log("$TAG: [msgr-notes] attach GIF failed: $t")
                         setButtonState(btn, "Custom GIF / Video", enabled = true)
                         Toast.makeText(ctx, "Failed to attach GIF: ${t.message}", Toast.LENGTH_SHORT).show()
                     }
@@ -249,6 +305,61 @@ object MessengerNotes {
                 }
             }
         }
+    }
+
+    private fun deliverToStatusComposer(fragment: Any, cdnUrl: String, width: Int, height: Int, cl: ClassLoader) {
+        val vmCls = XposedHelpers.findClass(STATUS_VM, cl)
+        val gifElemCls = XposedHelpers.findClass(STATUS_GIF_ELEM, cl)
+        val vm = findStatusComposerViewModel(fragment, vmCls)
+            ?: throw IllegalStateException("StatusComposerViewModel not found on fragment")
+        val gifElem = XposedHelpers.newInstance(
+            gifElemCls,
+            Integer.valueOf(width),
+            Integer.valueOf(height),
+            null,
+            "giphy",
+            cdnUrl,
+            UUID.randomUUID().toString()
+        )
+        val addMethod = statusVmAddMethod
+            ?: vmCls.declaredMethods.firstOrNull {
+                it.returnType == Void.TYPE && it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0].name == STATUS_ELEM
+            }
+            ?: throw IllegalStateException("Add element method not found on StatusComposerViewModel")
+        addMethod.isAccessible = true
+        addMethod.invoke(vm, gifElem)
+        XposedBridge.log("$TAG: [msgr-notes] injected StatusGifElementModel via ${addMethod.name}")
+    }
+
+    private fun findStatusComposerViewModel(fragment: Any, vmCls: Class<*>): Any? {
+        var c: Class<*>? = fragment.javaClass
+        while (c != null) {
+            for (f in c.declaredFields) {
+                f.isAccessible = true
+                val v = f.get(fragment) ?: continue
+                if (vmCls.isInstance(v)) return v
+                // Check Lazy / Kotlin delegate wrapper (getValue())
+                try {
+                    val getVal = v.javaClass.methods.firstOrNull { it.name == "getValue" && it.parameterTypes.isEmpty() }
+                    if (getVal != null) {
+                        val inner = getVal.invoke(v)
+                        if (inner != null && vmCls.isInstance(inner)) return inner
+                    }
+                } catch (_: Throwable) {}
+            }
+            for (m in c.declaredMethods) {
+                if (m.parameterTypes.size == 1 && m.parameterTypes[0] == c && vmCls.isAssignableFrom(m.returnType)) {
+                    try {
+                        m.isAccessible = true
+                        val res = m.invoke(null, fragment)
+                        if (res != null) return res
+                    } catch (_: Throwable) {}
+                }
+            }
+            c = c.superclass
+        }
+        return null
     }
 
     private fun setButtonState(btn: TextView?, label: String, enabled: Boolean) {

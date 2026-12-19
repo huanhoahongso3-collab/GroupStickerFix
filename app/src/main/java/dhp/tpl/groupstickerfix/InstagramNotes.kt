@@ -115,6 +115,32 @@ object InstagramNotes {
                     }
                 }
             })
+            XposedBridge.hookAllMethods(tigonCls, "addHeaders", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val map = param.args.firstOrNull() as? Map<*, *> ?: return
+                    for ((k, v) in map) {
+                        val ks = k as? String ?: continue
+                        val vs = v as? String ?: continue
+                        if (ks.equals("Authorization", ignoreCase = true) && vs.startsWith("Bearer IGT:2:")) {
+                            cachedAuthHeader = vs
+                        }
+                    }
+                }
+            })
+            XposedBridge.hookAllMethods(tigonCls, "build", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val map = try {
+                        XposedHelpers.getObjectField(param.thisObject, "headers") as? Map<*, *>
+                    } catch (_: Throwable) { null } ?: return
+                    for ((k, v) in map) {
+                        val ks = k as? String ?: continue
+                        val vs = v as? String ?: continue
+                        if (ks.equals("Authorization", ignoreCase = true) && vs.startsWith("Bearer IGT:2:")) {
+                            cachedAuthHeader = vs
+                        }
+                    }
+                }
+            })
         }
 
         // Capture UserSession whenever created
