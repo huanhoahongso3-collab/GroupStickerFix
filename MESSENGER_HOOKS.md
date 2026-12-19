@@ -176,6 +176,12 @@ We **do not** hook camera capture. Instead, we let Messenger capture normally an
 
 ---
 
+### I. Messenger Note Photo Download (`Prefs.MESSENGER_NOTES_DOWNLOAD`, `MessengerNotes.kt`)
+- **DexKit fingerprint:** Resolves `StatusViewerBottomSheetFragment.onViewCreated(View, Bundle)` via `usingStrings("mode_type", "shared_audience_text", "fetch_by_id_tap_ms")` (plus legacy `StatusViewerBottomSheet` fallback).
+- **Extraction & UI:** Skips `mode_type == "self"`, reads `Note` from `arguments` / fragment / `StatusViewerViewModel`, extracts `https://` URLs from `StatusPhotoElementModel`, `StatusGifElementModel`, and `GIFMetadata`, and attaches a **Save Photo** overlay button to save directly to `Pictures/MessengerNotes`.
+
+---
+
 ## 3. Instagram QuickSnap (Instants) Hooks (`InstagramInstants.kt`)
 
 Instagram's Instants feature is internally named **QuickSnap** (`com.instagram.quicksnap.*`) and uses Jetpack Compose hosted inside unobfuscated Android view containers. All hooks resolve **structurally at runtime** with zero hardcoded obfuscated names:
