@@ -22,10 +22,12 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                     MessengerMedia.install(lpparam, modulePath)
                     MessengerNativePicker.install(lpparam, modulePath)
                     MessengerInstants.install(lpparam, modulePath)
+                    MessengerNotes.install(lpparam, modulePath)
                 }
                 InstagramInstants.TARGET -> {
                     PatchMonitor.init()
                     InstagramInstants.install(lpparam, modulePath)
+                    InstagramNotes.install(lpparam, modulePath)
                 }
                 ZaloHook.TARGET -> {
                     PatchMonitor.init()
