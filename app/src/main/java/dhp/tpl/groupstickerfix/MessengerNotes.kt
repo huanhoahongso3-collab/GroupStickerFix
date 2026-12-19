@@ -50,6 +50,9 @@ object MessengerNotes {
     @Volatile
     private var activeButtonRef: WeakReference<TextView>? = null
 
+    @Volatile
+    private var activeContainerRef: WeakReference<ViewGroup>? = null
+
     fun install(lp: XC_LoadPackage.LoadPackageParam, @Suppress("UNUSED_PARAMETER") modulePath: String) {
         if (!HookPrefs.enabled(Prefs.MESSENGER_NOTES_CUSTOM_GIF)) return
         val cl = lp.classLoader
@@ -69,45 +72,73 @@ object MessengerNotes {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (!HookPrefs.enabled(Prefs.MESSENGER_NOTES_CUSTOM_GIF)) return
                     val fragment = param.thisObject ?: return
-                    val root = param.args[0] as? ViewGroup ?: return
-                    attachOverlayButton(fragment, root)
+                    XposedBridge.log("$TAG: [msgr-notes] NotesCreationFragment.onViewCreated")
+                    attachOverlayButton(fragment)
                 }
             }
         )
 
-        val androidxFrag = XposedHelpers.findClassIfExists("androidx.fragment.app.Fragment", cl)
-        if (androidxFrag != null) {
-            XposedHelpers.findAndHookMethod(
-                androidxFrag,
-                "onActivityResult",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Intent::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val reqCode = param.args[0] as Int
-                        if (reqCode != REQ_CUSTOM_GIF) return
-                        val thisObj = param.thisObject ?: return
-                        if (!fragClass.isInstance(thisObj)) return
-                        param.result = null
-                        val resCode = param.args[1] as Int
-                        val data = param.args[2] as? Intent
-                        if (resCode == Activity.RESULT_OK && data?.data != null) {
-                            handlePickedMedia(thisObj, data.data!!, cl)
-                        }
+        XposedHelpers.findAndHookMethod(
+            fragClass,
+            "onDestroyView",
+            object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    removeOverlayButton()
+                }
+            }
+        )
+
+        XposedHelpers.findAndHookMethod(
+            Activity::class.java,
+            "onActivityResult",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Intent::class.java,
+            object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val reqCode = param.args[0] as Int
+                    if ((reqCode and 0xFFFF) != REQ_CUSTOM_GIF) return
+                    val fragment = activeFragmentRef?.get() ?: return
+                    param.result = null
+                    val resCode = param.args[1] as Int
+                    val data = param.args[2] as? Intent
+                    XposedBridge.log("$TAG: [msgr-notes] onActivityResult res=$resCode uri=${data?.data}")
+                    if (resCode == Activity.RESULT_OK && data?.data != null) {
+                        handlePickedMedia(fragment, data.data!!, cl)
                     }
                 }
-            )
-        }
+            }
+        )
 
         XposedBridge.log("$TAG: [msgr-notes] hooked NotesCreationFragment")
     }
 
-    private fun attachOverlayButton(fragment: Any, root: ViewGroup) {
-        if (root.findViewWithTag<View>(BTN_TAG) != null) return
-        val ctx = root.context
+    private fun attachOverlayButton(fragment: Any) {
+        val activity = try {
+            XposedHelpers.callMethod(fragment, "requireActivity") as Activity
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-notes] requireActivity failed: $t")
+            return
+        }
+
+        // Prefer dialog decorView if NotesCreationFragment is inside a DialogFragment, else activity content
+        val container: ViewGroup = try {
+            val dialog = try { XposedHelpers.callMethod(fragment, "getDialog") } catch (_: Throwable) { null }
+            val win = if (dialog != null) XposedHelpers.callMethod(dialog, "getWindow") as? android.view.Window else activity.window
+            (win?.decorView as? ViewGroup) ?: activity.findViewById(android.R.id.content)
+        } catch (_: Throwable) {
+            activity.findViewById(android.R.id.content)
+        }
+
+        container.findViewWithTag<View>(BTN_TAG)?.let { (it.parent as? ViewGroup)?.removeView(it) }
+
+        val ctx = container.context
         val dp = { v: Float ->
             TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, ctx.resources.displayMetrics).toInt()
+        }
+        val statusBarHeight = run {
+            val resId = ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (resId > 0) ctx.resources.getDimensionPixelSize(resId) else dp(28f)
         }
 
         val btn = TextView(ctx).apply {
@@ -117,11 +148,11 @@ object MessengerNotes {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
             background = GradientDrawable().apply {
-                setColor(0xCC1C1E21.toInt())
+                setColor(0xDD1C1E21.toInt())
                 cornerRadius = dp(18f).toFloat()
-                setStroke(dp(1f), 0x55FFFFFF)
+                setStroke(dp(1f), 0x66FFFFFF)
             }
-            elevation = dp(12f).toFloat()
+            elevation = dp(24f).toFloat()
             isClickable = true
             isFocusable = true
         }
@@ -131,7 +162,7 @@ object MessengerNotes {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            topMargin = dp(14f)
+            topMargin = statusBarHeight + dp(10f)
         }
 
         btn.setOnClickListener {
@@ -143,17 +174,25 @@ object MessengerNotes {
                 addCategory(Intent.CATEGORY_OPENABLE)
             }
             try {
-                XposedHelpers.callMethod(fragment, "startActivityForResult", intent, REQ_CUSTOM_GIF)
+                activity.startActivityForResult(intent, REQ_CUSTOM_GIF)
             } catch (t: Throwable) {
                 XposedBridge.log("$TAG: [msgr-notes] startActivityForResult failed: $t")
                 Toast.makeText(ctx, "Failed to open picker: ${t.message}", Toast.LENGTH_SHORT).show()
             }
         }
 
-        // Wait until layout/status bar insets settle if needed, or add directly
-        root.addView(btn, lp)
+        container.addView(btn, lp)
         activeFragmentRef = WeakReference(fragment)
         activeButtonRef = WeakReference(btn)
+        activeContainerRef = WeakReference(container)
+        XposedBridge.log("$TAG: [msgr-notes] attached overlay button to ${container.javaClass.simpleName}")
+    }
+
+    private fun removeOverlayButton() {
+        val container = activeContainerRef?.get() ?: return
+        container.findViewWithTag<View>(BTN_TAG)?.let {
+            (it.parent as? ViewGroup)?.removeView(it)
+        }
     }
 
     private fun handlePickedMedia(fragment: Any, uri: Uri, cl: ClassLoader) {
@@ -239,7 +278,6 @@ object MessengerNotes {
         }
 
         if (sessionObj != null && vcCls != null) {
-            // Check fields and zero-arg methods on FbUserSession for ViewerContext
             var sc: Class<*>? = sessionObj.javaClass
             while (sc != null) {
                 for (f in sc.declaredFields) {
@@ -264,7 +302,6 @@ object MessengerNotes {
             }
         }
 
-        // Fallback: static ThreadLocals on ViewerContext
         if (vcCls != null) {
             for (f in vcCls.declaredFields) {
                 if (ThreadLocal::class.java.isAssignableFrom(f.type)) {

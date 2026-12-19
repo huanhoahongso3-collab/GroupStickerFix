@@ -23,8 +23,6 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import org.json.JSONObject
 import java.lang.ref.WeakReference
-import java.lang.reflect.Method
-import java.lang.reflect.Modifier
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -40,6 +38,7 @@ object InstagramNotes {
     private const val USER_SESSION = "com.instagram.common.session.UserSession"
     private const val NOTE_STYLE = "com.instagram.direct.inbox.notes.models.domain.NoteStyle"
     private const val POST_OP = "com.instagram.direct.inbox.notes.data.repository.GraphqlOptimisticPostOperation"
+    private const val TIGON_BUILDER = "com.facebook.tigon.iface.TigonRequestBuilder"
     private const val REQ_CUSTOM_GIF = 0x7E42
     private const val BTN_TAG = "gsf_ig_notes_gif_btn"
 
@@ -48,6 +47,12 @@ object InstagramNotes {
 
     @Volatile
     private var activeUserSession: Any? = null
+
+    @Volatile
+    private var cachedAuthHeader: String? = null
+
+    @Volatile
+    private var activeFragmentRef: WeakReference<Any>? = null
 
     @Volatile
     private var activeButtonRef: WeakReference<TextView>? = null
@@ -81,15 +86,6 @@ object InstagramNotes {
             }.take(1).ifEmpty { null }
         }?.singleOrNull()
 
-        val authHeaderMethod = Resolver.resolve(lp, modulePath, Resolver.ANY, "ig-auth-header") { bridge ->
-            bridge.findMethod {
-                matcher {
-                    usingStrings("Bearer IGT:2:")
-                    returnType = "java.lang.String"
-                }
-            }.filter { it.paramTypeNames.size <= 1 }.take(1).ifEmpty { null }
-        }?.firstOrNull()
-
         val postOpClass = XposedHelpers.findClassIfExists(POST_OP, cl)
         val noteStyleClass = XposedHelpers.findClassIfExists(NOTE_STYLE, cl)
 
@@ -105,7 +101,23 @@ object InstagramNotes {
         val gifModelClass = gifModelMethod.declaringClass
         val noteContentBaseClass = gifModelClass.superclass
 
-        // Capture UserSession whenever created or used
+        // Capture live Bearer IGT:2: Authorization header from Tigon requests
+        val tigonCls = XposedHelpers.findClassIfExists(TIGON_BUILDER, cl)
+        if (tigonCls != null) {
+            XposedBridge.hookAllMethods(tigonCls, "addHeader", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (param.args.size >= 2) {
+                        val k = param.args[0] as? String
+                        val v = param.args[1] as? String
+                        if (k != null && v != null && k.equals("Authorization", ignoreCase = true) && v.startsWith("Bearer IGT:2:")) {
+                            cachedAuthHeader = v
+                        }
+                    }
+                }
+            })
+        }
+
+        // Capture UserSession whenever created
         val userSessionCls = XposedHelpers.findClassIfExists(USER_SESSION, cl)
         if (userSessionCls != null) {
             XposedBridge.hookAllConstructors(userSessionCls, object : XC_MethodHook() {
@@ -122,34 +134,31 @@ object InstagramNotes {
                 val root = param.args[0] as? ViewGroup ?: return
                 pendingGifMediaId = null
                 tryFindUserSession(fragment, userSessionCls)
-                attachOverlayButton(fragment, root, authHeaderMethod)
+                attachOverlayButton(fragment, root)
             }
         })
 
-        val androidxFrag = XposedHelpers.findClassIfExists("androidx.fragment.app.Fragment", cl)
-        if (androidxFrag != null) {
-            XposedHelpers.findAndHookMethod(
-                androidxFrag,
-                "onActivityResult",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Intent::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val reqCode = param.args[0] as Int
-                        if (reqCode != REQ_CUSTOM_GIF) return
-                        val thisObj = param.thisObject ?: return
-                        if (!fragClass.isInstance(thisObj)) return
-                        param.result = null
-                        val resCode = param.args[1] as Int
-                        val data = param.args[2] as? Intent
-                        if (resCode == Activity.RESULT_OK && data?.data != null) {
-                            handlePickedMedia(thisObj, data.data!!, authHeaderMethod)
-                        }
+        XposedHelpers.findAndHookMethod(
+            Activity::class.java,
+            "onActivityResult",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Intent::class.java,
+            object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val reqCode = param.args[0] as Int
+                    if ((reqCode and 0xFFFF) != REQ_CUSTOM_GIF) return
+                    val fragment = activeFragmentRef?.get() ?: return
+                    param.result = null
+                    val resCode = param.args[1] as Int
+                    val data = param.args[2] as? Intent
+                    XposedBridge.log("$TAG: [ig-notes] onActivityResult res=$resCode uri=${data?.data}")
+                    if (resCode == Activity.RESULT_OK && data?.data != null) {
+                        handlePickedMedia(fragment, data.data!!)
                     }
                 }
-            )
-        }
+            }
+        )
 
         // Hook GraphqlOptimisticPostOperation constructors to inject staged custom GIF
         XposedBridge.hookAllConstructors(postOpClass, object : XC_MethodHook() {
@@ -177,7 +186,7 @@ object InstagramNotes {
         XposedBridge.log("$TAG: [ig-notes] hooked ${fragClass.name} & ${gifModelClass.name}")
     }
 
-    private fun attachOverlayButton(fragment: Any, root: ViewGroup, authHeaderMethod: Method?) {
+    private fun attachOverlayButton(fragment: Any, root: ViewGroup) {
         if (root.findViewWithTag<View>(BTN_TAG) != null) return
         val ctx = root.context
         val dp = { v: Float ->
@@ -191,11 +200,11 @@ object InstagramNotes {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
             background = GradientDrawable().apply {
-                setColor(0xCC1C1E21.toInt())
+                setColor(0xDD1C1E21.toInt())
                 cornerRadius = dp(18f).toFloat()
-                setStroke(dp(1f), 0x55FFFFFF)
+                setStroke(dp(1f), 0x66FFFFFF)
             }
-            elevation = dp(12f).toFloat()
+            elevation = dp(24f).toFloat()
             isClickable = true
             isFocusable = true
         }
@@ -209,6 +218,7 @@ object InstagramNotes {
         }
 
         btn.setOnClickListener {
+            activeFragmentRef = WeakReference(fragment)
             activeButtonRef = WeakReference(btn)
             activeRootRef = WeakReference(root)
             val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
@@ -217,7 +227,8 @@ object InstagramNotes {
                 addCategory(Intent.CATEGORY_OPENABLE)
             }
             try {
-                XposedHelpers.callMethod(fragment, "startActivityForResult", intent, REQ_CUSTOM_GIF)
+                val activity = XposedHelpers.callMethod(fragment, "requireActivity") as Activity
+                activity.startActivityForResult(intent, REQ_CUSTOM_GIF)
             } catch (t: Throwable) {
                 XposedBridge.log("$TAG: [ig-notes] startActivityForResult failed: $t")
                 Toast.makeText(ctx, "Failed to open picker: ${t.message}", Toast.LENGTH_SHORT).show()
@@ -225,14 +236,12 @@ object InstagramNotes {
         }
 
         root.addView(btn, lp)
+        activeFragmentRef = WeakReference(fragment)
         activeButtonRef = WeakReference(btn)
         activeRootRef = WeakReference(root)
-        if (authHeaderMethod == null) {
-            XposedBridge.log("$TAG: [ig-notes] warning: authHeaderMethod null, will rely on session fallback")
-        }
     }
 
-    private fun handlePickedMedia(fragment: Any, uri: Uri, authHeaderMethod: Method?) {
+    private fun handlePickedMedia(fragment: Any, uri: Uri) {
         val ctx = try {
             XposedHelpers.callMethod(fragment, "requireContext") as Context
         } catch (_: Throwable) {
@@ -248,8 +257,8 @@ object InstagramNotes {
                 } ?: throw IllegalStateException("Could not decode GIF/video")
 
                 setButtonState(btn, "Uploading (${gif.bytes.size / 1024}KB)...", enabled = false)
-                val authHeader = resolveAuthHeader(authHeaderMethod)
-                    ?: throw IllegalStateException("Missing Instagram auth header")
+                val authHeader = resolveAuthHeader()
+                    ?: throw IllegalStateException("Missing Instagram auth header (browse feed once and retry)")
 
                 val mediaId = uploadGifToIgRupload(gif.bytes, authHeader)
                 pendingGifMediaId = mediaId
@@ -316,25 +325,8 @@ object InstagramNotes {
         }
     }
 
-    private fun resolveAuthHeader(authHeaderMethod: Method?): String? {
-        if (authHeaderMethod != null) {
-            try {
-                authHeaderMethod.isAccessible = true
-                val res = when {
-                    Modifier.isStatic(authHeaderMethod.modifiers) && authHeaderMethod.parameterTypes.isEmpty() ->
-                        authHeaderMethod.invoke(null)
-                    Modifier.isStatic(authHeaderMethod.modifiers) && authHeaderMethod.parameterTypes.size == 1 ->
-                        activeUserSession?.let { authHeaderMethod.invoke(null, it) }
-                    !Modifier.isStatic(authHeaderMethod.modifiers) && authHeaderMethod.parameterTypes.isEmpty() ->
-                        activeUserSession?.let { authHeaderMethod.invoke(it) }
-                    else -> null
-                } as? String
-                if (!res.isNullOrEmpty()) return res
-            } catch (t: Throwable) {
-                XposedBridge.log("$TAG: [ig-notes] authHeaderMethod failed: $t")
-            }
-        }
-        // Fallback: scan UserSession fields for "Bearer IGT:2:"
+    private fun resolveAuthHeader(): String? {
+        cachedAuthHeader?.let { if (it.isNotEmpty()) return it }
         val us = activeUserSession ?: return null
         for (f in us.javaClass.declaredFields) {
             if (f.type == String::class.java) {
