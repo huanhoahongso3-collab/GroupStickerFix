@@ -97,6 +97,15 @@ object InstantsVaultDialog {
 
         lateinit var adapter: BaseAdapter
         lateinit var filterBtn: TextView
+        lateinit var exportAllBtn: TextView
+
+        fun updateExportAllLabel() {
+            exportAllBtn.text = when (selectedSender) {
+                null -> "Export all (${entries.size})"
+                "" -> "Export Unknown (${entries.size})"
+                else -> "Export $selectedSender (${entries.size})"
+            }
+        }
 
         fun updateEmptyState() {
             emptyTv.text = if (allEntries.isEmpty()) {
@@ -122,6 +131,7 @@ object InstantsVaultDialog {
             }
             updateSubtitle()
             updateEmptyState()
+            updateExportAllLabel()
             adapter.notifyDataSetChanged()
         }
 
@@ -210,8 +220,8 @@ object InstantsVaultDialog {
                     .show()
             }
         }
-        val exportAllBtn = TextView(ctx).apply {
-            text = "Export all"
+        exportAllBtn = TextView(ctx).apply {
+            text = "Export all (${entries.size})"
             textSize = 13f
             setTextColor(0xFF64B5F6.toInt())
             setPadding(px(12), px(6), px(12), px(6))
@@ -345,10 +355,11 @@ object InstantsVaultDialog {
             this.adapter = adapter
             setOnItemClickListener { _, _, pos, _ ->
                 if (pos in entries.indices) {
-                    showFullScreen(ctx, entries, pos) { deletedId ->
+                    showFullScreen(ctx, allEntries, entries, pos) { deletedId ->
                         if (deletedId != null) allEntries.removeAll { it.id == deletedId }
                         updateSubtitle()
                         updateEmptyState()
+                        updateExportAllLabel()
                         adapter.notifyDataSetChanged()
                     }
                 }
@@ -363,6 +374,7 @@ object InstantsVaultDialog {
 
     private fun showFullScreen(
         ctx: Context,
+        allEntries: List<InstantsVault.Entry>,
         entries: MutableList<InstantsVault.Entry>,
         startIndex: Int,
         onChanged: (deletedId: String?) -> Unit,
@@ -412,8 +424,35 @@ object InstantsVaultDialog {
             setPadding(px(8), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val exportPersonBtn = TextView(ctx).apply {
+            textSize = 12f
+            setTextColor(0xFF64B5F6.toInt())
+            setPadding(px(10), px(5), px(10), px(5))
+            background = GradientDrawable().apply {
+                cornerRadius = px(14).toFloat()
+                setColor(0x99202A36.toInt())
+            }
+            visibility = View.GONE
+            setOnClickListener {
+                val e = entries.getOrNull(idx) ?: return@setOnClickListener
+                val sender = e.sender.trim()
+                if (sender.isEmpty()) return@setOnClickListener
+                val personEntries = allEntries.filter { it.sender.trim() == sender }
+                if (personEntries.isEmpty()) return@setOnClickListener
+                AlertDialog.Builder(ctx)
+                    .setTitle("Export all from $sender?")
+                    .setMessage("Export all ${personEntries.size} Instant(s) from $sender to your device Gallery?")
+                    .setPositiveButton("Export") { _, _ ->
+                        Toast.makeText(ctx, "Exporting ${personEntries.size} item(s)...", Toast.LENGTH_SHORT).show()
+                        InstantsVault.exportAllToGallery(ctx.applicationContext, personEntries)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
         topBar.addView(backBtn)
         topBar.addView(infoTv)
+        topBar.addView(exportPersonBtn)
         root.addView(
             topBar,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP),
@@ -498,6 +537,14 @@ object InstantsVaultDialog {
             val file = InstantsVault.fileFor(ctx, e)
             val prefix = if (e.sender.isNotBlank()) "${e.sender} · " else ""
             infoTv.text = "$prefix${idx + 1}/${entries.size} · ${fullDateFmt.format(Date(e.savedAt))}"
+            val sender = e.sender.trim()
+            if (sender.isNotEmpty()) {
+                val cnt = allEntries.count { it.sender.trim() == sender }
+                exportPersonBtn.text = "Export $sender ($cnt)"
+                exportPersonBtn.visibility = View.VISIBLE
+            } else {
+                exportPersonBtn.visibility = View.GONE
+            }
             prevBtn.alpha = if (idx > 0) 1f else 0.35f
             nextBtn.alpha = if (idx < entries.size - 1) 1f else 0.35f
 

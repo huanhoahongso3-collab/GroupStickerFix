@@ -28,6 +28,8 @@ import android.webkit.MimeTypeMap
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
+import org.luckypray.dexkit.DexKitBridge
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 
 /**
@@ -50,6 +52,8 @@ object ZaloNativePicker {
 
     private val hookedActivities = HashSet<Class<*>>()
     private var sendPhotos: Method? = null
+    private var mediaHdField: Field? = null
+    private var mediaOriginalField: Field? = null
 
     @Volatile
     var pickerSendAt: Long = 0L
@@ -60,6 +64,7 @@ object ZaloNativePicker {
     fun install(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         resolveSend(lp, modulePath)
+        resolveQualityFields(lp, modulePath)
         try {
             XposedHelpers.findAndHookMethod(View::class.java, "performClick", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
@@ -105,6 +110,62 @@ object ZaloNativePicker {
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [zalo] send-photos lookup failed: $t")
             PatchMonitor.reportFailure("Zalo Native Picker", Prefs.ZALO_NATIVE_PICKER)
+        }
+    }
+
+    /**
+     * Resolve MediaItem's `isHD` and `isOriginal` boolean fields via DexKit from `MediaItem.writeToParcel`,
+     * where they are written in order right after the String/long metadata fields.
+     */
+    private fun resolveQualityFields(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        try {
+            val itemCls = Class.forName(MEDIA_ITEM, false, lp.classLoader)
+            val apk = File(lp.appInfo.sourceDir)
+            val key = "${apk.length()}-${apk.lastModified()}"
+            val cache = File(lp.appInfo.dataDir, "groupstickerfix.${lp.packageName}.zalo-media-qual.cache")
+
+            fun fieldOrNull(name: String): Field? =
+                name.takeIf { it.isNotEmpty() }?.let { n ->
+                    itemCls.declaredFields.firstOrNull { it.name == n }?.apply { isAccessible = true }
+                }
+
+            try {
+                val lines = cache.takeIf { it.exists() }?.readLines()
+                if (lines != null && lines.size >= 3 && lines[0] == key) {
+                    mediaHdField = fieldOrNull(lines[1])
+                    mediaOriginalField = fieldOrNull(lines[2])
+                    XposedBridge.log("$TAG: [zalo] MediaItem quality fields (cached): hd=${mediaHdField?.name} orig=${mediaOriginalField?.name}")
+                    return
+                }
+            } catch (_: Throwable) {}
+
+            Resolver.ensureLoaded(modulePath)
+            var hdName = ""
+            var origName = ""
+            DexKitBridge.create(apk.absolutePath).use { bridge ->
+                val writeToParcel = bridge.findMethod {
+                    matcher {
+                        declaredClass(MEDIA_ITEM)
+                        name("writeToParcel")
+                    }
+                }.firstOrNull()
+                val bools = writeToParcel?.usingFields
+                    ?.map { it.field }
+                    ?.filter { it.declaredClassName == MEDIA_ITEM && it.typeName == "boolean" }
+                    ?.map { it.name }
+                    ?.distinct()
+                    .orEmpty()
+                if (bools.size >= 2) {
+                    hdName = bools[0]
+                    origName = bools[1]
+                }
+            }
+            mediaHdField = fieldOrNull(hdName)
+            mediaOriginalField = fieldOrNull(origName)
+            try { cache.writeText("$key\n$hdName\n$origName\n") } catch (_: Throwable) {}
+            XposedBridge.log("$TAG: [zalo] MediaItem quality fields: hd=${mediaHdField?.name} orig=${mediaOriginalField?.name}")
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [zalo] MediaItem quality fields lookup failed: $t")
         }
     }
 
@@ -243,6 +304,12 @@ object ZaloNativePicker {
                 f.isAccessible = true
                 f.set(item, java.lang.Boolean.TRUE)
             }
+        }
+        if (!isVideo && (HookPrefs.enabled(Prefs.ZALO_PICKER_ORIGINAL) || HookPrefs.enabled(Prefs.ZALO_ORIGINAL_QUALITY))) {
+            try {
+                mediaHdField?.setBoolean(item, true)
+                mediaOriginalField?.setBoolean(item, true)
+            } catch (_: Throwable) {}
         }
         return item
     }
