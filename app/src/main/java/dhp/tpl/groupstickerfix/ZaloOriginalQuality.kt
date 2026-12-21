@@ -31,6 +31,8 @@ object ZaloOriginalQuality {
     private const val SHARE_VIEW = "com.zing.zalo.ui.zviews.share.ShareView"
     private const val CAMERA_PARAMS = "com.zing.zalo.camera.common.models.CameraInputParams"
     private const val CAMERA_VIEW = "com.zing.zalo.camera.ZaloCameraView"
+    private const val QUICK_PICKER_VIEW = "com.zing.zalo.ui.picker.QuickPickerView"
+    private const val MEDIA_PICKER_VIEW = "com.zing.zalo.ui.picker.mediapicker.MediaPickerView"
 
     @Volatile
     private var cameraInputQualityField: Field? = null
@@ -42,6 +44,7 @@ object ZaloOriginalQuality {
     fun install(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         try {
             hookCurrentQuality(lp, modulePath)
+            hookQuickPickerQuality(lp, modulePath)
             hookShareView(lp, modulePath)
             hookSendImageFromCamera(lp, modulePath)
             hookCameraInputParams(lp, modulePath)
@@ -51,6 +54,34 @@ object ZaloOriginalQuality {
             XposedBridge.log("$TAG: [zalo] original quality install failed: $t")
             PatchMonitor.reportFailure("Zalo Original Quality", Prefs.ZALO_ORIGINAL_QUALITY)
         }
+    }
+
+    private fun hookQuickPickerQuality(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        val getQuickPickerQuality = Resolver.resolve(lp, modulePath, 1, "zalo-orig-quickpicker") { bridge ->
+            bridge.findMethod {
+                matcher {
+                    declaredClass(QUICK_PICKER_VIEW)
+                    modifiers = Modifier.PUBLIC or Modifier.FINAL
+                    returnType = "int"
+                    paramCount = 0
+                }
+            }.filter { md ->
+                md.invokes.any { inv ->
+                    inv.declaredClassName == MEDIA_PICKER_VIEW &&
+                        inv.returnTypeName == "int" &&
+                        inv.paramTypeNames.isEmpty()
+                }
+            }.take(1).ifEmpty { null }
+        }?.singleOrNull() ?: return
+
+        XposedBridge.hookMethod(getQuickPickerQuality, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (shouldForceOriginal()) {
+                    param.result = 2
+                }
+            }
+        })
+        XposedBridge.log("$TAG: [zalo] hooked QuickPickerView quality (${getQuickPickerQuality.name})")
     }
 
     private fun hookCurrentQuality(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
