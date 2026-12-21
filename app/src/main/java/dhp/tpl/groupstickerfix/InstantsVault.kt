@@ -219,7 +219,6 @@ object InstantsVault {
             try {
                 val video = isVideo || source.substringBefore('?').contains(".mp4", ignoreCase = true)
                 val ext = if (video) "mp4" else "jpg"
-                val mime = if (video) "video/mp4" else "image/jpeg"
                 val name = "Instant_${System.currentTimeMillis()}.$ext"
 
                 val input: InputStream = when {
@@ -238,27 +237,7 @@ object InstantsVault {
                     }
                 }
 
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val dir = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/GroupStickerFix")
-                    }
-                }
-
-                val collection = if (video) {
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                } else {
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                }
-
-                val uri = appCtx.contentResolver.insert(collection, values)
-                    ?: throw IllegalStateException("MediaStore insert failed")
-
-                appCtx.contentResolver.openOutputStream(uri)?.use { out ->
-                    input.use { it.copyTo(out) }
-                } ?: throw IllegalStateException("Cannot open output stream")
+                insertIntoGallery(appCtx, input, video, name)
 
                 Handler(Looper.getMainLooper()).post {
                     Toast.makeText(appCtx, "Saved $name", Toast.LENGTH_SHORT).show()
@@ -270,6 +249,62 @@ object InstantsVault {
                 }
             }
         }.start()
+    }
+
+    /** Exports all provided vault entries to the device Gallery on a background thread. */
+    fun exportAllToGallery(ctx: Context, entries: List<Entry>) {
+        val appCtx = ctx.applicationContext
+        val snapshot = entries.toList()
+        Thread {
+            var saved = 0
+            var failed = 0
+            for (e in snapshot) {
+                val file = fileFor(appCtx, e)
+                if (!file.exists()) {
+                    failed++
+                    continue
+                }
+                val ext = if (e.isVideo) "mp4" else "jpg"
+                val name = "Instant_${e.savedAt}_${e.id.take(6)}.$ext"
+                try {
+                    insertIntoGallery(appCtx, file.inputStream(), e.isVideo, name)
+                    saved++
+                } catch (t: Throwable) {
+                    failed++
+                    XposedBridge.log("${Resolver.TAG}: exportAll failed for ${e.id}: $t")
+                }
+            }
+            Handler(Looper.getMainLooper()).post {
+                val msg = if (failed == 0) {
+                    "Exported $saved item(s) to Gallery"
+                } else {
+                    "Exported $saved item(s) to Gallery ($failed failed)"
+                }
+                Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    private fun insertIntoGallery(appCtx: Context, input: InputStream, isVideo: Boolean, name: String) {
+        val mime = if (isVideo) "video/mp4" else "image/jpeg"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val dir = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/GroupStickerFix")
+            }
+        }
+        val collection = if (isVideo) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        val uri = appCtx.contentResolver.insert(collection, values)
+            ?: throw IllegalStateException("MediaStore insert failed")
+        appCtx.contentResolver.openOutputStream(uri)?.use { out ->
+            input.use { it.copyTo(out) }
+        } ?: throw IllegalStateException("Cannot open output stream")
     }
 
     private fun writeIndexLocked(dir: File, entries: List<Entry>) {

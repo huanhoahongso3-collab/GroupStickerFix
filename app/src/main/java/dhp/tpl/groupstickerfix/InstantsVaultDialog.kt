@@ -45,7 +45,9 @@ object InstantsVaultDialog {
         fun px(v: Int) = (v * dp).toInt()
 
         val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        val entries = InstantsVault.listEntries(ctx).toMutableList()
+        val allEntries = InstantsVault.listEntries(ctx).toMutableList()
+        val entries = allEntries.toMutableList()
+        var selectedSender: String? = null // null = All, "" = Unknown, non-empty = sender name
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -79,7 +81,8 @@ object InstantsVaultDialog {
 
         fun updateSubtitle() {
             val totalMb = entries.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
-            subTv.text = String.format(Locale.US, "%d saved · %.1f MB", entries.size, totalMb)
+            val suffix = if (selectedSender != null) " (filtered from ${allEntries.size})" else ""
+            subTv.text = String.format(Locale.US, "%d saved · %.1f MB%s", entries.size, totalMb, suffix)
         }
         updateSubtitle()
 
@@ -93,23 +96,52 @@ object InstantsVaultDialog {
         }
 
         lateinit var adapter: BaseAdapter
+        lateinit var filterBtn: TextView
+
+        fun updateEmptyState() {
+            emptyTv.text = if (allEntries.isEmpty()) {
+                "No archived Instants yet.\nViewed or received Instants will be saved here automatically."
+            } else {
+                "No Instants match the selected person filter."
+            }
+            emptyTv.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+        }
+
+        fun applyFilter(sender: String?) {
+            selectedSender = sender
+            entries.clear()
+            when (sender) {
+                null -> entries.addAll(allEntries)
+                "" -> entries.addAll(allEntries.filter { it.sender.isBlank() })
+                else -> entries.addAll(allEntries.filter { it.sender == sender })
+            }
+            filterBtn.text = when (sender) {
+                null -> "Filter: All ▾"
+                "" -> "Filter: Unknown ▾"
+                else -> "Filter: $sender ▾"
+            }
+            updateSubtitle()
+            updateEmptyState()
+            adapter.notifyDataSetChanged()
+        }
+
         val clearBtn = TextView(ctx).apply {
             text = "Clear all"
             textSize = 13f
             setTextColor(0xFFFF6B6B.toInt())
             setPadding(px(12), px(8), px(12), px(8))
             setOnClickListener {
-                if (entries.isEmpty()) return@setOnClickListener
+                if (allEntries.isEmpty()) return@setOnClickListener
                 AlertDialog.Builder(ctx)
                     .setTitle("Clear Instants Vault?")
-                    .setMessage("Delete all ${entries.size} archived Instants from the vault?")
+                    .setMessage("Delete all ${allEntries.size} archived Instants from the vault?")
                     .setPositiveButton("Clear all") { _, _ ->
                         InstantsVault.clearAll(ctx)
+                        allEntries.clear()
                         entries.clear()
+                        selectedSender = null
                         thumbCache.evictAll()
-                        updateSubtitle()
-                        emptyTv.visibility = View.VISIBLE
-                        adapter.notifyDataSetChanged()
+                        applyFilter(null)
                         Toast.makeText(ctx, "Vault cleared", Toast.LENGTH_SHORT).show()
                     }
                     .setNegativeButton("Cancel", null)
@@ -129,6 +161,89 @@ object InstantsVaultDialog {
         header.addView(clearBtn)
         header.addView(closeBtn)
         root.addView(header)
+
+        // Filter + Export All bar
+        val actionBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(16), px(6), px(16), px(10))
+            setBackgroundColor(0xFF141414.toInt())
+        }
+        filterBtn = TextView(ctx).apply {
+            text = "Filter: All ▾"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setPadding(px(12), px(6), px(12), px(6))
+            background = GradientDrawable().apply {
+                cornerRadius = px(16).toFloat()
+                setColor(0xFF282828.toInt())
+            }
+            setOnClickListener {
+                val counts = LinkedHashMap<String, Int>()
+                var unknownCount = 0
+                for (e in allEntries) {
+                    val s = e.sender.trim()
+                    if (s.isEmpty()) unknownCount++ else counts[s] = (counts[s] ?: 0) + 1
+                }
+                val sortedSenders = counts.entries
+                    .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+                val labels = ArrayList<String>()
+                val values = ArrayList<String?>()
+                labels.add("All (${allEntries.size})")
+                values.add(null)
+                for ((name, cnt) in sortedSenders) {
+                    labels.add("$name ($cnt)")
+                    values.add(name)
+                }
+                if (unknownCount > 0) {
+                    labels.add("Unknown ($unknownCount)")
+                    values.add("")
+                }
+                val checkedIdx = values.indexOf(selectedSender).coerceAtLeast(0)
+                AlertDialog.Builder(ctx)
+                    .setTitle("Filter by person")
+                    .setSingleChoiceItems(labels.toTypedArray(), checkedIdx) { dlg, which ->
+                        applyFilter(values[which])
+                        dlg.dismiss()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+        val exportAllBtn = TextView(ctx).apply {
+            text = "Export all"
+            textSize = 13f
+            setTextColor(0xFF64B5F6.toInt())
+            setPadding(px(12), px(6), px(12), px(6))
+            background = GradientDrawable().apply {
+                cornerRadius = px(16).toFloat()
+                setColor(0xFF202A36.toInt())
+            }
+            setOnClickListener {
+                if (entries.isEmpty()) {
+                    Toast.makeText(ctx, "Nothing to export", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val filterDesc = when (selectedSender) {
+                    null -> ""
+                    "" -> " from Unknown"
+                    else -> " from $selectedSender"
+                }
+                AlertDialog.Builder(ctx)
+                    .setTitle("Export to Gallery?")
+                    .setMessage("Export ${entries.size} item(s)$filterDesc to your device Gallery?")
+                    .setPositiveButton("Export") { _, _ ->
+                        Toast.makeText(ctx, "Exporting ${entries.size} item(s)...", Toast.LENGTH_SHORT).show()
+                        InstantsVault.exportAllToGallery(ctx.applicationContext, entries)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+        actionBar.addView(filterBtn)
+        actionBar.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        actionBar.addView(exportAllBtn)
+        root.addView(actionBar)
 
         val dateFmt = SimpleDateFormat("MMM d", Locale.getDefault())
         val cellSize = (ctx.resources.displayMetrics.widthPixels - px(16)) / 3
@@ -230,9 +345,10 @@ object InstantsVaultDialog {
             this.adapter = adapter
             setOnItemClickListener { _, _, pos, _ ->
                 if (pos in entries.indices) {
-                    showFullScreen(ctx, entries, pos) {
+                    showFullScreen(ctx, entries, pos) { deletedId ->
+                        if (deletedId != null) allEntries.removeAll { it.id == deletedId }
                         updateSubtitle()
-                        emptyTv.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+                        updateEmptyState()
                         adapter.notifyDataSetChanged()
                     }
                 }
@@ -249,7 +365,7 @@ object InstantsVaultDialog {
         ctx: Context,
         entries: MutableList<InstantsVault.Entry>,
         startIndex: Int,
-        onChanged: () -> Unit,
+        onChanged: (deletedId: String?) -> Unit,
     ) {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
@@ -354,7 +470,7 @@ object InstantsVaultDialog {
             InstantsVault.deleteEntry(ctx, e.id)
             thumbCache.remove(e.id)
             entries.removeAt(idx)
-            onChanged()
+            onChanged(e.id)
             if (entries.isEmpty()) {
                 try { videoView.stopPlayback() } catch (_: Throwable) {}
                 viewer.dismiss()
