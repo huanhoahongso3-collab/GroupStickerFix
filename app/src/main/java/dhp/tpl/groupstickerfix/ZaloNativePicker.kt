@@ -8,6 +8,8 @@ import android.content.ClipDescription
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -216,8 +218,13 @@ object ZaloNativePicker {
         val file = File(dir, "pick_${System.currentTimeMillis()}_$index.${extensionFor(type)}")
         activity.contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
         val isVideo = type.startsWith("video/")
-        val item = if (isVideo) buildVideoItem(activity, itemCls, file) else
-            itemCls.getConstructor(String::class.java).newInstance(file.absolutePath)
+        val mediaFile = if (!isVideo && !type.equals("image/gif", ignoreCase = true)) {
+            normalizeImage(file, dir, index)
+        } else {
+            file
+        }
+        val item = if (isVideo) buildVideoItem(activity, itemCls, mediaFile) else
+            itemCls.getConstructor(String::class.java).newInstance(mediaFile.absolutePath)
         // The send job only keeps items whose "selected" flag (the class's single boxed Boolean field) is TRUE,
         // which the gallery sets when a photo is ticked.
         for (f in itemCls.declaredFields) {
@@ -227,6 +234,44 @@ object ZaloNativePicker {
             }
         }
         return item
+    }
+
+    /**
+     * Re-encode non-GIF picked images into standard upright sRGB JPEG/PNG so Zalo's native image
+     * processor does not glitch on EXIF-rotated, HEIC/AVIF/WebP, or 10-bit/HDR photos.
+     */
+    @TargetApi(28)
+    private fun normalizeImage(file: File, dir: File, index: Int): File {
+        return try {
+            val source = ImageDecoder.createSource(file)
+            val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                val maxDim = 4096
+                if (w > maxDim || h > maxDim) {
+                    val scale = maxDim.toFloat() / maxOf(w, h)
+                    decoder.setTargetSize(
+                        (w * scale).toInt().coerceAtLeast(1),
+                        (h * scale).toInt().coerceAtLeast(1),
+                    )
+                }
+            }
+            val hasAlpha = bitmap.hasAlpha()
+            val ext = if (hasAlpha) "png" else "jpg"
+            val fmt = if (hasAlpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+            val outFile = File(dir, "pick_${System.currentTimeMillis()}_${index}_norm.$ext")
+            try {
+                outFile.outputStream().use { out -> bitmap.compress(fmt, 95, out) }
+            } finally {
+                bitmap.recycle()
+            }
+            file.delete()
+            outFile
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [zalo] image normalize skipped for ${file.name}: ${t.cause ?: t}")
+            file
+        }
     }
 
     private fun setField(obj: Any, name: String, value: Any?) {
