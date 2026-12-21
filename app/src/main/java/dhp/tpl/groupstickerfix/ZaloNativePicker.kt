@@ -10,12 +10,14 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.io.File
@@ -48,6 +50,12 @@ object ZaloNativePicker {
 
     private val hookedActivities = HashSet<Class<*>>()
     private var sendPhotos: Method? = null
+
+    @Volatile
+    var pickerSendAt: Long = 0L
+
+    fun pickerSendActive(): Boolean =
+        pickerSendAt != 0L && SystemClock.elapsedRealtime() - pickerSendAt < 30_000L
 
     fun install(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -218,7 +226,10 @@ object ZaloNativePicker {
         val file = File(dir, "pick_${System.currentTimeMillis()}_$index.${extensionFor(type)}")
         activity.contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
         val isVideo = type.startsWith("video/")
-        val mediaFile = if (!isVideo && !type.equals("image/gif", ignoreCase = true)) {
+        val preserveOriginal = HookPrefs.enabled(Prefs.ZALO_PICKER_ORIGINAL)
+        val mediaFile = if (!isVideo && !type.equals("image/gif", ignoreCase = true) &&
+            (!preserveOriginal || needsNormalization(file, type))
+        ) {
             normalizeImage(file, dir, index)
         } else {
             file
@@ -234,6 +245,22 @@ object ZaloNativePicker {
             }
         }
         return item
+    }
+
+    /** Returns true if the image needs EXIF/format normalization before Zalo's native compressor touches it. */
+    private fun needsNormalization(file: File, mime: String): Boolean {
+        val lower = mime.lowercase()
+        if (lower != "image/jpeg" && lower != "image/jpg" && lower != "image/png") return true
+        return try {
+            val orientation = ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+            orientation != ExifInterface.ORIENTATION_NORMAL &&
+                orientation != ExifInterface.ORIENTATION_UNDEFINED
+        } catch (_: Throwable) {
+            true
+        }
     }
 
     /**
@@ -324,6 +351,7 @@ object ZaloNativePicker {
 
     @TargetApi(33)
     private fun deliver(activity: Activity, uris: List<Uri>) {
+        pickerSendAt = SystemClock.elapsedRealtime()
         val send = sendPhotos
         val panel = allViews(activity.window.decorView).firstOrNull { it.javaClass.name == COMPOSE_PANEL }
         if (send != null && panel != null) {

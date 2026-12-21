@@ -38,7 +38,9 @@ Open the module app (or its entry in LSPosed) to switch each tweak on or off ind
 - **Messenger: download Note photos** - adds a **Save Photo** overlay button when viewing someone else's Note that contains a photo or GIF, saving directly to `Pictures/MessengerNotes`.
 - **Instagram: upload Instant from gallery** - adds a gallery button in the Instagram QuickSnap camera supporting **photos** (live squircle preview, tap shutter to send), **videos** (interactive 1:1 square drag-to-crop UI with hardware `MediaCodec`/GLES transcoding preserving audio and 90° rotation, hold shutter to send), and **Live Photos / Motion Photos** (prompts to send as photo or extracted video), plus mismatch guards preventing accidental camera sends.
 - **Instagram: download Instants** - adds a download button in the Instagram QuickSnap viewer to save photos and videos directly to `Pictures/GroupStickerFix` / `Movies/GroupStickerFix`.
-- **Instagram: Instants vault (keep forever)** - automatically archives other people's Instagram Instants locally (photos and videos with sender usernames, in viewer and background prefetch, skipping your own) and adds a Vault button on the viewer and camera screens.
+- **Instagram: Instants vault (keep forever)** - automatically archives other people's Instagram Instants locally (photos and videos with sender usernames, in viewer and background prefetch, skipping your own) and adds a Vault button on the viewer and camera screens, with person filtering and Export All to Gallery.
+- **Zalo: send photos in original quality** - defaults to Original/HD quality when sending photos from Zalo's gallery, camera, paste, and share (ported from [ElectroHeavenVN/ZaloXposed](https://github.com/ElectroHeavenVN/ZaloXposed), AGPL-3.0).
+- **Zalo: always send original photo via photo picker** - forces Original quality and preserves upright JPEG/PNGs without re-encoding when sending from the Android photo picker.
 
 For maintaining or re-finding Messenger hooks in smali after major app rewrites, see [MESSENGER_HOOKS.md](MESSENGER_HOOKS.md).
 
@@ -56,6 +58,10 @@ Tested against Messenger 587.0.0.54.96, 588.1.0.66.98, and 590.0.0.61.199, Insta
 
 ## Build
 CI (`.github/workflows/build.yml`) builds and signs a release APK with Gradle 8.9 and JDK 17. It needs these repository secrets: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Pushing a `v*` tag attaches the APK to a GitHub release.
+
+## Credits & Sponsors
+- **Zalo original quality photo sending** (`ZaloOriginalQuality.kt`) is ported from [ElectroHeavenVN/ZaloXposed](https://github.com/ElectroHeavenVN/ZaloXposed) (`DefaultOriginalQualityHook.java`), licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**.
+- **Financial Sponsor:** Special thanks to **Nguyen** for sponsoring this project financially.
 
 ## How a sticker is recognised
 1. **Tag** – the clip's label, MIME types or extras contain `sticker` or `object_capture` (Samsung gallery object cut-outs).

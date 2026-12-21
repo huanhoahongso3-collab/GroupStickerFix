@@ -32,6 +32,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                     PatchMonitor.init()
                     ZaloHook.install(lpparam, modulePath)
                     ZaloNativePicker.install(lpparam, modulePath)
+                    ZaloOriginalQuality.install(lpparam, modulePath)
                 }
             }
         } catch (t: Throwable) {
