@@ -98,12 +98,16 @@ object InstantsVaultDialog {
         lateinit var adapter: BaseAdapter
         lateinit var filterBtn: TextView
         lateinit var exportAllBtn: TextView
+        lateinit var exportFilteredBtn: TextView
 
-        fun updateExportAllLabel() {
-            exportAllBtn.text = when (selectedSender) {
-                null -> "Export all (${entries.size})"
-                "" -> "Export Unknown (${entries.size})"
-                else -> "Export $selectedSender (${entries.size})"
+        fun updateExportLabels() {
+            exportAllBtn.text = "Export all (${allEntries.size})"
+            if (selectedSender == null) {
+                exportFilteredBtn.visibility = View.GONE
+            } else {
+                val label = if (selectedSender == "") "Unknown" else selectedSender
+                exportFilteredBtn.text = "Export $label (${entries.size})"
+                exportFilteredBtn.visibility = View.VISIBLE
             }
         }
 
@@ -131,7 +135,7 @@ object InstantsVaultDialog {
             }
             updateSubtitle()
             updateEmptyState()
-            updateExportAllLabel()
+            updateExportLabels()
             adapter.notifyDataSetChanged()
         }
 
@@ -220,15 +224,15 @@ object InstantsVaultDialog {
                     .show()
             }
         }
-        exportAllBtn = TextView(ctx).apply {
-            text = "Export all (${entries.size})"
+        exportFilteredBtn = TextView(ctx).apply {
             textSize = 13f
-            setTextColor(0xFF64B5F6.toInt())
+            setTextColor(0xFF81C784.toInt())
             setPadding(px(12), px(6), px(12), px(6))
             background = GradientDrawable().apply {
                 cornerRadius = px(16).toFloat()
-                setColor(0xFF202A36.toInt())
+                setColor(0xFF1F2D22.toInt())
             }
+            visibility = View.GONE
             setOnClickListener {
                 if (entries.isEmpty()) {
                     Toast.makeText(ctx, "Nothing to export", Toast.LENGTH_SHORT).show()
@@ -250,8 +254,36 @@ object InstantsVaultDialog {
                     .show()
             }
         }
+        exportAllBtn = TextView(ctx).apply {
+            text = "Export all (${allEntries.size})"
+            textSize = 13f
+            setTextColor(0xFF64B5F6.toInt())
+            setPadding(px(12), px(6), px(12), px(6))
+            background = GradientDrawable().apply {
+                cornerRadius = px(16).toFloat()
+                setColor(0xFF202A36.toInt())
+            }
+            setOnClickListener {
+                if (allEntries.isEmpty()) {
+                    Toast.makeText(ctx, "Nothing to export", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                AlertDialog.Builder(ctx)
+                    .setTitle("Export all to Gallery?")
+                    .setMessage("Export all ${allEntries.size} item(s) in the vault to your device Gallery?")
+                    .setPositiveButton("Export") { _, _ ->
+                        Toast.makeText(ctx, "Exporting ${allEntries.size} item(s)...", Toast.LENGTH_SHORT).show()
+                        InstantsVault.exportAllToGallery(ctx.applicationContext, allEntries)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
         actionBar.addView(filterBtn)
         actionBar.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        actionBar.addView(exportFilteredBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(6)
+        })
         actionBar.addView(exportAllBtn)
         root.addView(actionBar)
 
@@ -359,7 +391,7 @@ object InstantsVaultDialog {
                         if (deletedId != null) allEntries.removeAll { it.id == deletedId }
                         updateSubtitle()
                         updateEmptyState()
-                        updateExportAllLabel()
+                        updateExportLabels()
                         adapter.notifyDataSetChanged()
                     }
                 }
