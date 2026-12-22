@@ -431,6 +431,7 @@ object M3Ui {
         })
 
         val listCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        var selectedRow: View? = null
         items.forEachIndexed { idx, item ->
             val selected = idx == selectedIndex
             val row = LinearLayout(ctx).apply {
@@ -450,6 +451,7 @@ object M3Ui {
                     onSelect(idx)
                 }
             }
+            if (selected) selectedRow = row
             val av = createAvatarView(ctx, pal, 38, item.fallbackGlyph, item.avatar)
             row.addView(av, LinearLayout.LayoutParams(px(ctx, 38), px(ctx, 38)).apply {
                 marginEnd = px(ctx, 12)
@@ -512,6 +514,11 @@ object M3Ui {
         card.scaleX = 0.92f
         card.scaleY = 0.92f
         dialog.show()
+        selectedRow?.let { target ->
+            scroll.post {
+                scroll.scrollTo(0, (target.top - scroll.height / 3).coerceAtLeast(0))
+            }
+        }
         card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(1.1f)).start()
         return dialog
     }
@@ -649,6 +656,7 @@ object M3Ui {
         })
 
         val listCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        var selectedRow: View? = null
         items.forEachIndexed { idx, label ->
             val selected = idx == selectedIndex
             val row = TextView(ctx).apply {
@@ -668,6 +676,7 @@ object M3Ui {
                     onSelect(idx)
                 }
             }
+            if (selected) selectedRow = row
             listCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = px(ctx, 6)
             })
@@ -701,6 +710,11 @@ object M3Ui {
         card.scaleX = 0.92f
         card.scaleY = 0.92f
         dialog.show()
+        selectedRow?.let { target ->
+            scroll.post {
+                scroll.scrollTo(0, (target.top - scroll.height / 3).coerceAtLeast(0))
+            }
+        }
         card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(1.1f)).start()
         return dialog
     }
