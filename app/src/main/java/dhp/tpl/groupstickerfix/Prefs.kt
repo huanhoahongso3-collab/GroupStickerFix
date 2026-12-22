@@ -69,4 +69,11 @@ object HookPrefs {
     } catch (_: Throwable) {
         Prefs.defaultValue(key)
     }
+
+    fun string(key: String, def: String): String = try {
+        xprefs.reload()
+        xprefs.getString(key, def) ?: def
+    } catch (_: Throwable) {
+        def
+    }
 }

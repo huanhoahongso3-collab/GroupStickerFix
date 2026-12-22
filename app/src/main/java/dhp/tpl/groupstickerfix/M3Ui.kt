@@ -321,7 +321,7 @@ object M3Ui {
         positiveText: String? = null,
         destructive: Boolean = false,
         onPositive: (() -> Unit)? = null,
-        negativeText: String? = "Cancel",
+        negativeText: String? = Strings.pick(Strings.isVietnamese(ctx), "Cancel", "Hủy"),
         onNegative: (() -> Unit)? = null,
         dark: Boolean = true,
     ): Dialog {
@@ -477,7 +477,7 @@ object M3Ui {
         })
 
         val cancelBtn = TextView(ctx).apply {
-            text = "Cancel"
+            text = Strings.pick(Strings.isVietnamese(ctx), "Cancel", "Hủy")
             textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))

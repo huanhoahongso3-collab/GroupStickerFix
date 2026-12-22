@@ -12,6 +12,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -35,6 +36,8 @@ class SettingsActivity : Activity() {
             initialValues[t.key] = saved ?: prefs.getBoolean(t.key, Prefs.defaultValue(t.key))
         }
         val themeMode = prefs.getString("theme_mode", "system") ?: "system"
+        val langMode = prefs.getString("language_mode", "system") ?: "system"
+        val vi = Strings.isVietnamese(this, langMode)
         val dark = M3Ui.isDark(this, themeMode)
         if (dark) {
             setTheme(android.R.style.Theme_DeviceDefault_NoActionBar)
@@ -45,6 +48,7 @@ class SettingsActivity : Activity() {
 
         val pal = M3Ui.palette(this, dark)
         fun px(v: Int) = M3Ui.px(this, v)
+        fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
 
         window.statusBarColor = pal.surface
         window.navigationBarColor = pal.surface
@@ -63,7 +67,7 @@ class SettingsActivity : Activity() {
         // Expressive Hero Header
         val headerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(4), px(8), px(4), px(16))
+            setPadding(px(4), px(8), px(4), px(12))
         }
         headerCard.addView(TextView(this).apply {
             text = "Group Sticker Fix"
@@ -73,8 +77,11 @@ class SettingsActivity : Activity() {
             letterSpacing = -0.01f
         })
         headerCard.addView(TextView(this).apply {
-            text = if (shared) "Active in LSPosed · Live-reloaded by hooked apps"
-            else "Inactive in LSPosed · Enable module and reopen"
+            text = if (shared) {
+                tr("Active in LSPosed · Live-reloaded by hooked apps", "Đã kích hoạt trong LSPosed · Tự đồng bộ")
+            } else {
+                tr("Inactive in LSPosed · Enable module and reopen", "Chưa kích hoạt trong LSPosed · Bật module và mở lại")
+            }
             textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(if (shared) pal.onTertiaryContainer else pal.onErrorContainer)
@@ -86,6 +93,79 @@ class SettingsActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = px(8)
             }
+        })
+
+        // Expressive Monet Chips for Theme & Language (summon M3 Expressive choice dialogs)
+        val themeModes = listOf("system", "light", "dark")
+        val themeLabels = listOf(
+            tr("System", "Hệ thống"),
+            tr("Light", "Sáng"),
+            tr("Dark", "Tối"),
+        )
+        val currentThemeLabel = themeLabels[themeModes.indexOf(themeMode).coerceAtLeast(0)]
+
+        val langModes = listOf("system", "en", "vi")
+        val langLabels = listOf(
+            tr("System", "Hệ thống"),
+            "English",
+            "Tiếng Việt",
+        )
+        val currentLangLabel = langLabels[langModes.indexOf(langMode).coerceAtLeast(0)]
+
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(12), 0, 0)
+        }
+        val themeChip = TextView(this).apply {
+            text = "${tr("Theme", "Giao diện")}: $currentThemeLabel ▾"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(14), px(8), px(14), px(8))
+            M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer)
+            setOnClickListener {
+                val idx = themeModes.indexOf(themeMode).coerceAtLeast(0)
+                M3Ui.showExpressiveChoiceDialog(
+                    ctx = this@SettingsActivity,
+                    title = tr("Theme", "Giao diện"),
+                    items = themeLabels,
+                    selectedIndex = idx,
+                    onSelect = { which ->
+                        prefs.edit().putString("theme_mode", themeModes[which]).commit()
+                        recreate()
+                    },
+                    dark = dark,
+                )
+            }
+        }
+        val langChip = TextView(this).apply {
+            text = "${tr("Language", "Ngôn ngữ")}: $currentLangLabel ▾"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(14), px(8), px(14), px(8))
+            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
+            setOnClickListener {
+                val idx = langModes.indexOf(langMode).coerceAtLeast(0)
+                M3Ui.showExpressiveChoiceDialog(
+                    ctx = this@SettingsActivity,
+                    title = tr("Language", "Ngôn ngữ"),
+                    items = langLabels,
+                    selectedIndex = idx,
+                    onSelect = { which ->
+                        prefs.edit().putString("language_mode", langModes[which]).commit()
+                        recreate()
+                    },
+                    dark = dark,
+                )
+            }
+        }
+        chipRow.addView(themeChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
+        chipRow.addView(langChip)
+        headerCard.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chipRow)
         })
         root.addView(headerCard)
 
@@ -100,15 +180,16 @@ class SettingsActivity : Activity() {
             val changed = changedTargetApps()
             if (changed.isEmpty()) {
                 restartBtn.isEnabled = false
-                restartBtn.text = "Restart changed apps (no changes)"
+                restartBtn.text = tr("Restart changed apps (no changes)", "Khởi động lại app đã đổi (chưa thay đổi)")
                 restartBtn.setTextColor(pal.onSurfaceVariant)
                 restartBtn.background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(24).toFloat())
             } else {
                 val names = changed.map { Prefs.TARGET_APPS[it] ?: it }
                 restartBtn.isEnabled = true
-                restartBtn.text = "Restart changed apps · ${names.joinToString(", ")}"
+                restartBtn.text = "${tr("Restart changed apps", "Khởi động lại")} · ${names.joinToString(", ")}"
                 restartBtn.setTextColor(pal.onPrimary)
                 restartBtn.background = M3Ui.roundedBg(pal.primary, px(24).toFloat(), rippleColor = pal.ripple)
+                M3Ui.applyExpressivePress(restartBtn)
             }
         }
 
@@ -143,13 +224,13 @@ class SettingsActivity : Activity() {
                     }
                 }
                 texts.addView(TextView(this).apply {
-                    text = t.title.substringAfter(": ").replaceFirstChar { it.uppercase() }
+                    text = Strings.tweakTitle(t.key, vi)
                     textSize = 15.5f
                     setTextColor(pal.onSurface)
                     setTypeface(typeface, Typeface.BOLD)
                 })
                 texts.addView(TextView(this).apply {
-                    text = t.summary
+                    text = Strings.tweakSummary(t.key, vi)
                     textSize = 12.5f
                     setTextColor(pal.onSurfaceVariant)
                     setPadding(0, px(3), 0, 0)
@@ -218,10 +299,10 @@ class SettingsActivity : Activity() {
                     }
                     runOnUiThread {
                         val msg = buildString {
-                            if (restarted.isNotEmpty()) append("Restarted: ${restarted.joinToString(", ")}")
+                            if (restarted.isNotEmpty()) append("${tr("Restarted", "Đã khởi động lại")}: ${restarted.joinToString(", ")}")
                             if (needManual.isNotEmpty()) {
                                 if (isNotEmpty()) append("\n")
-                                append("Root unavailable — force-stop manually: ${needManual.joinToString(", ")}")
+                                append("${tr("Root unavailable — force-stop manually", "Không có Root — hãy buộc dừng thủ công")}: ${needManual.joinToString(", ")}")
                             }
                         }
                         if (msg.isNotEmpty()) Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_LONG).show()
@@ -232,53 +313,7 @@ class SettingsActivity : Activity() {
         }
         updateRestartButton()
         root.addView(restartBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = px(12)
-        })
-
-        // Expressive Segmented Theme Control
-        val themeCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(24).toFloat(), pal.outlineVariant, 1)
-            setPadding(px(14), px(8), px(8), px(8))
-        }
-        themeCard.addView(TextView(this).apply {
-            text = "Theme"
-            textSize = 14f
-            setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        val segGroup = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(999).toFloat())
-            setPadding(px(3), px(3), px(3), px(3))
-        }
-        for ((mode, label) in listOf("system" to "System", "light" to "Light", "dark" to "Dark")) {
-            val selected = themeMode == mode
-            segGroup.addView(TextView(this).apply {
-                text = label
-                textSize = 12f
-                setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(if (selected) pal.onPrimaryContainer else pal.onSurfaceVariant)
-                setPadding(px(12), px(7), px(12), px(7))
-                background = if (selected) {
-                    M3Ui.roundedBg(pal.primaryContainer, px(999).toFloat())
-                } else {
-                    M3Ui.roundedBg(0, px(999).toFloat(), rippleColor = pal.ripple)
-                }
-                isClickable = !selected
-                setOnClickListener {
-                    if (!selected) {
-                        prefs.edit().putString("theme_mode", mode).commit()
-                        recreate()
-                    }
-                }
-            })
-        }
-        themeCard.addView(segGroup)
-        root.addView(themeCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = px(12)
+            topMargin = px(14)
         })
 
         setContentView(ScrollView(this).apply {
