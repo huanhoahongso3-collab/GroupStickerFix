@@ -4,6 +4,7 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -813,7 +814,7 @@ object InstantsVaultDialog {
 
         var idx = startIndex
         val viewer = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        val root = FrameLayout(ctx).apply { setBackgroundColor(pal.surface) }
+        val root = FrameLayout(ctx).apply { setBackgroundColor(Color.BLACK) }
 
         val imageView = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1030,7 +1031,7 @@ object InstantsVaultDialog {
         renderCurrent()
         viewer.setContentView(root)
         viewer.show()
-        M3Ui.applySystemBars(viewer.window, pal.surface, dark = true)
+        M3Ui.applySystemBars(viewer.window, Color.BLACK, dark = true)
     }
 
     private fun decodeThumb(file: File, isVideo: Boolean, size: Int): Bitmap? {
