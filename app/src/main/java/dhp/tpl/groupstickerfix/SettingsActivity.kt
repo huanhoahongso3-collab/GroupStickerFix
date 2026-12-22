@@ -298,47 +298,6 @@ class SettingsActivity : Activity() {
             topMargin = px(14)
         })
 
-        lateinit var forceStopAllBtn: TextView
-        forceStopAllBtn = TextView(this).apply {
-            text = tr("Force-stop all scoped apps", "Buộc dừng tất cả app đã hook")
-            textSize = 14f
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setTextColor(pal.onErrorContainer)
-            background = M3Ui.roundedBg(pal.errorContainer, px(24).toFloat(), rippleColor = pal.ripple)
-            setPadding(px(20), px(14), px(20), px(14))
-            M3Ui.applyExpressivePress(this)
-            setOnClickListener {
-                isEnabled = false
-                Thread {
-                    val stopped = ArrayList<String>()
-                    for ((pkg, label) in Prefs.TARGET_APPS) {
-                        if (!forceStopPackage(pkg)) {
-                            sendHookForceStop(prefs, pkg)
-                        }
-                        stopped.add(label)
-                        for (t in Prefs.TWEAKS) {
-                            if (t.targetPkg == pkg) {
-                                initialValues[t.key] = prefs.getBoolean(t.key, Prefs.defaultValue(t.key))
-                            }
-                        }
-                    }
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@SettingsActivity,
-                            "${tr("Force-stopped", "Đã buộc dừng")}: ${stopped.joinToString(", ")}",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                        isEnabled = true
-                        updateRestartButton()
-                    }
-                }.start()
-            }
-        }
-        root.addView(forceStopAllBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = px(8)
-        })
-
         setContentView(ScrollView(this).apply {
             setBackgroundColor(pal.surface)
             addView(root)
