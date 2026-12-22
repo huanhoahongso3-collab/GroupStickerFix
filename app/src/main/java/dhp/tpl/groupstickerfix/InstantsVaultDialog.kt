@@ -65,7 +65,7 @@ object InstantsVaultDialog {
         val pal = M3Ui.palette(ctx, dark)
         fun px(v: Int) = M3Ui.px(ctx, v)
 
-        val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar)
         val allEntries = InstantsVault.listEntries(ctx).toMutableList()
         val entries = allEntries.toMutableList()
         var selectedSender: String? = null // null = All, "" = Unknown, non-empty = sender name
@@ -79,7 +79,7 @@ object InstantsVaultDialog {
         val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(16), px(40), px(14), px(10))
+            setPadding(px(16), px(16), px(14), px(10))
             setBackgroundColor(pal.surface)
         }
 
