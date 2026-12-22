@@ -50,8 +50,6 @@ class SettingsActivity : Activity() {
         fun px(v: Int) = M3Ui.px(this, v)
         fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
 
-        M3Ui.applySystemBars(window, pal.surface, dark)
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.surface)
@@ -369,6 +367,7 @@ class SettingsActivity : Activity() {
             setBackgroundColor(pal.surface)
             addView(root)
         })
+        M3Ui.applySystemBars(window, pal.surface, dark)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

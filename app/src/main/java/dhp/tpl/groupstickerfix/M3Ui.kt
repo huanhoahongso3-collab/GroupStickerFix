@@ -324,24 +324,34 @@ object M3Ui {
     @Suppress("DEPRECATION")
     fun applySystemBars(window: Window?, surfaceColor: Int, dark: Boolean) {
         window ?: return
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
-        window.statusBarColor = surfaceColor
-        window.navigationBarColor = surfaceColor
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if (!dark) mask else 0, mask)
-        } else {
-            var flags = window.decorView.systemUiVisibility
-            flags = if (!dark) {
-                flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        try {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+            window.statusBarColor = surfaceColor
+            window.navigationBarColor = surfaceColor
+            if (window.peekDecorView() == null) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                window.insetsController?.setSystemBarsAppearance(if (!dark) mask else 0, mask)
             } else {
-                flags and (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR).inv()
+                var flags = window.decorView.systemUiVisibility
+                flags = if (!dark) {
+                    flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                } else {
+                    flags and (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR).inv()
+                }
+                window.decorView.systemUiVisibility = flags
             }
-            window.decorView.systemUiVisibility = flags
-        }
+        } catch (_: Throwable) {}
     }
+
+    private fun maxHeightScrollView(ctx: Context, maxHeightPx: Int): ScrollView = object : ScrollView(ctx) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val capped = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            super.onMeasure(widthMeasureSpec, capped)
+        }
+    }.apply { isVerticalScrollBarEnabled = false }
 
     /** Creates a circular avatar view showing [avatarBmp] or a Monet-tinted initial fallback. */
     fun createAvatarView(
@@ -474,14 +484,9 @@ object M3Ui {
             })
         }
 
-        val scroll = ScrollView(ctx).apply {
-            isVerticalScrollBarEnabled = false
-            addView(listCol)
-        }
         val maxH = (ctx.resources.displayMetrics.heightPixels * 0.56f).toInt()
-        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            height = minOf(maxH, ViewGroup.LayoutParams.WRAP_CONTENT)
-        })
+        val scroll = maxHeightScrollView(ctx, maxH).apply { addView(listCol) }
+        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val cancelBtn = TextView(ctx).apply {
             text = Strings.pick(Strings.isVietnamese(ctx), "Cancel", "Hủy")
@@ -668,14 +673,9 @@ object M3Ui {
             })
         }
 
-        val scroll = ScrollView(ctx).apply {
-            isVerticalScrollBarEnabled = false
-            addView(listCol)
-        }
         val maxH = (ctx.resources.displayMetrics.heightPixels * 0.55f).toInt()
-        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            height = minOf(maxH, ViewGroup.LayoutParams.WRAP_CONTENT)
-        })
+        val scroll = maxHeightScrollView(ctx, maxH).apply { addView(listCol) }
+        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val cancelBtn = TextView(ctx).apply {
             text = Strings.pick(Strings.isVietnamese(ctx), "Cancel", "Hủy")

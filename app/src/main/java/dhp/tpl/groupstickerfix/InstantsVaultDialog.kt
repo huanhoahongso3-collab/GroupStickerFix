@@ -66,7 +66,6 @@ object InstantsVaultDialog {
         fun px(v: Int) = M3Ui.px(ctx, v)
 
         val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        M3Ui.applySystemBars(dialog.window, pal.surface, dark)
         val allEntries = InstantsVault.listEntries(ctx).toMutableList()
         val entries = allEntries.toMutableList()
         var selectedSender: String? = null // null = All, "" = Unknown, non-empty = sender name
@@ -488,6 +487,7 @@ object InstantsVaultDialog {
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         dialog.setContentView(root)
         dialog.show()
+        M3Ui.applySystemBars(dialog.window, pal.surface, dark)
     }
 
     private fun showFullScreen(
@@ -505,7 +505,6 @@ object InstantsVaultDialog {
 
         var idx = startIndex
         val viewer = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        M3Ui.applySystemBars(viewer.window, pal.surface, dark = true)
         val root = FrameLayout(ctx).apply { setBackgroundColor(pal.surface) }
 
         val imageView = ImageView(ctx).apply {
@@ -723,6 +722,7 @@ object InstantsVaultDialog {
         renderCurrent()
         viewer.setContentView(root)
         viewer.show()
+        M3Ui.applySystemBars(viewer.window, pal.surface, dark = true)
     }
 
     private fun decodeThumb(file: File, isVideo: Boolean, size: Int): Bitmap? {
