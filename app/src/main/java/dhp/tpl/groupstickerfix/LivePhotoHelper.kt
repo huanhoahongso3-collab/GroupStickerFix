@@ -1,7 +1,6 @@
 package dhp.tpl.groupstickerfix
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.media.MediaMetadataRetriever
 import de.robv.android.xposed.XposedBridge
 import java.io.File
@@ -62,13 +61,16 @@ object LivePhotoHelper {
     fun askPhotoOrVideo(activity: Activity, onPhoto: () -> Unit, onVideo: () -> Unit) {
         activity.runOnUiThread {
             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-            AlertDialog.Builder(activity)
-                .setTitle("Live Photo Detected")
-                .setMessage("This photo contains a Live Photo video. How would you like to send it?")
-                .setPositiveButton("Send as Video") { _, _ -> onVideo() }
-                .setNegativeButton("Send as Photo") { _, _ -> onPhoto() }
-                .setCancelable(true)
-                .show()
+            M3Ui.showExpressiveDialog(
+                ctx = activity,
+                title = "Live Photo Detected",
+                message = "This photo contains a Live Photo video. How would you like to send it?",
+                positiveText = "Send as Video",
+                onPositive = onVideo,
+                negativeText = "Send as Photo",
+                onNegative = onPhoto,
+                dark = M3Ui.isDark(activity),
+            )
         }
     }
 

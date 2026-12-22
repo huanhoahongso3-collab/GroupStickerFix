@@ -1,6 +1,5 @@
 package dhp.tpl.groupstickerfix
 
-import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
@@ -154,10 +153,13 @@ object InstantsVaultDialog {
             M3Ui.pillTextStyle(this, pal.errorContainer, pal.onErrorContainer)
             setOnClickListener {
                 if (allEntries.isEmpty()) return@setOnClickListener
-                AlertDialog.Builder(ctx)
-                    .setTitle("Clear Instants Vault?")
-                    .setMessage("Delete all ${allEntries.size} archived Instants from the vault?")
-                    .setPositiveButton("Clear all") { _, _ ->
+                M3Ui.showExpressiveDialog(
+                    ctx = ctx,
+                    title = "Clear Instants Vault?",
+                    message = "Delete all ${allEntries.size} archived Instants from the vault?",
+                    positiveText = "Clear all",
+                    destructive = true,
+                    onPositive = {
                         InstantsVault.clearAll(ctx)
                         allEntries.clear()
                         entries.clear()
@@ -165,9 +167,8 @@ object InstantsVaultDialog {
                         thumbCache.evictAll()
                         applyFilter(null)
                         Toast.makeText(ctx, "Vault cleared", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                    },
+                )
             }
         }
 
@@ -221,14 +222,13 @@ object InstantsVaultDialog {
                     values.add("")
                 }
                 val checkedIdx = values.indexOf(selectedSender).coerceAtLeast(0)
-                AlertDialog.Builder(ctx)
-                    .setTitle("Filter by person")
-                    .setSingleChoiceItems(labels.toTypedArray(), checkedIdx) { dlg, which ->
-                        applyFilter(values[which])
-                        dlg.dismiss()
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                M3Ui.showExpressiveChoiceDialog(
+                    ctx = ctx,
+                    title = "Filter by person",
+                    items = labels,
+                    selectedIndex = checkedIdx,
+                    onSelect = { which -> applyFilter(values[which]) },
+                )
             }
         }
         exportFilteredBtn = TextView(ctx).apply {
@@ -247,15 +247,16 @@ object InstantsVaultDialog {
                     "" -> " from Unknown"
                     else -> " from $selectedSender"
                 }
-                AlertDialog.Builder(ctx)
-                    .setTitle("Export to Gallery?")
-                    .setMessage("Export ${entries.size} item(s)$filterDesc to your device Gallery?")
-                    .setPositiveButton("Export") { _, _ ->
+                M3Ui.showExpressiveDialog(
+                    ctx = ctx,
+                    title = "Export to Gallery?",
+                    message = "Export ${entries.size} item(s)$filterDesc to your device Gallery?",
+                    positiveText = "Export",
+                    onPositive = {
                         Toast.makeText(ctx, "Exporting ${entries.size} item(s)...", Toast.LENGTH_SHORT).show()
                         InstantsVault.exportAllToGallery(ctx.applicationContext, entries)
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                    },
+                )
             }
         }
         exportAllBtn = TextView(ctx).apply {
@@ -269,15 +270,16 @@ object InstantsVaultDialog {
                     Toast.makeText(ctx, "Nothing to export", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                AlertDialog.Builder(ctx)
-                    .setTitle("Export all to Gallery?")
-                    .setMessage("Export all ${allEntries.size} item(s) in the vault to your device Gallery?")
-                    .setPositiveButton("Export") { _, _ ->
+                M3Ui.showExpressiveDialog(
+                    ctx = ctx,
+                    title = "Export all to Gallery?",
+                    message = "Export all ${allEntries.size} item(s) in the vault to your device Gallery?",
+                    positiveText = "Export",
+                    onPositive = {
                         Toast.makeText(ctx, "Exporting ${allEntries.size} item(s)...", Toast.LENGTH_SHORT).show()
                         InstantsVault.exportAllToGallery(ctx.applicationContext, allEntries)
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                    },
+                )
             }
         }
         actionBar.addView(filterBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -476,15 +478,16 @@ object InstantsVaultDialog {
                 if (sender.isEmpty()) return@setOnClickListener
                 val personEntries = allEntries.filter { it.sender.trim() == sender }
                 if (personEntries.isEmpty()) return@setOnClickListener
-                AlertDialog.Builder(ctx)
-                    .setTitle("Export all from $sender?")
-                    .setMessage("Export all ${personEntries.size} Instant(s) from $sender to your device Gallery?")
-                    .setPositiveButton("Export") { _, _ ->
+                M3Ui.showExpressiveDialog(
+                    ctx = ctx,
+                    title = "Export all from $sender?",
+                    message = "Export all ${personEntries.size} Instant(s) from $sender to your device Gallery?",
+                    positiveText = "Export",
+                    onPositive = {
                         Toast.makeText(ctx, "Exporting ${personEntries.size} item(s)...", Toast.LENGTH_SHORT).show()
                         InstantsVault.exportAllToGallery(ctx.applicationContext, personEntries)
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                    },
+                )
             }
         }
         topBar.addView(backBtn, LinearLayout.LayoutParams(px(40), px(40)))

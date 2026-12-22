@@ -5,7 +5,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -15,7 +14,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
@@ -114,54 +112,39 @@ class SettingsActivity : Activity() {
             }
         }
 
-        val thumbStates = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(pal.onPrimary, pal.onSurfaceVariant),
-        )
-        val trackStates = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(pal.primary, pal.surfaceContainerHigh),
-        )
-
-        // Grouped M3 Expressive Cards per Target App
+        // Grouped M3 Expressive Segmented Cards per Target App (24dp outer, 4dp inner, 3dp gap)
         val groups = Prefs.TWEAKS.groupBy { it.targetPkg }
         for ((pkg, tweaks) in groups) {
             val appName = Prefs.TARGET_APPS[pkg] ?: pkg
             root.addView(TextView(this).apply {
                 text = appName
-                textSize = 13f
+                textSize = 14f
                 setTextColor(pal.primary)
                 setTypeface(typeface, Typeface.BOLD)
-                letterSpacing = 0.04f
-                setPadding(px(8), px(10), px(8), px(6))
+                letterSpacing = 0.02f
+                setPadding(px(10), px(14), px(10), px(8))
             })
 
-            val card = LinearLayout(this).apply {
+            val groupCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = M3Ui.roundedBg(
-                    fillColor = pal.surfaceContainer,
-                    radiusPx = px(24).toFloat(),
-                    strokeColor = pal.outlineVariant,
-                    strokeWidthPx = 1,
-                )
-                setPadding(px(16), px(4), px(16), px(4))
             }
 
             tweaks.forEachIndexed { idx, t ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, px(12), 0, px(12))
+                    background = M3Ui.segmentedItemBg(this@SettingsActivity, idx, tweaks.size, pal.surfaceContainer, pal.ripple)
+                    setPadding(px(18), px(14), px(16), px(14))
                 }
                 val texts = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginEnd = px(12)
+                        marginEnd = px(14)
                     }
                 }
                 texts.addView(TextView(this).apply {
                     text = t.title.substringAfter(": ").replaceFirstChar { it.uppercase() }
-                    textSize = 15f
+                    textSize = 15.5f
                     setTextColor(pal.onSurface)
                     setTypeface(typeface, Typeface.BOLD)
                 })
@@ -169,30 +152,25 @@ class SettingsActivity : Activity() {
                     text = t.summary
                     textSize = 12.5f
                     setTextColor(pal.onSurfaceVariant)
-                    setPadding(0, px(2), 0, 0)
+                    setPadding(0, px(3), 0, 0)
                 })
-                val sw = Switch(this).apply {
-                    isChecked = prefs.getBoolean(t.key, Prefs.defaultValue(t.key))
-                    thumbTintList = thumbStates
-                    trackTintList = trackStates
-                    setOnCheckedChangeListener { _, on ->
-                        prefs.edit().putBoolean(t.key, on).commit()
-                        updateRestartButton()
-                    }
+                val sw = M3Ui.createExpressiveSwitch(
+                    ctx = this,
+                    pal = pal,
+                    initialChecked = prefs.getBoolean(t.key, Prefs.defaultValue(t.key)),
+                ) { on ->
+                    prefs.edit().putBoolean(t.key, on).commit()
+                    updateRestartButton()
                 }
+                row.setOnClickListener { sw.performClick() }
                 row.addView(texts)
                 row.addView(sw)
-                card.addView(row)
-
-                if (idx < tweaks.lastIndex) {
-                    card.addView(View(this).apply {
-                        setBackgroundColor(pal.outlineVariant)
-                        alpha = 0.35f
-                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-                }
+                groupCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (idx < tweaks.lastIndex) bottomMargin = px(3)
+                })
             }
-            root.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = px(8)
+            root.addView(groupCol, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = px(6)
             })
         }
 

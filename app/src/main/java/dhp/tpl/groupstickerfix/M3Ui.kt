@@ -1,22 +1,32 @@
 package dhp.tpl.groupstickerfix
 
+import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.Window
+import android.view.animation.OvershootInterpolator
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 
 /**
- * Lightweight Material 3 Expressive styling helpers using pure Android framework APIs
+ * Material 3 Expressive + Monet (Material You) styling helpers using pure Android framework APIs
  * (no AndroidX Material dependency required, safe inside both module and hooked processes).
  */
 object M3Ui {
@@ -47,63 +57,56 @@ object M3Ui {
         else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
 
+    private fun monetColor(ctx: Context, resId: Int): Int? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try { ctx.getColor(resId) } catch (_: Throwable) { null }
+        } else null
+
+    /**
+     * Builds a full 5-palette Material You (Monet) color scheme on Android 12+ (`system_accent1..3`,
+     * `system_neutral1..2`), falling back to an expressive indigo/violet palette on older versions.
+     */
     fun palette(ctx: Context, dark: Boolean = isDark(ctx)): Palette {
-        val dynAccentPrimary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                ctx.getColor(
-                    if (dark) android.R.color.system_accent1_200 else android.R.color.system_accent1_600
-                )
-            } catch (_: Throwable) { null }
-        } else null
-
-        val dynPrimaryContainer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                ctx.getColor(
-                    if (dark) android.R.color.system_accent1_700 else android.R.color.system_accent1_100
-                )
-            } catch (_: Throwable) { null }
-        } else null
-
         return if (dark) {
             Palette(
                 dark = true,
-                surface = 0xFF111217.toInt(),
-                surfaceContainer = 0xFF1C1E26.toInt(),
-                surfaceContainerHigh = 0xFF272A35.toInt(),
-                onSurface = 0xFFE6E6F0.toInt(),
-                onSurfaceVariant = 0xFFA6A9BA.toInt(),
-                primary = dynAccentPrimary ?: 0xFFBAC3FF.toInt(),
-                onPrimary = 0xFF1D2662.toInt(),
-                primaryContainer = dynPrimaryContainer ?: 0xFF35407A.toInt(),
-                onPrimaryContainer = 0xFFE0E2FF.toInt(),
-                secondaryContainer = 0xFF2E3344.toInt(),
-                onSecondaryContainer = 0xFFD9DFF5.toInt(),
-                tertiaryContainer = 0xFF1E3A2F.toInt(),
-                onTertiaryContainer = 0xFFA6F0C6.toInt(),
-                errorContainer = 0xFF4B1E23.toInt(),
+                surface = monetColor(ctx, android.R.color.system_neutral1_900) ?: 0xFF111217.toInt(),
+                surfaceContainer = monetColor(ctx, android.R.color.system_neutral1_800) ?: 0xFF1C1E26.toInt(),
+                surfaceContainerHigh = monetColor(ctx, android.R.color.system_neutral1_700) ?: 0xFF272A35.toInt(),
+                onSurface = monetColor(ctx, android.R.color.system_neutral1_50) ?: 0xFFE6E6F0.toInt(),
+                onSurfaceVariant = monetColor(ctx, android.R.color.system_neutral2_200) ?: 0xFFA6A9BA.toInt(),
+                primary = monetColor(ctx, android.R.color.system_accent1_200) ?: 0xFFBAC3FF.toInt(),
+                onPrimary = monetColor(ctx, android.R.color.system_accent1_800) ?: 0xFF1D2662.toInt(),
+                primaryContainer = monetColor(ctx, android.R.color.system_accent1_700) ?: 0xFF35407A.toInt(),
+                onPrimaryContainer = monetColor(ctx, android.R.color.system_accent1_100) ?: 0xFFE0E2FF.toInt(),
+                secondaryContainer = monetColor(ctx, android.R.color.system_accent2_700) ?: 0xFF2E3344.toInt(),
+                onSecondaryContainer = monetColor(ctx, android.R.color.system_accent2_100) ?: 0xFFD9DFF5.toInt(),
+                tertiaryContainer = monetColor(ctx, android.R.color.system_accent3_700) ?: 0xFF1E3A2F.toInt(),
+                onTertiaryContainer = monetColor(ctx, android.R.color.system_accent3_100) ?: 0xFFA6F0C6.toInt(),
+                errorContainer = 0xFF531D23.toInt(),
                 onErrorContainer = 0xFFFFB4AB.toInt(),
-                outlineVariant = 0xFF3D404F.toInt(),
+                outlineVariant = monetColor(ctx, android.R.color.system_neutral2_700) ?: 0xFF3D404F.toInt(),
                 ripple = 0x33FFFFFF,
             )
         } else {
             Palette(
                 dark = false,
-                surface = 0xFFFBF8FF.toInt(),
-                surfaceContainer = 0xFFF0EEF8.toInt(),
-                surfaceContainerHigh = 0xFFE5E2F0.toInt(),
-                onSurface = 0xFF1A1B23.toInt(),
-                onSurfaceVariant = 0xFF5A5D6E.toInt(),
-                primary = dynAccentPrimary ?: 0xFF4655A8.toInt(),
+                surface = monetColor(ctx, android.R.color.system_neutral1_10) ?: 0xFFFBF8FF.toInt(),
+                surfaceContainer = monetColor(ctx, android.R.color.system_neutral1_50) ?: 0xFFF0EEF8.toInt(),
+                surfaceContainerHigh = monetColor(ctx, android.R.color.system_neutral1_100) ?: 0xFFE5E2F0.toInt(),
+                onSurface = monetColor(ctx, android.R.color.system_neutral1_900) ?: 0xFF1A1B23.toInt(),
+                onSurfaceVariant = monetColor(ctx, android.R.color.system_neutral2_700) ?: 0xFF5A5D6E.toInt(),
+                primary = monetColor(ctx, android.R.color.system_accent1_600) ?: 0xFF4655A8.toInt(),
                 onPrimary = Color.WHITE,
-                primaryContainer = dynPrimaryContainer ?: 0xFFDEE0FF.toInt(),
-                onPrimaryContainer = 0xFF06155E.toInt(),
-                secondaryContainer = 0xFFE2E3F2.toInt(),
-                onSecondaryContainer = 0xFF1D1F2D.toInt(),
-                tertiaryContainer = 0xFFCBEFD8.toInt(),
-                onTertiaryContainer = 0xFF0B3822.toInt(),
+                primaryContainer = monetColor(ctx, android.R.color.system_accent1_100) ?: 0xFFDEE0FF.toInt(),
+                onPrimaryContainer = monetColor(ctx, android.R.color.system_accent1_900) ?: 0xFF06155E.toInt(),
+                secondaryContainer = monetColor(ctx, android.R.color.system_accent2_100) ?: 0xFFE2E3F2.toInt(),
+                onSecondaryContainer = monetColor(ctx, android.R.color.system_accent2_900) ?: 0xFF1D1F2D.toInt(),
+                tertiaryContainer = monetColor(ctx, android.R.color.system_accent3_100) ?: 0xFFCBEFD8.toInt(),
+                onTertiaryContainer = monetColor(ctx, android.R.color.system_accent3_900) ?: 0xFF0B3822.toInt(),
                 errorContainer = 0xFFFFDAD6.toInt(),
                 onErrorContainer = 0xFF410002.toInt(),
-                outlineVariant = 0xFFC8C7D4.toInt(),
+                outlineVariant = monetColor(ctx, android.R.color.system_neutral2_200) ?: 0xFFC8C7D4.toInt(),
                 ripple = 0x22000000,
             )
         }
@@ -136,6 +139,104 @@ object M3Ui {
         }
     }
 
+    /**
+     * Material 3 Expressive segmented list item background: outer corners `24dp`, inner corners `4dp`
+     * (matching Android 16 / Pixel M3 Expressive grouped settings cards).
+     */
+    fun segmentedItemBg(
+        ctx: Context,
+        index: Int,
+        count: Int,
+        fillColor: Int,
+        rippleColor: Int? = null,
+    ): Drawable {
+        val outer = px(ctx, 24).toFloat()
+        val inner = px(ctx, 4).toFloat()
+        val topR = if (index == 0) outer else inner
+        val botR = if (index == count - 1) outer else inner
+        val radii = floatArrayOf(topR, topR, topR, topR, botR, botR, botR, botR)
+        val shape = GradientDrawable().apply {
+            setColor(fillColor)
+            cornerRadii = radii
+        }
+        return if (rippleColor != null) {
+            val mask = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadii = radii
+            }
+            RippleDrawable(ColorStateList.valueOf(rippleColor), shape, mask)
+        } else {
+            shape
+        }
+    }
+
+    /**
+     * Genuine Material 3 Expressive Switch (52dp x 32dp pill track, 16dp -> 24dp morphing thumb
+     * with checkmark and spring OvershootInterpolator).
+     */
+    fun createExpressiveSwitch(
+        ctx: Context,
+        pal: Palette,
+        initialChecked: Boolean,
+        onCheckedChange: (Boolean) -> Unit,
+    ): android.widget.FrameLayout {
+        var checked = initialChecked
+        val w = px(ctx, 52)
+        val h = px(ctx, 32)
+        val thumbOff = px(ctx, 16)
+        val thumbOn = px(ctx, 24)
+        val padOff = px(ctx, 8)
+        val padOn = w - thumbOn - px(ctx, 4)
+
+        val track = android.widget.FrameLayout(ctx).apply {
+            layoutParams = ViewGroup.LayoutParams(w, h)
+            isClickable = true
+            isFocusable = true
+        }
+        val thumb = TextView(ctx).apply {
+            gravity = Gravity.CENTER
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        track.addView(thumb)
+
+        fun render(animate: Boolean) {
+            track.background = roundedBg(
+                fillColor = if (checked) pal.primary else pal.surfaceContainerHigh,
+                radiusPx = h / 2f,
+                strokeColor = if (checked) 0 else pal.outlineVariant,
+                strokeWidthPx = if (checked) 0 else px(ctx, 2),
+            )
+            val targetSize = if (checked) thumbOn else thumbOff
+            val targetX = if (checked) padOn.toFloat() else padOff.toFloat()
+            val targetY = (h - targetSize) / 2f
+            thumb.text = if (checked) "✓" else ""
+            thumb.setTextColor(pal.primary)
+            thumb.background = roundedBg(
+                fillColor = if (checked) pal.onPrimary else pal.onSurfaceVariant,
+                radiusPx = targetSize / 2f,
+            )
+            val lp = thumb.layoutParams as android.widget.FrameLayout.LayoutParams
+            lp.width = targetSize
+            lp.height = targetSize
+            thumb.layoutParams = lp
+            if (animate) {
+                thumb.animate().x(targetX).y(targetY).setDuration(200).setInterpolator(OvershootInterpolator(1.3f)).start()
+            } else {
+                thumb.x = targetX
+                thumb.y = targetY
+            }
+        }
+
+        render(animate = false)
+        track.setOnClickListener {
+            checked = !checked
+            render(animate = true)
+            onCheckedChange(checked)
+        }
+        return track
+    }
+
     fun clipRounded(view: View, radiusPx: Float) {
         view.clipToOutline = true
         view.outlineProvider = object : ViewOutlineProvider() {
@@ -145,41 +246,54 @@ object M3Ui {
         }
     }
 
+    /** Expressive M3 spring-like press feedback (scale down on touch, overshoot back). */
+    fun applyExpressivePress(view: View) {
+        view.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(180).setInterpolator(OvershootInterpolator(1.6f)).start()
+            }
+            false
+        }
+    }
+
     /**
-     * Expressive M3 squircle overlay icon button (16dp rounded container, tonal surface,
-     * subtle 1dp outline, elevation, and ripple feedback) for hooked camera/viewer overlays.
+     * Expressive M3 squircle overlay icon button (16dp rounded container, Monet tonal surface,
+     * subtle 1dp outline, elevation, ripple, and spring press feedback).
      */
     fun expressiveOverlayIconButton(
         ctx: Context,
         iconRes: Int,
         tagName: String? = null,
-        containerColor: Int = 0xCC1C1E26.toInt(),
-        iconColor: Int = 0xFFE6E6F0.toInt(),
-        strokeColor: Int = 0x55FFFFFF,
+        containerColor: Int? = null,
+        iconColor: Int? = null,
+        strokeColor: Int? = null,
         onClick: () -> Unit,
     ): ImageButton {
+        val pal = palette(ctx, dark = true)
         val pad = px(ctx, 10)
         val radius = px(ctx, 16).toFloat()
         return ImageButton(ctx).apply {
             if (tagName != null) tag = tagName
             setImageResource(iconRes)
-            setColorFilter(iconColor)
+            setColorFilter(iconColor ?: pal.onSurface)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = roundedBg(
-                fillColor = containerColor,
+                fillColor = containerColor ?: withAlpha(pal.surfaceContainer, 0xCC),
                 radiusPx = radius,
-                strokeColor = strokeColor,
+                strokeColor = strokeColor ?: withAlpha(pal.outlineVariant, 0xAA),
                 strokeWidthPx = px(ctx, 1),
-                rippleColor = 0x44FFFFFF,
+                rippleColor = pal.ripple,
             )
             elevation = px(ctx, 6).toFloat()
             setPadding(pad, pad, pad, pad)
+            applyExpressivePress(this)
             setOnClickListener { onClick() }
         }
     }
 
-    /** Expressive pill action label/button helper. */
-    fun pillTextStyle(view: android.widget.TextView, bgColor: Int, textColor: Int, strokeColor: Int = 0) {
+    fun pillTextStyle(view: TextView, bgColor: Int, textColor: Int, strokeColor: Int = 0) {
         val ctx = view.context
         view.setTextColor(textColor)
         view.gravity = Gravity.CENTER
@@ -190,5 +304,203 @@ object M3Ui {
             strokeWidthPx = if (strokeColor != 0) px(ctx, 1) else 0,
             rippleColor = 0x33FFFFFF,
         )
+        applyExpressivePress(view)
+    }
+
+    fun withAlpha(color: Int, alpha: Int): Int =
+        (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
+
+    /**
+     * Shows a Material 3 Expressive dialog (`28dp` rounded `surfaceContainer`, Monet colors,
+     * full-pill action buttons, and spring entrance animation) instead of stock `AlertDialog`.
+     */
+    fun showExpressiveDialog(
+        ctx: Context,
+        title: String,
+        message: String? = null,
+        positiveText: String? = null,
+        destructive: Boolean = false,
+        onPositive: (() -> Unit)? = null,
+        negativeText: String? = "Cancel",
+        onNegative: (() -> Unit)? = null,
+        dark: Boolean = true,
+    ): Dialog {
+        val pal = palette(ctx, dark)
+        val dialog = Dialog(ctx).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(pal.surfaceContainer, px(ctx, 28).toFloat(), pal.outlineVariant, 1)
+            elevation = px(ctx, 12).toFloat()
+            setPadding(px(ctx, 24), px(ctx, 24), px(ctx, 24), px(ctx, 20))
+        }
+
+        card.addView(TextView(ctx).apply {
+            text = title
+            textSize = 20f
+            setTextColor(pal.onSurface)
+            setTypeface(typeface, Typeface.BOLD)
+            letterSpacing = -0.01f
+        })
+
+        if (!message.isNullOrBlank()) {
+            card.addView(TextView(ctx).apply {
+                text = message
+                textSize = 14f
+                setTextColor(pal.onSurfaceVariant)
+                setPadding(0, px(ctx, 10), 0, 0)
+            })
+        }
+
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, px(ctx, 22), 0, 0)
+        }
+
+        if (negativeText != null) {
+            val negBtn = TextView(ctx).apply {
+                text = negativeText
+                textSize = 13.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
+                pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+                setOnClickListener {
+                    dialog.dismiss()
+                    onNegative?.invoke()
+                }
+            }
+            btnRow.addView(negBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (positiveText != null) marginEnd = px(ctx, 10)
+            })
+        }
+
+        if (positiveText != null) {
+            val posBg = if (destructive) pal.errorContainer else pal.primary
+            val posFg = if (destructive) pal.onErrorContainer else pal.onPrimary
+            val posBtn = TextView(ctx).apply {
+                text = positiveText
+                textSize = 13.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(px(ctx, 20), px(ctx, 10), px(ctx, 20), px(ctx, 10))
+                pillTextStyle(this, posBg, posFg)
+                setOnClickListener {
+                    dialog.dismiss()
+                    onPositive?.invoke()
+                }
+            }
+            btnRow.addView(posBtn)
+        }
+
+        card.addView(btnRow)
+        dialog.setContentView(card)
+        dialog.window?.setLayout(
+            (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        card.alpha = 0f
+        card.scaleX = 0.92f
+        card.scaleY = 0.92f
+        dialog.show()
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(1.1f)).start()
+        return dialog
+    }
+
+    /**
+     * Shows a Material 3 Expressive single-choice list dialog with rounded pill items (`16dp`)
+     * and Monet selection highlights.
+     */
+    fun showExpressiveChoiceDialog(
+        ctx: Context,
+        title: String,
+        items: List<String>,
+        selectedIndex: Int,
+        onSelect: (Int) -> Unit,
+        dark: Boolean = true,
+    ): Dialog {
+        val pal = palette(ctx, dark)
+        val dialog = Dialog(ctx).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(pal.surfaceContainer, px(ctx, 28).toFloat(), pal.outlineVariant, 1)
+            elevation = px(ctx, 12).toFloat()
+            setPadding(px(ctx, 20), px(ctx, 22), px(ctx, 20), px(ctx, 16))
+        }
+
+        card.addView(TextView(ctx).apply {
+            text = title
+            textSize = 20f
+            setTextColor(pal.onSurface)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(ctx, 4), 0, px(ctx, 4), px(ctx, 12))
+        })
+
+        val listCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        items.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            val row = TextView(ctx).apply {
+                text = if (selected) "✓  $label" else label
+                textSize = 14f
+                setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (selected) pal.onPrimaryContainer else pal.onSurface)
+                setPadding(px(ctx, 16), px(ctx, 12), px(ctx, 16), px(ctx, 12))
+                background = roundedBg(
+                    fillColor = if (selected) pal.primaryContainer else pal.surfaceContainerHigh,
+                    radiusPx = px(ctx, 16).toFloat(),
+                    rippleColor = pal.ripple,
+                )
+                applyExpressivePress(this)
+                setOnClickListener {
+                    dialog.dismiss()
+                    onSelect(idx)
+                }
+            }
+            listCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = px(ctx, 6)
+            })
+        }
+
+        val scroll = ScrollView(ctx).apply {
+            isVerticalScrollBarEnabled = false
+            addView(listCol)
+        }
+        val maxH = (ctx.resources.displayMetrics.heightPixels * 0.55f).toInt()
+        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            height = minOf(maxH, ViewGroup.LayoutParams.WRAP_CONTENT)
+        })
+
+        val cancelBtn = TextView(ctx).apply {
+            text = "Cancel"
+            textSize = 13.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
+            pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+            setOnClickListener { dialog.dismiss() }
+        }
+        val footer = LinearLayout(ctx).apply {
+            gravity = Gravity.END
+            setPadding(0, px(ctx, 10), 0, 0)
+            addView(cancelBtn)
+        }
+        card.addView(footer)
+
+        dialog.setContentView(card)
+        dialog.window?.setLayout(
+            (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        card.alpha = 0f
+        card.scaleX = 0.92f
+        card.scaleY = 0.92f
+        dialog.show()
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(1.1f)).start()
+        return dialog
     }
 }
