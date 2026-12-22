@@ -76,4 +76,11 @@ object HookPrefs {
     } catch (_: Throwable) {
         def
     }
+
+    fun long(key: String, def: Long = 0L): Long = try {
+        xprefs.reload()
+        xprefs.getLong(key, def)
+    } catch (_: Throwable) {
+        def
+    }
 }

@@ -195,14 +195,19 @@ object InstantsVault {
         entries.sortedByDescending { it.savedAt }
     }
 
-    fun deleteEntry(ctx: Context, id: String) = synchronized(lock) {
+    fun deleteEntry(ctx: Context, id: String) = deleteEntries(ctx, listOf(id))
+
+    fun deleteEntries(ctx: Context, ids: Collection<String>) = synchronized(lock) {
+        if (ids.isEmpty()) return@synchronized
+        val idSet = ids.toHashSet()
         val dir = vaultDir(ctx)
         val current = readIndexLocked(dir)
-        val removed = current.filter { it.id == id }
-        for (e in removed) {
-            try { File(dir, e.fileName).delete() } catch (_: Throwable) {}
+        for (e in current) {
+            if (e.id in idSet) {
+                try { File(dir, e.fileName).delete() } catch (_: Throwable) {}
+            }
         }
-        writeIndexLocked(dir, current.filter { it.id != id })
+        writeIndexLocked(dir, current.filter { it.id !in idSet })
     }
 
     fun clearAll(ctx: Context) = synchronized(lock) {

@@ -263,7 +263,7 @@ class SettingsActivity : Activity() {
                         val label = Prefs.TARGET_APPS[pkg] ?: pkg
                         val stoppedByRoot = forceStopPackage(pkg)
                         if (!stoppedByRoot) {
-                            sendHookForceStop(pkg)
+                            sendHookForceStop(prefs, pkg)
                             try { Thread.sleep(350) } catch (_: Throwable) {}
                         }
                         restarted.add(label)
@@ -314,7 +314,7 @@ class SettingsActivity : Activity() {
                     val stopped = ArrayList<String>()
                     for ((pkg, label) in Prefs.TARGET_APPS) {
                         if (!forceStopPackage(pkg)) {
-                            sendHookForceStop(pkg)
+                            sendHookForceStop(prefs, pkg)
                         }
                         stopped.add(label)
                         for (t in Prefs.TWEAKS) {
@@ -360,7 +360,10 @@ class SettingsActivity : Activity() {
         false
     }
 
-    private fun sendHookForceStop(pkg: String) {
+    private fun sendHookForceStop(prefs: SharedPreferences, pkg: String) {
+        try {
+            prefs.edit().putLong("kill_at_$pkg", System.currentTimeMillis()).commit()
+        } catch (_: Throwable) {}
         try {
             sendBroadcast(Intent(HookEntry.ACTION_FORCE_STOP).setPackage(pkg))
         } catch (_: Throwable) {}

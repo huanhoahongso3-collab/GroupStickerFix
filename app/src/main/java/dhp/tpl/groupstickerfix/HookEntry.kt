@@ -1,6 +1,8 @@
 package dhp.tpl.groupstickerfix
 
+import android.app.Activity
 import android.app.Application
+import android.app.Instrumentation
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,6 +23,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
     }
 
     private var modulePath = ""
+    private val procStartMs = System.currentTimeMillis()
     @Volatile
     private var receiverRegistered = false
 
@@ -63,11 +66,12 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
         receiverRegistered = true
         try {
             XposedHelpers.findAndHookMethod(
+                Instrumentation::class.java,
+                "callApplicationOnCreate",
                 Application::class.java,
-                "onCreate",
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        val app = param.thisObject as? Application ?: return
+                        val app = param.args.getOrNull(0) as? Application ?: return
                         if (app.packageName != pkg) return
                         try {
                             val receiver = object : BroadcastReceiver() {
@@ -86,6 +90,21 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                             }
                         } catch (t: Throwable) {
                             XposedBridge.log("${Resolver.TAG}: registerForceStopReceiver failed: $t")
+                        }
+                    }
+                },
+            )
+        } catch (_: Throwable) {}
+        try {
+            XposedHelpers.findAndHookMethod(
+                Activity::class.java,
+                "onResume",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (HookPrefs.long("kill_at_$pkg", 0L) > procStartMs) {
+                            XposedBridge.log("${Resolver.TAG}: force-stopping $pkg via HookPrefs kill signal")
+                            Process.killProcess(Process.myPid())
+                            exitProcess(0)
                         }
                     }
                 },
