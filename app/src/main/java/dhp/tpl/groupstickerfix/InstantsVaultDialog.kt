@@ -314,7 +314,7 @@ object InstantsVaultDialog {
                                         val idSet = ids.toHashSet()
                                         allEntries.removeAll { it.id in idSet }
                                         entries.clear()
-                                        applyFilter(if (allEntries.isEmpty()) null else sender)
+                                        applyFilter(null)
                                         Toast.makeText(ctx, tr("Deleted $personCount item(s)", "Đã xóa $personCount mục"), Toast.LENGTH_SHORT).show()
                                     },
                                 )
@@ -663,10 +663,14 @@ object InstantsVaultDialog {
                 } else {
                     showFullScreen(ctx, allEntries, entries, pos) { deletedId ->
                         if (deletedId != null) allEntries.removeAll { it.id == deletedId }
-                        updateSubtitle()
-                        updateEmptyState()
-                        updateExportLabels()
-                        adapter.notifyDataSetChanged()
+                        if (selectedSender != null && entries.isEmpty()) {
+                            applyFilter(null)
+                        } else {
+                            updateSubtitle()
+                            updateEmptyState()
+                            updateExportLabels()
+                            adapter.notifyDataSetChanged()
+                        }
                     }
                 }
             }
@@ -733,7 +737,7 @@ object InstantsVaultDialog {
                         allEntries.removeAll { it.id in idSet }
                         entries.removeAll { it.id in idSet }
                         exitSelectionMode()
-                        if (allEntries.isEmpty() && selectedSender != null) {
+                        if (selectedSender != null && entries.isEmpty()) {
                             applyFilter(null)
                         } else {
                             updateSubtitle()
