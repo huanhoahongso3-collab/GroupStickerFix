@@ -254,7 +254,7 @@ object InstantsVaultDialog {
         }
 
         clearBtn = TextView(ctx).apply {
-            text = tr("Clear", "Xóa")
+            text = tr("Clear all", "Xóa tất cả")
             textSize = 12.5f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(12), px(7), px(12), px(7))
@@ -772,7 +772,25 @@ object InstantsVaultDialog {
             }
         }
         dialog.setContentView(frameRoot)
+        frameRoot.setOnApplyWindowInsetsListener { _, insets ->
+            val (topInset, botInset, leftInset, rightInset) = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val sb = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+                listOf(sb.top, sb.bottom, sb.left, sb.right)
+            } else {
+                @Suppress("DEPRECATION")
+                listOf(insets.systemWindowInsetTop, insets.systemWindowInsetBottom, insets.systemWindowInsetLeft, insets.systemWindowInsetRight)
+            }
+            root.setPadding(leftInset, topInset, rightInset, botInset)
+            (selectionDock.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.bottomMargin = px(20) + botInset
+                lp.leftMargin = px(16) + leftInset
+                lp.rightMargin = px(16) + rightInset
+                selectionDock.layoutParams = lp
+            }
+            insets
+        }
         dialog.show()
+        frameRoot.requestApplyInsets()
         M3Ui.applySystemBars(dialog.window, pal.surface, dark)
     }
 
