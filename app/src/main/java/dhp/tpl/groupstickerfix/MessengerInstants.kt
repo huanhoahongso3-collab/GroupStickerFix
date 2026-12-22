@@ -1821,34 +1821,27 @@ object MessengerInstants {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val btn = ImageButton(ctx).apply {
-            tag = viewTag
-            setImageResource(android.R.drawable.stat_sys_download)
-            setColorFilter(Color.WHITE)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x99000000.toInt())
+        val btn = M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = android.R.drawable.stat_sys_download,
+            tagName = viewTag,
+        ) {
+            val url = try {
+                urlProvider()
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: urlProvider threw: $t")
+                null
             }
-            setPadding(px(10), px(10), px(10), px(10))
-            setOnClickListener {
-                val url = try {
-                    urlProvider()
-                } catch (t: Throwable) {
-                    XposedBridge.log("${Resolver.TAG}: urlProvider threw: $t")
-                    null
-                }
-                val bmp = if (url == null) bitmapProvider() else null
-                if (url == null && bmp == null) {
-                    Toast.makeText(ctx, "No media found yet", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                Toast.makeText(ctx, "Downloading...", Toast.LENGTH_SHORT).show()
-                if (url != null) {
-                    downloadAndSave(ctx.applicationContext, url)
-                } else if (bmp != null) {
-                    saveBitmap(ctx.applicationContext, bmp)
-                }
+            val bmp = if (url == null) bitmapProvider() else null
+            if (url == null && bmp == null) {
+                Toast.makeText(ctx, "No media found yet", Toast.LENGTH_SHORT).show()
+                return@expressiveOverlayIconButton
+            }
+            Toast.makeText(ctx, "Downloading...", Toast.LENGTH_SHORT).show()
+            if (url != null) {
+                downloadAndSave(ctx.applicationContext, url)
+            } else if (bmp != null) {
+                saveBitmap(ctx.applicationContext, bmp)
             }
         }
 
@@ -1864,24 +1857,17 @@ object MessengerInstants {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val btn = ImageButton(ctx).apply {
-            tag = VAULT_BTN_TAG
-            setImageResource(android.R.drawable.ic_menu_recent_history)
-            setColorFilter(Color.WHITE)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x99000000.toInt())
-            }
-            setPadding(px(10), px(10), px(10), px(10))
-            setOnClickListener {
-                try {
-                    beforeOpen?.invoke()
-                    InstantsVaultDialog.show(ctx)
-                } catch (t: Throwable) {
-                    XposedBridge.log("${Resolver.TAG}: InstantsVaultDialog failed: $t")
-                    Toast.makeText(ctx, "Vault error: ${t.message}", Toast.LENGTH_SHORT).show()
-                }
+        val btn = M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = android.R.drawable.ic_menu_recent_history,
+            tagName = VAULT_BTN_TAG,
+        ) {
+            try {
+                beforeOpen?.invoke()
+                InstantsVaultDialog.show(ctx)
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: InstantsVaultDialog failed: $t")
+                Toast.makeText(ctx, "Vault error: ${t.message}", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -1901,41 +1887,34 @@ object MessengerInstants {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val btn = ImageButton(ctx).apply {
-            tag = UPLOAD_BTN_TAG
-            setImageResource(android.R.drawable.ic_menu_gallery)
-            setColorFilter(Color.WHITE)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x99000000.toInt())
-            }
-            setPadding(px(10), px(10), px(10), px(10))
-            setOnClickListener {
-                try {
-                    captureCurrentCaption()
-                    val act = findActivity(ctx)
-                    val intent = if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) {
-                        Intent(Intent.ACTION_GET_CONTENT).apply {
-                            type = "*/*"
-                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                        }
-                    } else {
-                        Intent(Intent.ACTION_GET_CONTENT).apply {
-                            type = "image/*"
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                        }
+        val btn = M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = android.R.drawable.ic_menu_gallery,
+            tagName = UPLOAD_BTN_TAG,
+        ) {
+            try {
+                captureCurrentCaption()
+                val act = findActivity(ctx)
+                val intent = if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)) {
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                        addCategory(Intent.CATEGORY_OPENABLE)
                     }
-                    if (act != null) {
-                        act.startActivityForResult(intent, REQ_PICK_INSTANT)
-                    } else {
-                        Toast.makeText(ctx, "No Activity context", Toast.LENGTH_SHORT).show()
+                } else {
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "image/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
                     }
-                } catch (t: Throwable) {
-                    XposedBridge.log("${Resolver.TAG}: Instant gallery launch failed: $t")
-                    Toast.makeText(ctx, "Failed to open gallery: ${t.message}", Toast.LENGTH_SHORT).show()
                 }
+                if (act != null) {
+                    act.startActivityForResult(intent, REQ_PICK_INSTANT)
+                } else {
+                    Toast.makeText(ctx, "No Activity context", Toast.LENGTH_SHORT).show()
+                }
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: Instant gallery launch failed: $t")
+                Toast.makeText(ctx, "Failed to open gallery: ${t.message}", Toast.LENGTH_SHORT).show()
             }
         }
 

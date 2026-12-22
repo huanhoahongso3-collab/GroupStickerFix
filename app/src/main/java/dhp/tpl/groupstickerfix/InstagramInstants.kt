@@ -1469,22 +1469,13 @@ object InstagramInstants {
         }
     }
 
-    private fun makeCircleButton(ctx: Context, tagName: String, iconRes: Int, onClick: () -> Unit): ImageButton {
-        val dp = ctx.resources.displayMetrics.density
-        val pad = (10 * dp).toInt()
-        return ImageButton(ctx).apply {
-            tag = tagName
-            setImageResource(iconRes)
-            setColorFilter(Color.WHITE)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x99000000.toInt())
-            }
-            setPadding(pad, pad, pad, pad)
-            setOnClickListener { onClick() }
-        }
-    }
+    private fun makeCircleButton(ctx: Context, tagName: String, iconRes: Int, onClick: () -> Unit): ImageButton =
+        M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = iconRes,
+            tagName = tagName,
+            onClick = onClick,
+        )
 
     private fun removeTag(root: ViewGroup, tagName: String) {
         val existing = root.findViewWithTag<View>(tagName) ?: return

@@ -257,18 +257,15 @@ object MessengerNotes {
             if (resId > 0) ctx.resources.getDimensionPixelSize(resId) else dp(28f)
         }
 
+        val pal = M3Ui.palette(ctx, dark = true)
         val btn = TextView(ctx).apply {
             tag = BTN_TAG
             text = if (urls.size > 1) "Save Photos (${urls.size})" else "Save Photo"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
-            background = GradientDrawable().apply {
-                setColor(0xDD1C1E21.toInt())
-                cornerRadius = dp(18f).toFloat()
-                setStroke(dp(1f), 0x66FFFFFF)
-            }
-            elevation = dp(24f).toFloat()
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+            elevation = dp(12f).toFloat()
             isClickable = true
             isFocusable = true
         }

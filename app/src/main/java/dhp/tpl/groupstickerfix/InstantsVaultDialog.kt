@@ -5,9 +5,7 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
@@ -19,6 +17,7 @@ import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.GridView
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -32,8 +31,9 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * In-Messenger Mod Vault UI: 3-column grid of all archived Instants (even if watched,
- * expired, or deleted), plus a full-screen card-style viewer with Save to Gallery and Delete.
+ * In-App Material 3 Expressive Mod Vault UI: 3-column rounded-card grid of archived Instants
+ * (even if watched, expired, or deleted), with person filter, Export Person / Export All,
+ * and a full-screen viewer with floating tonal controls.
  */
 object InstantsVaultDialog {
     private val thumbExec = Executors.newFixedThreadPool(2)
@@ -41,8 +41,8 @@ object InstantsVaultDialog {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun show(ctx: Context) {
-        val dp = ctx.resources.displayMetrics.density
-        fun px(v: Int) = (v * dp).toInt()
+        val pal = M3Ui.palette(ctx, dark = true)
+        fun px(v: Int) = M3Ui.px(ctx, v)
 
         val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val allEntries = InstantsVault.listEntries(ctx).toMutableList()
@@ -51,15 +51,15 @@ object InstantsVaultDialog {
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF101010.toInt())
+            setBackgroundColor(pal.surface)
         }
 
-        // Top bar
+        // Expressive Top App Bar
         val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(16), px(40), px(12), px(12))
-            setBackgroundColor(0xFF181818.toInt())
+            setPadding(px(16), px(40), px(14), px(10))
+            setBackgroundColor(pal.surface)
         }
 
         val titleCol = LinearLayout(ctx).apply {
@@ -68,20 +68,22 @@ object InstantsVaultDialog {
         }
         val titleTv = TextView(ctx).apply {
             text = "Instants Vault"
-            textSize = 18f
-            setTextColor(Color.WHITE)
+            textSize = 21f
+            setTextColor(pal.onSurface)
             setTypeface(typeface, Typeface.BOLD)
+            letterSpacing = -0.01f
         }
         val subTv = TextView(ctx).apply {
-            textSize = 12f
-            setTextColor(0xAAFFFFFF.toInt())
+            textSize = 12.5f
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(0, px(2), 0, 0)
         }
         titleCol.addView(titleTv)
         titleCol.addView(subTv)
 
         fun updateSubtitle() {
             val totalMb = entries.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
-            val suffix = if (selectedSender != null) " (filtered from ${allEntries.size})" else ""
+            val suffix = if (selectedSender != null) " · filtered from ${allEntries.size}" else ""
             subTv.text = String.format(Locale.US, "%d saved · %.1f MB%s", entries.size, totalMb, suffix)
         }
         updateSubtitle()
@@ -89,7 +91,7 @@ object InstantsVaultDialog {
         val emptyTv = TextView(ctx).apply {
             text = "No archived Instants yet.\nViewed or received Instants will be saved here automatically."
             textSize = 14f
-            setTextColor(0x99FFFFFF.toInt())
+            setTextColor(pal.onSurfaceVariant)
             gravity = Gravity.CENTER
             setPadding(px(32), px(64), px(32), px(64))
             visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
@@ -133,6 +135,11 @@ object InstantsVaultDialog {
                 "" -> "Filter: Unknown ▾"
                 else -> "Filter: $sender ▾"
             }
+            if (sender == null) {
+                M3Ui.pillTextStyle(filterBtn, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+            } else {
+                M3Ui.pillTextStyle(filterBtn, pal.secondaryContainer, pal.onSecondaryContainer)
+            }
             updateSubtitle()
             updateEmptyState()
             updateExportLabels()
@@ -141,9 +148,10 @@ object InstantsVaultDialog {
 
         val clearBtn = TextView(ctx).apply {
             text = "Clear all"
-            textSize = 13f
-            setTextColor(0xFFFF6B6B.toInt())
-            setPadding(px(12), px(8), px(12), px(8))
+            textSize = 12.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(12), px(7), px(12), px(7))
+            M3Ui.pillTextStyle(this, pal.errorContainer, pal.onErrorContainer)
             setOnClickListener {
                 if (allEntries.isEmpty()) return@setOnClickListener
                 AlertDialog.Builder(ctx)
@@ -163,35 +171,34 @@ object InstantsVaultDialog {
             }
         }
 
-        val closeBtn = ImageButton(ctx).apply {
-            setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
-            setColorFilter(Color.WHITE)
-            setBackgroundColor(Color.TRANSPARENT)
-            setPadding(px(8), px(8), px(8), px(8))
-            setOnClickListener { dialog.dismiss() }
-        }
+        val closeBtn = M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = android.R.drawable.ic_menu_close_clear_cancel,
+            containerColor = pal.surfaceContainerHigh,
+            iconColor = pal.onSurface,
+            strokeColor = pal.outlineVariant,
+        ) { dialog.dismiss() }
 
         header.addView(titleCol)
-        header.addView(clearBtn)
-        header.addView(closeBtn)
+        header.addView(clearBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
+        header.addView(closeBtn, LinearLayout.LayoutParams(px(40), px(40)))
         root.addView(header)
 
-        // Filter + Export All bar
+        // Expressive Filter + Export Action Strip
         val actionBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(16), px(6), px(16), px(10))
-            setBackgroundColor(0xFF141414.toInt())
+            setPadding(px(16), px(4), px(16), px(12))
+            setBackgroundColor(pal.surface)
         }
         filterBtn = TextView(ctx).apply {
             text = "Filter: All ▾"
             textSize = 13f
-            setTextColor(Color.WHITE)
-            setPadding(px(12), px(6), px(12), px(6))
-            background = GradientDrawable().apply {
-                cornerRadius = px(16).toFloat()
-                setColor(0xFF282828.toInt())
-            }
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(14), px(8), px(14), px(8))
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
             setOnClickListener {
                 val counts = LinkedHashMap<String, Int>()
                 var unknownCount = 0
@@ -226,12 +233,9 @@ object InstantsVaultDialog {
         }
         exportFilteredBtn = TextView(ctx).apply {
             textSize = 13f
-            setTextColor(0xFF81C784.toInt())
-            setPadding(px(12), px(6), px(12), px(6))
-            background = GradientDrawable().apply {
-                cornerRadius = px(16).toFloat()
-                setColor(0xFF1F2D22.toInt())
-            }
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(14), px(8), px(14), px(8))
+            M3Ui.pillTextStyle(this, pal.tertiaryContainer, pal.onTertiaryContainer)
             visibility = View.GONE
             setOnClickListener {
                 if (entries.isEmpty()) {
@@ -257,12 +261,9 @@ object InstantsVaultDialog {
         exportAllBtn = TextView(ctx).apply {
             text = "Export all (${allEntries.size})"
             textSize = 13f
-            setTextColor(0xFF64B5F6.toInt())
-            setPadding(px(12), px(6), px(12), px(6))
-            background = GradientDrawable().apply {
-                cornerRadius = px(16).toFloat()
-                setColor(0xFF202A36.toInt())
-            }
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(14), px(8), px(14), px(8))
+            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
             setOnClickListener {
                 if (allEntries.isEmpty()) {
                     Toast.makeText(ctx, "Nothing to export", Toast.LENGTH_SHORT).show()
@@ -279,16 +280,22 @@ object InstantsVaultDialog {
                     .show()
             }
         }
-        actionBar.addView(filterBtn)
-        actionBar.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        actionBar.addView(filterBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
         actionBar.addView(exportFilteredBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = px(6)
+            marginEnd = px(8)
         })
         actionBar.addView(exportAllBtn)
-        root.addView(actionBar)
+        val actionScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(actionBar)
+        }
+        root.addView(actionScroll)
 
         val dateFmt = SimpleDateFormat("MMM d", Locale.getDefault())
-        val cellSize = (ctx.resources.displayMetrics.widthPixels - px(16)) / 3
+        val cellSize = (ctx.resources.displayMetrics.widthPixels - px(24)) / 3
+        val cardRadius = px(18).toFloat()
 
         adapter = object : BaseAdapter() {
             override fun getCount(): Int = entries.size
@@ -299,7 +306,8 @@ object InstantsVaultDialog {
                 val entry = entries[position]
                 val cell = (convertView as? FrameLayout) ?: FrameLayout(ctx).apply {
                     layoutParams = ViewGroup.LayoutParams(cellSize, cellSize)
-                    setBackgroundColor(0xFF222222.toInt())
+                    background = M3Ui.roundedBg(pal.surfaceContainer, cardRadius, pal.outlineVariant, 1)
+                    M3Ui.clipRounded(this, cardRadius)
                     addView(
                         ImageView(ctx).apply {
                             tag = "img"
@@ -311,38 +319,37 @@ object InstantsVaultDialog {
                         TextView(ctx).apply {
                             tag = "badge"
                             text = "▶"
-                            textSize = 14f
-                            setTextColor(Color.WHITE)
-                            setPadding(px(6), px(2), px(6), px(2))
-                            background = GradientDrawable().apply {
-                                cornerRadius = px(8).toFloat()
-                                setColor(0x99000000.toInt())
-                            }
+                            textSize = 11f
+                            setTextColor(pal.onPrimaryContainer)
+                            setPadding(px(7), px(3), px(7), px(3))
+                            background = M3Ui.roundedBg(0xCC1C1E26.toInt(), px(999).toFloat(), 0x44FFFFFF, 1)
                         },
                         FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             Gravity.TOP or Gravity.END,
                         ).apply {
-                            topMargin = px(6)
-                            marginEnd = px(6)
+                            topMargin = px(8)
+                            marginEnd = px(8)
                         },
                     )
                     addView(
                         TextView(ctx).apply {
                             tag = "date"
                             textSize = 10f
-                            setTextColor(Color.WHITE)
-                            setPadding(px(6), px(2), px(6), px(2))
-                            setBackgroundColor(0x88000000.toInt())
+                            setTextColor(pal.onSurface)
+                            setTypeface(typeface, Typeface.BOLD)
+                            setPadding(px(8), px(3), px(8), px(3))
+                            background = M3Ui.roundedBg(0xBB111217.toInt(), px(999).toFloat())
                         },
                         FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             Gravity.BOTTOM or Gravity.START,
                         ).apply {
-                            bottomMargin = px(4)
-                            marginStart = px(4)
+                            bottomMargin = px(6)
+                            marginStart = px(6)
+                            marginEnd = px(6)
                         },
                     )
                 }
@@ -380,9 +387,9 @@ object InstantsVaultDialog {
 
         val grid = GridView(ctx).apply {
             numColumns = 3
-            horizontalSpacing = px(4)
-            verticalSpacing = px(4)
-            setPadding(px(4), px(4), px(4), px(16))
+            horizontalSpacing = px(6)
+            verticalSpacing = px(6)
+            setPadding(px(6), px(4), px(6), px(20))
             clipToPadding = false
             this.adapter = adapter
             setOnItemClickListener { _, _, pos, _ ->
@@ -411,13 +418,13 @@ object InstantsVaultDialog {
         startIndex: Int,
         onChanged: (deletedId: String?) -> Unit,
     ) {
-        val dp = ctx.resources.displayMetrics.density
-        fun px(v: Int) = (v * dp).toInt()
+        val pal = M3Ui.palette(ctx, dark = true)
+        fun px(v: Int) = M3Ui.px(ctx, v)
         val fullDateFmt = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
 
         var idx = startIndex
         val viewer = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        val root = FrameLayout(ctx).apply { setBackgroundColor(Color.BLACK) }
+        val root = FrameLayout(ctx).apply { setBackgroundColor(pal.surface) }
 
         val imageView = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -433,37 +440,35 @@ object InstantsVaultDialog {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER),
         )
 
-        // Top overlay bar: close + timestamp
+        // Expressive Top Overlay Bar
         val topBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(12), px(40), px(16), px(12))
-            setBackgroundColor(0x66000000)
+            setPadding(px(14), px(40), px(14), px(12))
+            setBackgroundColor(0x99111217.toInt())
         }
-        val backBtn = ImageButton(ctx).apply {
-            setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
-            setColorFilter(Color.WHITE)
-            setBackgroundColor(Color.TRANSPARENT)
-            setPadding(px(8), px(8), px(8), px(8))
-            setOnClickListener {
-                try { videoView.stopPlayback() } catch (_: Throwable) {}
-                viewer.dismiss()
-            }
+        val backBtn = M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = android.R.drawable.ic_menu_close_clear_cancel,
+            containerColor = pal.surfaceContainerHigh,
+            iconColor = pal.onSurface,
+            strokeColor = pal.outlineVariant,
+        ) {
+            try { videoView.stopPlayback() } catch (_: Throwable) {}
+            viewer.dismiss()
         }
         val infoTv = TextView(ctx).apply {
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            setPadding(px(8), 0, 0, 0)
+            textSize = 13.5f
+            setTextColor(pal.onSurface)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(12), 0, px(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val exportPersonBtn = TextView(ctx).apply {
             textSize = 12f
-            setTextColor(0xFF64B5F6.toInt())
-            setPadding(px(10), px(5), px(10), px(5))
-            background = GradientDrawable().apply {
-                cornerRadius = px(14).toFloat()
-                setColor(0x99202A36.toInt())
-            }
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(12), px(7), px(12), px(7))
+            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
             visibility = View.GONE
             setOnClickListener {
                 val e = entries.getOrNull(idx) ?: return@setOnClickListener
@@ -482,7 +487,7 @@ object InstantsVaultDialog {
                     .show()
             }
         }
-        topBar.addView(backBtn)
+        topBar.addView(backBtn, LinearLayout.LayoutParams(px(40), px(40)))
         topBar.addView(infoTv)
         topBar.addView(exportPersonBtn)
         root.addView(
@@ -490,34 +495,36 @@ object InstantsVaultDialog {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP),
         )
 
-        fun circleBtn(iconRes: Int, onClick: () -> Unit): ImageButton = ImageButton(ctx).apply {
-            setImageResource(iconRes)
-            setColorFilter(Color.WHITE)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x99000000.toInt())
-            }
-            setPadding(px(10), px(10), px(10), px(10))
-            setOnClickListener { onClick() }
-        }
-
-        // Bottom controls: Prev, Next, Save to Gallery, Delete
-        val bottomBar = LinearLayout(ctx).apply {
+        // Expressive Floating Bottom Toolbar Dock
+        val dock = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(16), px(12), px(16), px(36))
+            background = M3Ui.roundedBg(0xDD1C1E26.toInt(), px(28).toFloat(), pal.outlineVariant, 1)
+            elevation = px(8).toFloat()
+            setPadding(px(10), px(8), px(10), px(8))
         }
 
         lateinit var renderCurrent: () -> Unit
 
-        val prevBtn = circleBtn(android.R.drawable.ic_media_previous) {
+        val prevBtn = M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = android.R.drawable.ic_media_previous,
+            containerColor = pal.surfaceContainerHigh,
+            iconColor = pal.onSurface,
+            strokeColor = 0,
+        ) {
             if (idx > 0) {
                 idx--
                 renderCurrent()
             }
         }
-        val nextBtn = circleBtn(android.R.drawable.ic_media_next) {
+        val nextBtn = M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = android.R.drawable.ic_media_next,
+            containerColor = pal.surfaceContainerHigh,
+            iconColor = pal.onSurface,
+            strokeColor = 0,
+        ) {
             if (idx < entries.size - 1) {
                 idx++
                 renderCurrent()
@@ -526,18 +533,30 @@ object InstantsVaultDialog {
         val spacer = View(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
-        val saveBtn = circleBtn(android.R.drawable.stat_sys_download) {
-            val e = entries.getOrNull(idx) ?: return@circleBtn
+        val saveBtn = M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = android.R.drawable.stat_sys_download,
+            containerColor = pal.primaryContainer,
+            iconColor = pal.onPrimaryContainer,
+            strokeColor = 0,
+        ) {
+            val e = entries.getOrNull(idx) ?: return@expressiveOverlayIconButton
             val file = InstantsVault.fileFor(ctx, e)
             if (!file.exists()) {
                 Toast.makeText(ctx, "File missing", Toast.LENGTH_SHORT).show()
-                return@circleBtn
+                return@expressiveOverlayIconButton
             }
             Toast.makeText(ctx, "Saving to Gallery...", Toast.LENGTH_SHORT).show()
             InstantsVault.saveLocalFileToGallery(ctx.applicationContext, file, e.isVideo)
         }
-        val delBtn = circleBtn(android.R.drawable.ic_menu_delete) {
-            val e = entries.getOrNull(idx) ?: return@circleBtn
+        val delBtn = M3Ui.expressiveOverlayIconButton(
+            ctx = ctx,
+            iconRes = android.R.drawable.ic_menu_delete,
+            containerColor = pal.errorContainer,
+            iconColor = pal.onErrorContainer,
+            strokeColor = 0,
+        ) {
+            val e = entries.getOrNull(idx) ?: return@expressiveOverlayIconButton
             InstantsVault.deleteEntry(ctx, e.id)
             thumbCache.remove(e.id)
             entries.removeAt(idx)
@@ -553,15 +572,19 @@ object InstantsVaultDialog {
         }
 
         val btnSize = px(44)
-        bottomBar.addView(prevBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = px(10) })
-        bottomBar.addView(nextBtn, LinearLayout.LayoutParams(btnSize, btnSize))
-        bottomBar.addView(spacer)
-        bottomBar.addView(saveBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = px(10) })
-        bottomBar.addView(delBtn, LinearLayout.LayoutParams(btnSize, btnSize))
+        dock.addView(prevBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = px(8) })
+        dock.addView(nextBtn, LinearLayout.LayoutParams(btnSize, btnSize))
+        dock.addView(spacer)
+        dock.addView(saveBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = px(8) })
+        dock.addView(delBtn, LinearLayout.LayoutParams(btnSize, btnSize))
 
         root.addView(
-            bottomBar,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
+            dock,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+                leftMargin = px(16)
+                rightMargin = px(16)
+                bottomMargin = px(32)
+            },
         )
 
         renderCurrent = {

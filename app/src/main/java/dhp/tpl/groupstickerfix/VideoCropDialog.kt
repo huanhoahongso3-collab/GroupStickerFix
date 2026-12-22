@@ -75,24 +75,22 @@ object VideoCropDialog {
             setCanceledOnTouchOutside(false)
         }
 
+        val pal = M3Ui.palette(ctx, dark = true)
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(16), px(16), px(16), px(16))
-            background = GradientDrawable().apply {
-                setColor(0xFF141416.toInt())
-                cornerRadius = px(20).toFloat()
-            }
+            setPadding(px(18), px(18), px(18), px(18))
+            background = M3Ui.roundedBg(pal.surfaceContainer, px(28).toFloat(), pal.outlineVariant, 1)
         }
 
         val title = TextView(ctx).apply {
             text = "Crop & Rotate Video (1:1)"
-            setTextColor(Color.WHITE)
-            textSize = 17f
+            setTextColor(pal.onSurface)
+            textSize = 18f
             setTypeface(null, android.graphics.Typeface.BOLD)
         }
         val subtitle = TextView(ctx).apply {
-            setTextColor(0xFFAAAAAA.toInt())
-            textSize = 12f
+            setTextColor(pal.onSurfaceVariant)
+            textSize = 12.5f
             setPadding(0, px(4), 0, px(12))
         }
         fun updateSubtitle() {
@@ -252,31 +250,26 @@ object VideoCropDialog {
         }
         val rotateBtn = Button(ctx).apply {
             text = "↻ 90°"
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                setColor(0xFF2B2B30.toInt())
-                cornerRadius = px(20).toFloat()
-            }
-            setPadding(px(14), px(8), px(14), px(8))
+            isAllCaps = false
+            setTextColor(pal.onSecondaryContainer)
+            background = M3Ui.roundedBg(pal.secondaryContainer, px(999).toFloat(), rippleColor = pal.ripple)
+            setPadding(px(16), px(10), px(16), px(10))
         }
         val spacer = View(ctx)
         val cancelBtn = Button(ctx).apply {
             text = "Cancel"
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                setColor(0xFF2B2B30.toInt())
-                cornerRadius = px(20).toFloat()
-            }
-            setPadding(px(16), px(8), px(16), px(8))
+            isAllCaps = false
+            setTextColor(pal.onSurface)
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(999).toFloat(), pal.outlineVariant, 1, rippleColor = pal.ripple)
+            setPadding(px(16), px(10), px(16), px(10))
         }
         val cropBtn = Button(ctx).apply {
             text = "Crop & Use"
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                setColor(0xFF0095F6.toInt())
-                cornerRadius = px(20).toFloat()
-            }
-            setPadding(px(18), px(8), px(18), px(8))
+            isAllCaps = false
+            setTextColor(pal.onPrimary)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            background = M3Ui.roundedBg(pal.primary, px(999).toFloat(), rippleColor = pal.ripple)
+            setPadding(px(20), px(10), px(20), px(10))
         }
 
         rotateBtn.setOnClickListener {
