@@ -334,33 +334,33 @@ object MessengerInstants {
 
         // Check if this object itself carries a sender display name (e.g. a bucket with ThreadKey or author name)
         var currentSender = inheritedSender
-        if (currentSender.isBlank()) {
-            val localNames = mutableListOf<String>()
-            val localPics = mutableListOf<String>()
-            var hasThreadKeyOrMedia = false
-            var c: Class<*>? = obj.javaClass
-            while (c != null && c != Any::class.java) {
-                for (f in c.declaredFields) {
-                    if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
-                    try {
-                        f.isAccessible = true
-                        val v = f.get(obj) ?: continue
-                        when {
-                            v.javaClass.name.endsWith("ThreadKey") || v.javaClass.name == MEDIA_MODEL || v is Iterable<*> -> {
-                                hasThreadKeyOrMedia = true
-                            }
-                            v is String && isLikelyDisplayName(v) -> localNames.add(v)
-                            v is String && isLikelyAvatarUrl(v) -> localPics.add(v)
+        val localNames = mutableListOf<String>()
+        val localPics = mutableListOf<String>()
+        var hasThreadKeyOrMedia = false
+        var c0: Class<*>? = obj.javaClass
+        while (c0 != null && c0 != Any::class.java) {
+            for (f in c0.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                try {
+                    f.isAccessible = true
+                    val v = f.get(obj) ?: continue
+                    when {
+                        v.javaClass.name.endsWith("ThreadKey") || v.javaClass.name == MEDIA_MODEL || v is Iterable<*> -> {
+                            hasThreadKeyOrMedia = true
                         }
-                    } catch (_: Throwable) {
+                        currentSender.isBlank() && v is String && isLikelyDisplayName(v) -> localNames.add(v)
+                        v is String && isLikelyAvatarUrl(v) -> localPics.add(v)
                     }
+                } catch (_: Throwable) {
                 }
-                c = c.superclass
             }
-            if (hasThreadKeyOrMedia && localNames.isNotEmpty()) {
-                currentSender = localNames.first()
-                localPics.firstOrNull()?.let { InstantsVault.saveAvatarAsync(ctx, currentSender, it) }
-            }
+            c0 = c0.superclass
+        }
+        if (currentSender.isBlank() && hasThreadKeyOrMedia && localNames.isNotEmpty()) {
+            currentSender = localNames.first()
+        }
+        if (currentSender.isNotBlank() && localPics.isNotEmpty()) {
+            InstantsVault.saveAvatarAsync(ctx, currentSender, localPics.first())
         }
 
         var c: Class<*>? = obj.javaClass

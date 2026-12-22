@@ -87,6 +87,7 @@ object InstantsVault {
                     tmp.copyTo(dst, overwrite = true)
                     tmp.delete()
                 }
+                XposedBridge.log("${Resolver.TAG}: vaulted avatar for $clean (${dst.length()}B)")
             } catch (_: Throwable) {
             } finally {
                 inFlight.remove(flightKey)
