@@ -1,12 +1,28 @@
 package dhp.tpl.groupstickerfix
 
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.Process
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.IXposedHookZygoteInit
+import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import kotlin.system.exitProcess
 
 class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
+    companion object {
+        const val ACTION_FORCE_STOP = "dhp.tpl.groupstickerfix.ACTION_FORCE_STOP"
+    }
+
     private var modulePath = ""
+    @Volatile
+    private var receiverRegistered = false
 
     override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
         modulePath = startupParam.modulePath
@@ -14,6 +30,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         if (lpparam.processName != lpparam.packageName) return
+        registerForceStopReceiver(lpparam.packageName)
         try {
             when (lpparam.packageName) {
                 MessengerHook.TARGET -> {
@@ -39,5 +56,40 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
             XposedBridge.log("${Resolver.TAG}: install failed for ${lpparam.packageName}: $t")
             PatchMonitor.reportFailure("Module Init (${lpparam.packageName})")
         }
+    }
+
+    private fun registerForceStopReceiver(pkg: String) {
+        if (receiverRegistered) return
+        receiverRegistered = true
+        try {
+            XposedHelpers.findAndHookMethod(
+                Application::class.java,
+                "onCreate",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val app = param.thisObject as? Application ?: return
+                        if (app.packageName != pkg) return
+                        try {
+                            val receiver = object : BroadcastReceiver() {
+                                override fun onReceive(context: Context?, intent: Intent?) {
+                                    XposedBridge.log("${Resolver.TAG}: force-stopping $pkg via hook broadcast")
+                                    Process.killProcess(Process.myPid())
+                                    exitProcess(0)
+                                }
+                            }
+                            val filter = IntentFilter(ACTION_FORCE_STOP)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                            } else {
+                                @Suppress("UnspecifiedRegisterReceiverFlag")
+                                app.registerReceiver(receiver, filter)
+                            }
+                        } catch (t: Throwable) {
+                            XposedBridge.log("${Resolver.TAG}: registerForceStopReceiver failed: $t")
+                        }
+                    }
+                },
+            )
+        } catch (_: Throwable) {}
     }
 }

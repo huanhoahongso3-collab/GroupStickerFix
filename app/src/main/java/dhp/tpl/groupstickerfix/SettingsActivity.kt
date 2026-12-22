@@ -259,45 +259,35 @@ class SettingsActivity : Activity() {
                 isEnabled = false
                 Thread {
                     val restarted = ArrayList<String>()
-                    val needManual = ArrayList<String>()
-                    var openedSettings = false
                     for (pkg in targets) {
                         val label = Prefs.TARGET_APPS[pkg] ?: pkg
-                        if (forceStopPackage(pkg)) {
-                            restarted.add(label)
-                            for (t in Prefs.TWEAKS) {
-                                if (t.targetPkg == pkg) {
-                                    initialValues[t.key] = prefs.getBoolean(t.key, Prefs.defaultValue(t.key))
-                                }
+                        val stoppedByRoot = forceStopPackage(pkg)
+                        if (!stoppedByRoot) {
+                            sendHookForceStop(pkg)
+                            try { Thread.sleep(350) } catch (_: Throwable) {}
+                        }
+                        restarted.add(label)
+                        for (t in Prefs.TWEAKS) {
+                            if (t.targetPkg == pkg) {
+                                initialValues[t.key] = prefs.getBoolean(t.key, Prefs.defaultValue(t.key))
                             }
-                            runOnUiThread {
-                                try {
-                                    packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }?.let { startActivity(it) }
-                                } catch (_: Throwable) {}
-                            }
-                        } else {
-                            needManual.add(label)
-                            if (!openedSettings) {
-                                openedSettings = true
-                                runOnUiThread {
-                                    try {
-                                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
-                                    } catch (_: Throwable) {}
-                                }
-                            }
+                        }
+                        runOnUiThread {
+                            try {
+                                packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }?.let { startActivity(it) }
+                            } catch (_: Throwable) {}
                         }
                     }
                     runOnUiThread {
-                        val msg = buildString {
-                            if (restarted.isNotEmpty()) append("${tr("Restarted", "Đã khởi động lại")}: ${restarted.joinToString(", ")}")
-                            if (needManual.isNotEmpty()) {
-                                if (isNotEmpty()) append("\n")
-                                append("${tr("Root unavailable — force-stop manually", "Không có Root — hãy buộc dừng thủ công")}: ${needManual.joinToString(", ")}")
-                            }
+                        if (restarted.isNotEmpty()) {
+                            Toast.makeText(
+                                this@SettingsActivity,
+                                "${tr("Restarted", "Đã khởi động lại")}: ${restarted.joinToString(", ")}",
+                                Toast.LENGTH_LONG,
+                            ).show()
                         }
-                        if (msg.isNotEmpty()) Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_LONG).show()
                         updateRestartButton()
                     }
                 }.start()
@@ -322,37 +312,23 @@ class SettingsActivity : Activity() {
                 isEnabled = false
                 Thread {
                     val stopped = ArrayList<String>()
-                    val needManual = ArrayList<String>()
-                    var openedSettings = false
                     for ((pkg, label) in Prefs.TARGET_APPS) {
-                        if (forceStopPackage(pkg)) {
-                            stopped.add(label)
-                            for (t in Prefs.TWEAKS) {
-                                if (t.targetPkg == pkg) {
-                                    initialValues[t.key] = prefs.getBoolean(t.key, Prefs.defaultValue(t.key))
-                                }
-                            }
-                        } else {
-                            needManual.add(label)
-                            if (!openedSettings) {
-                                openedSettings = true
-                                runOnUiThread {
-                                    try {
-                                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
-                                    } catch (_: Throwable) {}
-                                }
+                        if (!forceStopPackage(pkg)) {
+                            sendHookForceStop(pkg)
+                        }
+                        stopped.add(label)
+                        for (t in Prefs.TWEAKS) {
+                            if (t.targetPkg == pkg) {
+                                initialValues[t.key] = prefs.getBoolean(t.key, Prefs.defaultValue(t.key))
                             }
                         }
                     }
                     runOnUiThread {
-                        val msg = buildString {
-                            if (stopped.isNotEmpty()) append("${tr("Force-stopped", "Đã buộc dừng")}: ${stopped.joinToString(", ")}")
-                            if (needManual.isNotEmpty()) {
-                                if (isNotEmpty()) append("\n")
-                                append("${tr("Root unavailable — force-stop manually", "Không có Root — hãy buộc dừng thủ công")}: ${needManual.joinToString(", ")}")
-                            }
-                        }
-                        if (msg.isNotEmpty()) Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            "${tr("Force-stopped", "Đã buộc dừng")}: ${stopped.joinToString(", ")}",
+                            Toast.LENGTH_LONG,
+                        ).show()
                         isEnabled = true
                         updateRestartButton()
                     }
@@ -382,5 +358,11 @@ class SettingsActivity : Activity() {
         proc.waitFor() == 0
     } catch (_: Throwable) {
         false
+    }
+
+    private fun sendHookForceStop(pkg: String) {
+        try {
+            sendBroadcast(Intent(HookEntry.ACTION_FORCE_STOP).setPackage(pkg))
+        } catch (_: Throwable) {}
     }
 }
