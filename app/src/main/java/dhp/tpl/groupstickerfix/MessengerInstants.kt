@@ -336,6 +336,7 @@ object MessengerInstants {
         var currentSender = inheritedSender
         if (currentSender.isBlank()) {
             val localNames = mutableListOf<String>()
+            val localPics = mutableListOf<String>()
             var hasThreadKeyOrMedia = false
             var c: Class<*>? = obj.javaClass
             while (c != null && c != Any::class.java) {
@@ -349,6 +350,7 @@ object MessengerInstants {
                                 hasThreadKeyOrMedia = true
                             }
                             v is String && isLikelyDisplayName(v) -> localNames.add(v)
+                            v is String && isLikelyAvatarUrl(v) -> localPics.add(v)
                         }
                     } catch (_: Throwable) {
                     }
@@ -357,6 +359,7 @@ object MessengerInstants {
             }
             if (hasThreadKeyOrMedia && localNames.isNotEmpty()) {
                 currentSender = localNames.first()
+                localPics.firstOrNull()?.let { InstantsVault.saveAvatarAsync(ctx, currentSender, it) }
             }
         }
 
@@ -383,6 +386,12 @@ object MessengerInstants {
             val media = findInstanceByClassName(frag, MEDIA_MODEL, 4, IdentityHashMap()) ?: return
             val info = extractMediaInfo(media) ?: return
             val sender = extractSenderName(frag).ifBlank { extractSenderFromViews(root) }
+            if (sender.isNotBlank()) {
+                val avatarUrl = findAvatarInObj(frag, info.url, 3, IdentityHashMap())
+                if (!avatarUrl.isNullOrBlank()) {
+                    InstantsVault.saveAvatarAsync(ctx, sender, avatarUrl)
+                }
+            }
             InstantsVault.archiveAsync(ctx, info.id, info.url, info.isVideo, sender)
         } catch (_: Throwable) {
         }
@@ -454,6 +463,59 @@ object MessengerInstants {
     private fun extractSenderName(frag: Any): String {
         val seen = IdentityHashMap<Any, Boolean>()
         return findSenderInObj(frag, 3, seen) ?: ""
+    }
+
+    private fun isLikelyAvatarUrl(s: String): Boolean {
+        if (!s.startsWith("http", ignoreCase = true) || s.length < 24) return false
+        val l = s.lowercase()
+        return l.contains("fbcdn") || l.contains("scontent") || l.contains("profile") || l.contains("avatar")
+    }
+
+    private fun findAvatarInObj(obj: Any?, mediaUrl: String, depth: Int, seen: IdentityHashMap<Any, Boolean>): String? {
+        if (obj == null || depth < 0) return null
+        if (obj is String || obj is Number || obj is Boolean || obj is Char || obj is View || obj is Context || obj is ClassLoader) return null
+        if (seen.put(obj, true) != null) return null
+        val n = obj.javaClass.name
+        if (!(n.startsWith("com.facebook") || n.startsWith("X."))) return null
+
+        var hasThreadKey = false
+        val urls = mutableListOf<String>()
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                try {
+                    f.isAccessible = true
+                    val v = f.get(obj) ?: continue
+                    if (v.javaClass.name.endsWith("ThreadKey")) {
+                        hasThreadKey = true
+                    } else if (v is String && v != mediaUrl && isLikelyAvatarUrl(v)) {
+                        urls.add(v)
+                    } else if (v is Iterable<*>) {
+                        for (e in v) {
+                            if (e is String && e != mediaUrl && isLikelyAvatarUrl(e)) urls.add(e)
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            c = c.superclass
+        }
+        if (hasThreadKey && urls.isNotEmpty()) return urls.first()
+        if (depth == 0) return null
+        c = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                try {
+                    f.isAccessible = true
+                    findAvatarInObj(f.get(obj), mediaUrl, depth - 1, seen)?.let { return it }
+                } catch (_: Throwable) {
+                }
+            }
+            c = c.superclass
+        }
+        return null
     }
 
     private fun findSenderInObj(obj: Any?, depth: Int, seen: IdentityHashMap<Any, Boolean>): String? {

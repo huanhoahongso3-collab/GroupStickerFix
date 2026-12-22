@@ -61,6 +61,7 @@ object InstagramInstants {
         val isVideo: Boolean,
         val sender: String,
         val ownerId: String?,
+        val avatarUrl: String = "",
     )
 
     @Volatile private var appContext: Context? = null
@@ -1037,6 +1038,9 @@ object InstagramInstants {
             return // Skip user's own Instants
         }
         val key = InstantsVault.stableId(item.mediaId, item.url)
+        if (item.sender.isNotBlank() && item.avatarUrl.isNotBlank()) {
+            InstantsVault.saveAvatarAsync(ctx, item.sender, item.avatarUrl)
+        }
         if (seenArchivedKeys.add(key)) {
             InstantsVault.archiveAsync(ctx, item.mediaId, item.url, item.isVideo, item.sender)
         } else if (item.sender.isNotBlank()) {
@@ -1130,6 +1134,7 @@ object InstagramInstants {
         val ownerId = mediaId?.substringAfter('_', "")?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
             ?: userObj?.let { extractUserId(it) }
         val sender = extractSenderName(obj, userObj)
+        val avatarUrl = extractAvatarUrl(obj, userObj, url)
 
         return QuickSnapItem(
             mediaId = mediaId,
@@ -1137,6 +1142,7 @@ object InstagramInstants {
             isVideo = isVideo,
             sender = sender,
             ownerId = ownerId,
+            avatarUrl = avatarUrl,
         ).also { extractedItemCache[obj] = it }
     }
 
@@ -1310,6 +1316,37 @@ object InstagramInstants {
                     if (Modifier.isStatic(f.modifiers) || f.type != String::class.java) continue
                     val s = runCatching { f.isAccessible = true; f.get(dst) as? String }.getOrNull()
                     if (!s.isNullOrBlank() && !s.startsWith("http") && s.length <= 64) return s.trim()
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun extractAvatarUrl(container: Any, user: Any?, mediaUrl: String): String {
+        if (user != null) {
+            val picObj = runCatching { XposedHelpers.callMethod(user, "getProfilePicUrl") }.getOrNull()
+            val u = (picObj as? String) ?: extractUrlFromImageUrl(picObj)
+            if (!u.isNullOrBlank() && u.startsWith("http", true) && u != mediaUrl) return u
+            val iuc = imageUrlClass
+            if (iuc != null) {
+                for (f in allInstanceFields(user.javaClass)) {
+                    if (Modifier.isStatic(f.modifiers) || !iuc.isAssignableFrom(f.type)) continue
+                    val v = runCatching { f.isAccessible = true; f.get(user) }.getOrNull() ?: continue
+                    val url = extractUrlFromImageUrl(v)
+                    if (!url.isNullOrBlank() && url.startsWith("http", true) && url != mediaUrl) return url
+                }
+            }
+        }
+        val stm = shareTargetMethod
+        if (stm != null && stm.parameterTypes[0].isInstance(container)) {
+            val dst = runCatching { stm.invoke(null, container) }.getOrNull()
+            if (dst != null) {
+                val iuc = imageUrlClass
+                for (f in dst.javaClass.declaredFields) {
+                    if (Modifier.isStatic(f.modifiers)) continue
+                    val v = runCatching { f.isAccessible = true; f.get(dst) }.getOrNull() ?: continue
+                    val url = if (iuc != null && iuc.isInstance(v)) extractUrlFromImageUrl(v) else null
+                    if (!url.isNullOrBlank() && url.startsWith("http", true) && url != mediaUrl) return url
                 }
             }
         }

@@ -50,13 +50,7 @@ class SettingsActivity : Activity() {
         fun px(v: Int) = M3Ui.px(this, v)
         fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
 
-        window.statusBarColor = pal.surface
-        window.navigationBarColor = pal.surface
-        @Suppress("DEPRECATION")
-        if (!dark) {
-            window.decorView.systemUiVisibility =
-                window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-        }
+        M3Ui.applySystemBars(window, pal.surface, dark)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

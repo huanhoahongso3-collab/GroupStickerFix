@@ -37,7 +37,26 @@ import java.util.concurrent.Executors
 object InstantsVaultDialog {
     private val thumbExec = Executors.newFixedThreadPool(2)
     private val thumbCache = LruCache<String, Bitmap>(64)
+    private val avatarCache = LruCache<String, Bitmap>(64)
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun loadAvatarBitmap(ctx: Context, sender: String): Bitmap? {
+        val clean = sender.trim()
+        if (clean.isEmpty()) return null
+        val key = clean.lowercase()
+        avatarCache.get(key)?.let { return it }
+        val file = InstantsVault.avatarFileFor(ctx, clean) ?: return null
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            var sample = 1
+            while (opts.outWidth / (sample * 2) >= 128 && opts.outHeight / (sample * 2) >= 128) sample *= 2
+            BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?.also { avatarCache.put(key, it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     fun show(ctx: Context) {
         val vi = Strings.isVietnamese(ctx)
@@ -46,6 +65,7 @@ object InstantsVaultDialog {
         fun px(v: Int) = M3Ui.px(ctx, v)
 
         val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        M3Ui.applySystemBars(dialog.window, pal.surface, dark = true)
         val allEntries = InstantsVault.listEntries(ctx).toMutableList()
         val entries = allEntries.toMutableList()
         var selectedSender: String? = null // null = All, "" = Unknown, non-empty = sender name
@@ -220,23 +240,44 @@ object InstantsVaultDialog {
                 }
                 val sortedSenders = counts.entries
                     .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
-                val labels = ArrayList<String>()
+                val items = ArrayList<M3Ui.AvatarChoiceItem>()
                 val values = ArrayList<String?>()
-                labels.add("${tr("All", "Tất cả")} (${allEntries.size})")
+                items.add(
+                    M3Ui.AvatarChoiceItem(
+                        title = tr("All", "Tất cả"),
+                        subtitle = tr("${allEntries.size} saved", "${allEntries.size} đã lưu"),
+                        fallbackGlyph = "✦",
+                        avatar = null,
+                    )
+                )
                 values.add(null)
                 for ((name, cnt) in sortedSenders) {
-                    labels.add("$name ($cnt)")
+                    items.add(
+                        M3Ui.AvatarChoiceItem(
+                            title = name,
+                            subtitle = tr("$cnt saved", "$cnt đã lưu"),
+                            fallbackGlyph = name,
+                            avatar = loadAvatarBitmap(ctx, name),
+                        )
+                    )
                     values.add(name)
                 }
                 if (unknownCount > 0) {
-                    labels.add("${tr("Unknown", "Không rõ")} ($unknownCount)")
+                    items.add(
+                        M3Ui.AvatarChoiceItem(
+                            title = tr("Unknown", "Không rõ"),
+                            subtitle = tr("$unknownCount saved", "$unknownCount đã lưu"),
+                            fallbackGlyph = "?",
+                            avatar = null,
+                        )
+                    )
                     values.add("")
                 }
                 val checkedIdx = values.indexOf(selectedSender).coerceAtLeast(0)
-                M3Ui.showExpressiveChoiceDialog(
+                M3Ui.showExpressiveAvatarChoiceDialog(
                     ctx = ctx,
                     title = tr("Filter by person", "Lọc theo người gửi"),
-                    items = labels,
+                    items = items,
                     selectedIndex = checkedIdx,
                     onSelect = { which -> applyFilter(values[which]) },
                 )
@@ -346,15 +387,31 @@ object InstantsVaultDialog {
                             marginEnd = px(8)
                         },
                     )
-                    addView(
+                    val bottomChip = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(px(5), px(3), px(8), px(3))
+                        background = M3Ui.roundedBg(0xBB111217.toInt(), px(999).toFloat())
+                    }
+                    val avSize = px(18)
+                    val avIv = ImageView(ctx).apply {
+                        tag = "avatar"
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        M3Ui.clipRounded(this, avSize / 2f)
+                    }
+                    bottomChip.addView(avIv, LinearLayout.LayoutParams(avSize, avSize).apply {
+                        marginEnd = px(5)
+                    })
+                    bottomChip.addView(
                         TextView(ctx).apply {
                             tag = "date"
                             textSize = 10f
                             setTextColor(pal.onSurface)
                             setTypeface(typeface, Typeface.BOLD)
-                            setPadding(px(8), px(3), px(8), px(3))
-                            background = M3Ui.roundedBg(0xBB111217.toInt(), px(999).toFloat())
-                        },
+                        }
+                    )
+                    addView(
+                        bottomChip,
                         FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -369,11 +426,19 @@ object InstantsVaultDialog {
 
                 val iv = cell.findViewWithTag<ImageView>("img")
                 val badge = cell.findViewWithTag<TextView>("badge")
+                val avIv = cell.findViewWithTag<ImageView>("avatar")
                 val dateTv = cell.findViewWithTag<TextView>("date")
 
                 badge.visibility = if (entry.isVideo) View.VISIBLE else View.GONE
                 val dStr = dateFmt.format(Date(entry.savedAt))
                 dateTv.text = if (entry.sender.isNotBlank()) "${entry.sender} · $dStr" else dStr
+                val avBmp = if (entry.sender.isNotBlank()) loadAvatarBitmap(ctx, entry.sender) else null
+                if (avBmp != null) {
+                    avIv.setImageBitmap(avBmp)
+                    avIv.visibility = View.VISIBLE
+                } else {
+                    avIv.visibility = View.GONE
+                }
 
                 val file = InstantsVault.fileFor(ctx, entry)
                 iv.setTag(0x47530002, entry.id)
@@ -439,6 +504,7 @@ object InstantsVaultDialog {
 
         var idx = startIndex
         val viewer = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        M3Ui.applySystemBars(viewer.window, pal.surface, dark = true)
         val root = FrameLayout(ctx).apply { setBackgroundColor(pal.surface) }
 
         val imageView = ImageView(ctx).apply {
@@ -503,7 +569,13 @@ object InstantsVaultDialog {
                 )
             }
         }
+        val viewerAvatarHolder = FrameLayout(ctx).apply {
+            visibility = View.GONE
+        }
         topBar.addView(backBtn, LinearLayout.LayoutParams(px(40), px(40)))
+        topBar.addView(viewerAvatarHolder, LinearLayout.LayoutParams(px(34), px(34)).apply {
+            marginStart = px(10)
+        })
         topBar.addView(infoTv)
         topBar.addView(exportPersonBtn)
         root.addView(
@@ -613,8 +685,12 @@ object InstantsVaultDialog {
                 val cnt = allEntries.count { it.sender.trim() == sender }
                 exportPersonBtn.text = "${tr("Export", "Xuất")} $sender ($cnt)"
                 exportPersonBtn.visibility = View.VISIBLE
+                viewerAvatarHolder.removeAllViews()
+                viewerAvatarHolder.addView(M3Ui.createAvatarView(ctx, pal, 34, sender, loadAvatarBitmap(ctx, sender)))
+                viewerAvatarHolder.visibility = View.VISIBLE
             } else {
                 exportPersonBtn.visibility = View.GONE
+                viewerAvatarHolder.visibility = View.GONE
             }
             prevBtn.alpha = if (idx > 0) 1f else 0.35f
             nextBtn.alpha = if (idx < entries.size - 1) 1f else 0.35f

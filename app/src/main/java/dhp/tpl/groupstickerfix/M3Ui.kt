@@ -4,6 +4,7 @@ import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
@@ -18,6 +19,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.Window
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -309,6 +312,197 @@ object M3Ui {
 
     fun withAlpha(color: Int, alpha: Int): Int =
         (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
+
+    /** Configures status bar and navigation bar colors + icon appearance properly on Android 9–16. */
+    @Suppress("DEPRECATION")
+    fun applySystemBars(window: Window?, surfaceColor: Int, dark: Boolean) {
+        window ?: return
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+        window.statusBarColor = surfaceColor
+        window.navigationBarColor = surfaceColor
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (!dark) mask else 0, mask)
+        } else {
+            var flags = window.decorView.systemUiVisibility
+            flags = if (!dark) {
+                flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            } else {
+                flags and (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR).inv()
+            }
+            window.decorView.systemUiVisibility = flags
+        }
+    }
+
+    /** Creates a circular avatar view showing [avatarBmp] or a Monet-tinted initial fallback. */
+    fun createAvatarView(
+        ctx: Context,
+        pal: Palette,
+        sizeDp: Int,
+        fallbackLabel: String,
+        avatarBmp: Bitmap? = null,
+    ): android.widget.FrameLayout {
+        val sizePx = px(ctx, sizeDp)
+        return android.widget.FrameLayout(ctx).apply {
+            layoutParams = ViewGroup.LayoutParams(sizePx, sizePx)
+            background = roundedBg(pal.primaryContainer, sizePx / 2f)
+            clipRounded(this, sizePx / 2f)
+            if (avatarBmp != null) {
+                addView(
+                    ImageView(ctx).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        setImageBitmap(avatarBmp)
+                    },
+                    android.widget.FrameLayout.LayoutParams(sizePx, sizePx),
+                )
+            } else {
+                val ch = fallbackLabel.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+                addView(
+                    TextView(ctx).apply {
+                        text = ch
+                        textSize = (sizeDp * 0.44f).coerceAtLeast(10f)
+                        setTextColor(pal.onPrimaryContainer)
+                        setTypeface(typeface, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                    },
+                    android.widget.FrameLayout.LayoutParams(sizePx, sizePx),
+                )
+            }
+        }
+    }
+
+    data class AvatarChoiceItem(
+        val title: String,
+        val subtitle: String,
+        val fallbackGlyph: String,
+        val avatar: Bitmap? = null,
+    )
+
+    /**
+     * Material 3 Expressive person-picker dialog with circular avatars, segmented pill rows,
+     * and Monet selection highlights.
+     */
+    fun showExpressiveAvatarChoiceDialog(
+        ctx: Context,
+        title: String,
+        items: List<AvatarChoiceItem>,
+        selectedIndex: Int,
+        onSelect: (Int) -> Unit,
+        dark: Boolean = true,
+    ): Dialog {
+        val pal = palette(ctx, dark)
+        val dialog = Dialog(ctx).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(pal.surfaceContainer, px(ctx, 28).toFloat(), pal.outlineVariant, 1)
+            elevation = px(ctx, 12).toFloat()
+            setPadding(px(ctx, 20), px(ctx, 22), px(ctx, 20), px(ctx, 16))
+        }
+
+        card.addView(TextView(ctx).apply {
+            text = title
+            textSize = 20f
+            setTextColor(pal.onSurface)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(ctx, 4), 0, px(ctx, 4), px(ctx, 14))
+        })
+
+        val listCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        items.forEachIndexed { idx, item ->
+            val selected = idx == selectedIndex
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(ctx, 12), px(ctx, 10), px(ctx, 14), px(ctx, 10))
+                background = segmentedItemBg(
+                    ctx = ctx,
+                    index = idx,
+                    count = items.size,
+                    fillColor = if (selected) pal.primaryContainer else pal.surfaceContainerHigh,
+                    rippleColor = pal.ripple,
+                )
+                applyExpressivePress(this)
+                setOnClickListener {
+                    dialog.dismiss()
+                    onSelect(idx)
+                }
+            }
+            val av = createAvatarView(ctx, pal, 38, item.fallbackGlyph, item.avatar)
+            row.addView(av, LinearLayout.LayoutParams(px(ctx, 38), px(ctx, 38)).apply {
+                marginEnd = px(ctx, 12)
+            })
+            val textCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            textCol.addView(TextView(ctx).apply {
+                text = item.title
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(if (selected) pal.onPrimaryContainer else pal.onSurface)
+            })
+            textCol.addView(TextView(ctx).apply {
+                text = item.subtitle
+                textSize = 12f
+                setTextColor(if (selected) pal.onPrimaryContainer else pal.onSurfaceVariant)
+            })
+            row.addView(textCol)
+            if (selected) {
+                row.addView(TextView(ctx).apply {
+                    text = "✓"
+                    textSize = 15f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(pal.onPrimaryContainer)
+                    setPadding(px(ctx, 8), 0, 0, 0)
+                })
+            }
+            listCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (idx < items.lastIndex) bottomMargin = px(ctx, 3)
+            })
+        }
+
+        val scroll = ScrollView(ctx).apply {
+            isVerticalScrollBarEnabled = false
+            addView(listCol)
+        }
+        val maxH = (ctx.resources.displayMetrics.heightPixels * 0.56f).toInt()
+        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            height = minOf(maxH, ViewGroup.LayoutParams.WRAP_CONTENT)
+        })
+
+        val cancelBtn = TextView(ctx).apply {
+            text = Strings.pick(Strings.isVietnamese(ctx), "Cancel", "Hủy")
+            textSize = 13.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
+            pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+            setOnClickListener { dialog.dismiss() }
+        }
+        val footer = LinearLayout(ctx).apply {
+            gravity = Gravity.END
+            setPadding(0, px(ctx, 12), 0, 0)
+            addView(cancelBtn)
+        }
+        card.addView(footer)
+
+        dialog.setContentView(card)
+        dialog.window?.setLayout(
+            (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        card.alpha = 0f
+        card.scaleX = 0.92f
+        card.scaleY = 0.92f
+        dialog.show()
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(1.1f)).start()
+        return dialog
+    }
 
     /**
      * Shows a Material 3 Expressive dialog (`28dp` rounded `surfaceContainer`, Monet colors,

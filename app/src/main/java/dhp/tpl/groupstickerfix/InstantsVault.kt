@@ -44,7 +44,55 @@ object InstantsVault {
 
     fun vaultDir(ctx: Context): File = File(ctx.filesDir, DIR_NAME).apply { mkdirs() }
 
+    fun avatarsDir(ctx: Context): File = File(vaultDir(ctx), "avatars").apply { mkdirs() }
+
     fun fileFor(ctx: Context, entry: Entry): File = File(vaultDir(ctx), entry.fileName)
+
+    fun avatarFileFor(ctx: Context, sender: String): File? {
+        val clean = sender.trim()
+        if (clean.isEmpty()) return null
+        val key = stableId(null, "avatar:${clean.lowercase()}")
+        return File(avatarsDir(ctx), "$key.jpg").takeIf { it.exists() && it.length() >= 256L }
+    }
+
+    /** Downloads and caches a sender's avatar locally for UI display only (never exported to Gallery). */
+    fun saveAvatarAsync(ctx: Context, sender: String, avatarUrl: String) {
+        val clean = sender.trim()
+        if (clean.isEmpty() || !avatarUrl.startsWith("http", ignoreCase = true)) return
+        val appCtx = ctx.applicationContext
+        val key = stableId(null, "avatar:${clean.lowercase()}")
+        val dst = File(avatarsDir(appCtx), "$key.jpg")
+        if (dst.exists() && dst.length() >= 256L && System.currentTimeMillis() - dst.lastModified() < 24 * 3600_000L) {
+            return
+        }
+        val flightKey = "av:$key"
+        if (!inFlight.add(flightKey)) return
+        io.execute {
+            try {
+                val tmp = File(avatarsDir(appCtx), "$key.jpg.tmp")
+                val conn = (URL(avatarUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10000
+                    readTimeout = 15000
+                }
+                if (conn.responseCode !in 200..299) {
+                    conn.disconnect()
+                    return@execute
+                }
+                tmp.outputStream().use { out -> conn.inputStream.use { it.copyTo(out) } }
+                if (tmp.length() < 256L) {
+                    tmp.delete()
+                    return@execute
+                }
+                if (!tmp.renameTo(dst)) {
+                    tmp.copyTo(dst, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (_: Throwable) {
+            } finally {
+                inFlight.remove(flightKey)
+            }
+        }
+    }
 
     /** Derive a stable ID from an optional mediaId or the URL path (ignoring expiring query tokens). */
     fun stableId(mediaId: String?, sourceUrl: String): String {
