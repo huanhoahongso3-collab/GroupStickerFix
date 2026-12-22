@@ -935,10 +935,10 @@ object InstantsVaultDialog {
             val e = entries.getOrNull(idx) ?: return@expressiveOverlayIconButton
             val file = InstantsVault.fileFor(ctx, e)
             if (!file.exists()) {
-                Toast.makeText(ctx, "File missing", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, tr("File missing", "Không tìm thấy tệp"), Toast.LENGTH_SHORT).show()
                 return@expressiveOverlayIconButton
             }
-            Toast.makeText(ctx, "Saving to Gallery...", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, tr("Saving to Gallery...", "Đang lưu vào Thư viện..."), Toast.LENGTH_SHORT).show()
             InstantsVault.saveLocalFileToGallery(ctx.applicationContext, file, e.isVideo)
         }
         val delBtn = M3Ui.expressiveOverlayIconButton(
@@ -960,7 +960,7 @@ object InstantsVaultDialog {
                 if (idx >= entries.size) idx = entries.size - 1
                 renderCurrent()
             }
-            Toast.makeText(ctx, "Deleted from Vault", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, tr("Deleted from Vault", "Đã xóa khỏi Kho"), Toast.LENGTH_SHORT).show()
         }
 
         val btnSize = px(44)
