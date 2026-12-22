@@ -54,10 +54,17 @@ object M3Ui {
         val ripple: Int,
     )
 
-    fun isDark(ctx: Context, overrideMode: String = "system"): Boolean = when (overrideMode) {
-        "dark" -> true
-        "light" -> false
-        else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    fun isDark(ctx: Context, overrideMode: String? = null): Boolean {
+        val mode = overrideMode ?: try {
+            HookPrefs.string("theme_mode", "system")
+        } catch (_: Throwable) {
+            "system"
+        }
+        return when (mode) {
+            "dark" -> true
+            "light" -> false
+            else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
     }
 
     private fun monetColor(ctx: Context, resId: Int): Int? =
@@ -390,7 +397,7 @@ object M3Ui {
         items: List<AvatarChoiceItem>,
         selectedIndex: Int,
         onSelect: (Int) -> Unit,
-        dark: Boolean = true,
+        dark: Boolean = isDark(ctx),
     ): Dialog {
         val pal = palette(ctx, dark)
         val dialog = Dialog(ctx).apply {
@@ -517,7 +524,7 @@ object M3Ui {
         onPositive: (() -> Unit)? = null,
         negativeText: String? = Strings.pick(Strings.isVietnamese(ctx), "Cancel", "Hủy"),
         onNegative: (() -> Unit)? = null,
-        dark: Boolean = true,
+        dark: Boolean = isDark(ctx),
     ): Dialog {
         val pal = palette(ctx, dark)
         val dialog = Dialog(ctx).apply {
@@ -613,7 +620,7 @@ object M3Ui {
         items: List<String>,
         selectedIndex: Int,
         onSelect: (Int) -> Unit,
-        dark: Boolean = true,
+        dark: Boolean = isDark(ctx),
     ): Dialog {
         val pal = palette(ctx, dark)
         val dialog = Dialog(ctx).apply {

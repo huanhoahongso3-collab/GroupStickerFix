@@ -61,11 +61,12 @@ object InstantsVaultDialog {
     fun show(ctx: Context) {
         val vi = Strings.isVietnamese(ctx)
         fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
-        val pal = M3Ui.palette(ctx, dark = true)
+        val dark = M3Ui.isDark(ctx)
+        val pal = M3Ui.palette(ctx, dark)
         fun px(v: Int) = M3Ui.px(ctx, v)
 
         val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        M3Ui.applySystemBars(dialog.window, pal.surface, dark = true)
+        M3Ui.applySystemBars(dialog.window, pal.surface, dark)
         val allEntries = InstantsVault.listEntries(ctx).toMutableList()
         val entries = allEntries.toMutableList()
         var selectedSender: String? = null // null = All, "" = Unknown, non-empty = sender name
