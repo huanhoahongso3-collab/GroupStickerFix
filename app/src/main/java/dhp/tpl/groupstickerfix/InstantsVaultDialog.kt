@@ -854,30 +854,6 @@ object InstantsVaultDialog {
             setPadding(px(12), 0, px(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val exportPersonBtn = TextView(ctx).apply {
-            textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(px(12), px(7), px(12), px(7))
-            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
-            visibility = View.GONE
-            setOnClickListener {
-                val e = entries.getOrNull(idx) ?: return@setOnClickListener
-                val sender = e.sender.trim()
-                if (sender.isEmpty()) return@setOnClickListener
-                val personEntries = allEntries.filter { it.sender.trim() == sender }
-                if (personEntries.isEmpty()) return@setOnClickListener
-                M3Ui.showExpressiveDialog(
-                    ctx = ctx,
-                    title = tr("Export all from $sender?", "Xuất tất cả của $sender?"),
-                    message = tr("Export all ${personEntries.size} Instant(s) from $sender to your device Gallery?", "Xuất tất cả ${personEntries.size} Instant của $sender ra Thư viện máy?"),
-                    positiveText = tr("Export", "Xuất"),
-                    onPositive = {
-                        Toast.makeText(ctx, tr("Exporting ${personEntries.size} item(s)...", "Đang xuất ${personEntries.size} mục..."), Toast.LENGTH_SHORT).show()
-                        InstantsVault.exportAllToGallery(ctx.applicationContext, personEntries)
-                    },
-                )
-            }
-        }
         val viewerAvatarHolder = FrameLayout(ctx).apply {
             visibility = View.GONE
         }
@@ -886,7 +862,6 @@ object InstantsVaultDialog {
             marginStart = px(10)
         })
         topBar.addView(infoTv)
-        topBar.addView(exportPersonBtn)
         root.addView(
             topBar,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP),
@@ -991,14 +966,10 @@ object InstantsVaultDialog {
             infoTv.text = "$prefix${idx + 1}/${entries.size} · ${fullDateFmt.format(Date(e.savedAt))}"
             val sender = e.sender.trim()
             if (sender.isNotEmpty()) {
-                val cnt = allEntries.count { it.sender.trim() == sender }
-                exportPersonBtn.text = "${tr("Export", "Xuất")} $sender ($cnt)"
-                exportPersonBtn.visibility = View.VISIBLE
                 viewerAvatarHolder.removeAllViews()
                 viewerAvatarHolder.addView(M3Ui.createAvatarView(ctx, pal, 34, sender, loadAvatarBitmap(ctx, sender)))
                 viewerAvatarHolder.visibility = View.VISIBLE
             } else {
-                exportPersonBtn.visibility = View.GONE
                 viewerAvatarHolder.visibility = View.GONE
             }
             prevBtn.alpha = if (idx > 0) 1f else 0.35f
