@@ -62,7 +62,10 @@ object InstantsVault {
         val appCtx = ctx.applicationContext
         val key = stableId(null, "avatar:${clean.lowercase()}")
         val dst = File(avatarsDir(appCtx), "$key.jpg")
-        if (dst.exists() && dst.length() >= 256L && System.currentTimeMillis() - dst.lastModified() < 24 * 3600_000L) {
+        val urlFile = File(avatarsDir(appCtx), "$key.url")
+        val urlPath = avatarUrl.substringBefore('?')
+        val sameUrl = runCatching { urlFile.exists() && urlFile.readText() == urlPath }.getOrDefault(false)
+        if (dst.exists() && dst.length() >= 256L && sameUrl && System.currentTimeMillis() - dst.lastModified() < 24 * 3600_000L) {
             return
         }
         val flightKey = "av:$key"
@@ -75,6 +78,7 @@ object InstantsVault {
                     readTimeout = 15000
                 }
                 if (conn.responseCode !in 200..299) {
+                    XposedBridge.log("${Resolver.TAG}: avatar download HTTP ${conn.responseCode} for $clean")
                     conn.disconnect()
                     return@execute
                 }
@@ -87,8 +91,10 @@ object InstantsVault {
                     tmp.copyTo(dst, overwrite = true)
                     tmp.delete()
                 }
+                runCatching { urlFile.writeText(urlPath) }
                 XposedBridge.log("${Resolver.TAG}: vaulted avatar for $clean (${dst.length()}B)")
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: avatar download failed for $clean: $t")
             } finally {
                 inFlight.remove(flightKey)
             }
