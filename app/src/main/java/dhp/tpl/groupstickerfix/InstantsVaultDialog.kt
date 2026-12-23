@@ -813,7 +813,7 @@ object InstantsVaultDialog {
         val fullDateFmt = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
 
         var idx = startIndex
-        val viewer = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val viewer = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar)
         val root = FrameLayout(ctx).apply { setBackgroundColor(Color.BLACK) }
 
         val imageView = ImageView(ctx).apply {
@@ -834,8 +834,8 @@ object InstantsVaultDialog {
         val topBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(14), px(40), px(14), px(12))
-            setBackgroundColor(0x99111217.toInt())
+            setPadding(px(14), px(14), px(14), px(12))
+            setBackgroundColor(0x99000000.toInt())
         }
         val backBtn = M3Ui.expressiveOverlayIconButton(
             ctx = ctx,
@@ -1001,7 +1001,25 @@ object InstantsVaultDialog {
 
         renderCurrent()
         viewer.setContentView(root)
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val (topInset, botInset, leftInset, rightInset) = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val sb = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+                listOf(sb.top, sb.bottom, sb.left, sb.right)
+            } else {
+                @Suppress("DEPRECATION")
+                listOf(insets.systemWindowInsetTop, insets.systemWindowInsetBottom, insets.systemWindowInsetLeft, insets.systemWindowInsetRight)
+            }
+            topBar.setPadding(px(14) + leftInset, px(14) + topInset, px(14) + rightInset, px(12))
+            (dock.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.bottomMargin = px(20) + botInset
+                lp.leftMargin = px(16) + leftInset
+                lp.rightMargin = px(16) + rightInset
+                dock.layoutParams = lp
+            }
+            insets
+        }
         viewer.show()
+        root.requestApplyInsets()
         M3Ui.applySystemBars(viewer.window, Color.BLACK, dark = true)
     }
 
