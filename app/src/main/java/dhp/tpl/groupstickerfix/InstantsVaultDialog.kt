@@ -79,7 +79,7 @@ object InstantsVaultDialog {
         val selectedIds = LinkedHashSet<String>()
 
         val frameRoot = FrameLayout(ctx).apply {
-            setBackgroundColor(pal.surface)
+            setBackgroundColor(Color.BLACK)
         }
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -126,7 +126,8 @@ object InstantsVaultDialog {
                 "Chưa có Instant nào được lưu.\nInstant đã xem hoặc nhận sẽ tự động lưu tại đây.",
             )
             textSize = 14f
-            setTextColor(pal.onSurfaceVariant)
+            setTextColor(0xFFA6A9BA.toInt())
+            setBackgroundColor(Color.BLACK)
             gravity = Gravity.CENTER
             setPadding(px(32), px(64), px(32), px(64))
             visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
@@ -490,6 +491,7 @@ object InstantsVaultDialog {
         actionBar.addView(exportAllBtn)
         actionScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
+            setBackgroundColor(pal.surface)
             addView(actionBar)
         }
         root.addView(actionScroll)
@@ -651,7 +653,8 @@ object InstantsVaultDialog {
             numColumns = 3
             horizontalSpacing = px(6)
             verticalSpacing = px(6)
-            setPadding(px(6), px(4), px(6), px(20))
+            setPadding(px(6), px(6), px(6), px(20))
+            setBackgroundColor(Color.BLACK)
             clipToPadding = false
             this.adapter = adapter
             setOnItemClickListener { _, _, pos, _ ->
@@ -757,7 +760,7 @@ object InstantsVaultDialog {
         })
         selectionDock.addView(selDeleteBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        root.addView(emptyTv)
+        root.addView(emptyTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         frameRoot.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         frameRoot.addView(
