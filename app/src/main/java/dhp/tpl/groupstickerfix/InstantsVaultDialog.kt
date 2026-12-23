@@ -256,7 +256,7 @@ object InstantsVaultDialog {
         }
 
         clearBtn = TextView(ctx).apply {
-            text = tr("Clear all", "Xóa tất cả")
+            text = tr("Clear", "Xóa")
             textSize = 12.5f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(12), px(7), px(12), px(7))
@@ -932,18 +932,27 @@ object InstantsVaultDialog {
             strokeColor = 0,
         ) {
             val e = entries.getOrNull(idx) ?: return@expressiveOverlayIconButton
-            InstantsVault.deleteEntry(ctx, e.id)
-            thumbCache.remove(e.id)
-            entries.removeAt(idx)
-            onChanged(e.id)
-            if (entries.isEmpty()) {
-                try { videoView.stopPlayback() } catch (_: Throwable) {}
-                viewer.dismiss()
-            } else {
-                if (idx >= entries.size) idx = entries.size - 1
-                renderCurrent()
-            }
-            Toast.makeText(ctx, tr("Deleted from Vault", "Đã xóa khỏi Kho"), Toast.LENGTH_SHORT).show()
+            M3Ui.showExpressiveDialog(
+                ctx = ctx,
+                title = tr("Delete this Instant?", "Xóa Instant này?"),
+                message = tr("Remove this Instant from the vault?", "Xóa Instant này khỏi kho lưu trữ?"),
+                positiveText = tr("Delete", "Xóa"),
+                destructive = true,
+                onPositive = {
+                    InstantsVault.deleteEntry(ctx, e.id)
+                    thumbCache.remove(e.id)
+                    entries.removeAt(idx)
+                    onChanged(e.id)
+                    if (entries.isEmpty()) {
+                        try { videoView.stopPlayback() } catch (_: Throwable) {}
+                        viewer.dismiss()
+                    } else {
+                        if (idx >= entries.size) idx = entries.size - 1
+                        renderCurrent()
+                    }
+                    Toast.makeText(ctx, tr("Deleted from Vault", "Đã xóa khỏi Kho"), Toast.LENGTH_SHORT).show()
+                },
+            )
         }
 
         val btnSize = px(44)
