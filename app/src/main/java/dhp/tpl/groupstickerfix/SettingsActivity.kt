@@ -19,7 +19,6 @@ import android.widget.TextView
 import android.widget.Toast
 
 class SettingsActivity : Activity() {
-    private val initialValues = LinkedHashMap<String, Boolean>()
 
     @SuppressLint("WorldReadableFiles")
     private fun openPrefs(): Pair<SharedPreferences, Boolean> = try {
@@ -31,10 +30,6 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val (prefs, shared) = openPrefs()
-        for (t in Prefs.TWEAKS) {
-            val saved = savedInstanceState?.takeIf { it.containsKey("init_${t.key}") }?.getBoolean("init_${t.key}")
-            initialValues[t.key] = saved ?: prefs.getBoolean(t.key, Prefs.defaultValue(t.key))
-        }
         val themeMode = prefs.getString("theme_mode", "system") ?: "system"
         val langMode = prefs.getString("language_mode", "system") ?: "system"
         val vi = Strings.isVietnamese(this, langMode)
@@ -161,30 +156,6 @@ class SettingsActivity : Activity() {
         })
         root.addView(headerCard)
 
-        lateinit var restartBtn: TextView
-
-        fun changedTargetApps(): List<String> = Prefs.TWEAKS
-            .filter { prefs.getBoolean(it.key, Prefs.defaultValue(it.key)) != initialValues[it.key] }
-            .map { it.targetPkg }
-            .distinct()
-
-        fun updateRestartButton() {
-            val changed = changedTargetApps()
-            if (changed.isEmpty()) {
-                restartBtn.isEnabled = false
-                restartBtn.text = tr("Restart changed apps (no changes)", "Khởi động lại app đã đổi (chưa thay đổi)")
-                restartBtn.setTextColor(pal.onSurfaceVariant)
-                restartBtn.background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(24).toFloat())
-            } else {
-                val names = changed.map { Prefs.TARGET_APPS[it] ?: it }
-                restartBtn.isEnabled = true
-                restartBtn.text = "${tr("Restart changed apps", "Khởi động lại")} · ${names.joinToString(", ")}"
-                restartBtn.setTextColor(pal.onPrimary)
-                restartBtn.background = M3Ui.roundedBg(pal.primary, px(24).toFloat(), rippleColor = pal.ripple)
-                M3Ui.applyExpressivePress(restartBtn)
-            }
-        }
-
         // Grouped M3 Expressive Segmented Cards per Target App (24dp outer, 4dp inner, 3dp gap)
         val groups = Prefs.TWEAKS.groupBy { it.targetPkg }
         for ((pkg, tweaks) in groups) {
@@ -233,7 +204,6 @@ class SettingsActivity : Activity() {
                     initialChecked = prefs.getBoolean(t.key, Prefs.defaultValue(t.key)),
                 ) { on ->
                     prefs.edit().putBoolean(t.key, on).commit()
-                    updateRestartButton()
                 }
                 row.setOnClickListener { sw.performClick() }
                 row.addView(texts)
@@ -247,84 +217,10 @@ class SettingsActivity : Activity() {
             })
         }
 
-        // Expressive Restart Button
-        restartBtn = TextView(this).apply {
-            textSize = 14f
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(px(20), px(14), px(20), px(14))
-            setOnClickListener {
-                val targets = changedTargetApps()
-                if (targets.isEmpty()) return@setOnClickListener
-                isEnabled = false
-                Thread {
-                    val restarted = ArrayList<String>()
-                    for (pkg in targets) {
-                        val label = Prefs.TARGET_APPS[pkg] ?: pkg
-                        val stoppedByRoot = forceStopPackage(pkg)
-                        if (!stoppedByRoot) {
-                            sendHookForceStop(prefs, pkg)
-                            try { Thread.sleep(350) } catch (_: Throwable) {}
-                        }
-                        restarted.add(label)
-                        for (t in Prefs.TWEAKS) {
-                            if (t.targetPkg == pkg) {
-                                initialValues[t.key] = prefs.getBoolean(t.key, Prefs.defaultValue(t.key))
-                            }
-                        }
-                        runOnUiThread {
-                            try {
-                                packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }?.let { startActivity(it) }
-                            } catch (_: Throwable) {}
-                        }
-                    }
-                    runOnUiThread {
-                        if (restarted.isNotEmpty()) {
-                            Toast.makeText(
-                                this@SettingsActivity,
-                                "${tr("Restarted", "Đã khởi động lại")}: ${restarted.joinToString(", ")}",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                        updateRestartButton()
-                    }
-                }.start()
-            }
-        }
-        updateRestartButton()
-        root.addView(restartBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = px(14)
-        })
-
         setContentView(ScrollView(this).apply {
             setBackgroundColor(pal.surface)
             addView(root)
         })
         M3Ui.applySystemBars(window, pal.surface, dark)
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        for ((k, v) in initialValues) {
-            outState.putBoolean("init_$k", v)
-        }
-    }
-
-    private fun forceStopPackage(pkg: String): Boolean = try {
-        val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "am force-stop $pkg"))
-        proc.waitFor() == 0
-    } catch (_: Throwable) {
-        false
-    }
-
-    private fun sendHookForceStop(prefs: SharedPreferences, pkg: String) {
-        try {
-            prefs.edit().putLong("kill_at_$pkg", System.currentTimeMillis()).commit()
-        } catch (_: Throwable) {}
-        try {
-            sendBroadcast(Intent(HookEntry.ACTION_FORCE_STOP).setPackage(pkg))
-        } catch (_: Throwable) {}
     }
 }
