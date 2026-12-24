@@ -2117,32 +2117,70 @@ object MessengerInstants {
             optional = true,
         )
         if (!unlockedLegacy) {
-            val gateInfo = resolveQuickSnapGateClass(lpparam.classLoader)
-            if (gateInfo != null) {
-                val (_, gateCls, fbSessionCls) = gateInfo
-                val hook = object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) {
-                            param.result = true
+            var hooked = 0
+            // Structural DexKit resolution: find (FbUserSession)->boolean gates called alongside MsgrQuicksnapImmersiveDialPicker
+            try {
+                val dialGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_dial_v2") { bridge ->
+                    val dialCallers = bridge.findMethod {
+                        matcher {
+                            declaredClass(COMPOSER_FRAG)
+                            invokeMethods {
+                                add {
+                                    declaredClass("com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapImmersiveDialPicker")
+                                }
+                            }
                         }
                     }
+                    dialCallers.flatMap { it.invokes }.filter { inv ->
+                        inv.returnTypeName == "boolean" &&
+                            inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession")
+                    }.distinctBy { it.descriptor }.ifEmpty { null }
                 }
-                var hooked = 0
-                for (m in gateCls.declaredMethods) {
-                    if (!m.isSynthetic && !Modifier.isStatic(m.modifiers) &&
-                        m.returnType == Boolean::class.javaPrimitiveType &&
-                        m.parameterTypes.contentEquals(arrayOf(fbSessionCls))
-                    ) {
+                if (!dialGates.isNullOrEmpty()) {
+                    val hook = object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) {
+                                param.result = true
+                            }
+                        }
+                    }
+                    for (m in dialGates) {
                         XposedBridge.hookMethod(m, hook)
                         hooked++
                     }
+                    XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters dial (${dialGates.joinToString { "${it.declaringClass.name}.${it.name}" }})")
                 }
-                if (hooked > 0) {
-                    XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters via ${gateCls.name} ($hooked methods)")
-                } else {
-                    PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: [messenger] Instant Filters dial resolve failed: $t")
+            }
+
+            if (hooked == 0) {
+                val gateInfo = resolveQuickSnapGateClass(lpparam.classLoader)
+                if (gateInfo != null) {
+                    val (_, gateCls, fbSessionCls) = gateInfo
+                    val hook = object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) {
+                                param.result = true
+                            }
+                        }
+                    }
+                    for (m in gateCls.declaredMethods) {
+                        if (!m.isSynthetic && !Modifier.isStatic(m.modifiers) &&
+                            m.returnType == Boolean::class.javaPrimitiveType &&
+                            m.parameterTypes.contentEquals(arrayOf(fbSessionCls))
+                        ) {
+                            XposedBridge.hookMethod(m, hook)
+                            hooked++
+                        }
+                    }
+                    if (hooked > 0) {
+                        XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters via ${gateCls.name} ($hooked methods)")
+                    }
                 }
-            } else {
+            }
+
+            if (hooked == 0) {
                 PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
             }
         }
