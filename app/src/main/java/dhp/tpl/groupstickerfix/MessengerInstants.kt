@@ -2108,10 +2108,21 @@ object MessengerInstants {
 
     private fun installFiltersUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         var hooked = 0
-        // 1. Pure DexKit: hook all (FbUserSession)->boolean gates invoked in MsgrQuicksnapComposerFragment.onCreate
-        // and alongside MsgrQuicksnapImmersiveDialPicker (covers 1vd.A0I, UZr.A09, 1vd.A0A across versions).
+        val videoGateClassName = resolveQuickSnapGateClass(lpparam.classLoader)?.second?.name
+        // 1. Pure DexKit: hook (FbUserSession)->boolean filter/dial gates in MsgrQuicksnapComposerFragment.onCreate
+        // and alongside MsgrQuicksnapImmersiveDialPicker, excluding Video Instant gates so toggling Video Instant OFF
+        // actually disables it without conflicting with Instant Filters.
         try {
-            val composerGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_gates_v3") { bridge ->
+            val composerGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_gates_v4") { bridge ->
+                val videoGateDescriptors = bridge.findMethod {
+                    matcher {
+                        usingStrings("Failed to snapshot recording capture attribution")
+                    }
+                }.flatMap { it.invokes }.filter { inv ->
+                    inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession")
+                }.mapTo(HashSet()) { it.descriptor }
+
                 val onCreateMethods = bridge.findMethod {
                     matcher {
                         declaredClass(COMPOSER_FRAG)
@@ -2130,7 +2141,9 @@ object MessengerInstants {
                 }
                 (onCreateMethods + dialCallers).flatMap { it.invokes }.filter { inv ->
                     inv.returnTypeName == "boolean" &&
-                        inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession")
+                        inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession") &&
+                        inv.className != videoGateClassName &&
+                        inv.descriptor !in videoGateDescriptors
                 }.distinctBy { it.descriptor }.ifEmpty { null }
             }
             if (!composerGates.isNullOrEmpty()) {
