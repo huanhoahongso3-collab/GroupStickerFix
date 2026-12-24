@@ -24,6 +24,7 @@ object Prefs {
     const val ZALO_NATIVE_PICKER = "zalo_native_picker"
     const val ZALO_ORIGINAL_QUALITY = "zalo_original_quality"
     const val ZALO_PICKER_ORIGINAL = "zalo_picker_original"
+    const val ZALO_CUSTOM_REACTION = "zalo_custom_reaction"
 
     const val PKG_MESSENGER = "com.facebook.orca"
     const val PKG_INSTAGRAM = "com.instagram.android"
@@ -55,6 +56,7 @@ object Prefs {
         Tweak(ZALO_NATIVE_PICKER, "Zalo: Android photo picker", "The image button opens Android's own photo picker (photos and videos, single or multiple) instead of Zalo's gallery", PKG_ZALO),
         Tweak(ZALO_ORIGINAL_QUALITY, "Zalo: send photos in original quality", "Default to Original/HD quality when sending photos from Zalo (ported from ElectroHeavenVN/ZaloXposed)", PKG_ZALO),
         Tweak(ZALO_PICKER_ORIGINAL, "Zalo: always send original photo via photo picker", "Force Original quality and skip re-encoding upright JPEG/PNGs when sending from the Android photo picker", PKG_ZALO),
+        Tweak(ZALO_CUSTOM_REACTION, "Zalo: custom emoji reactions", "Add an Emoji button to Zalo's reaction bar to react with any Unicode emoji (ported from zalo-patch)", PKG_ZALO),
     )
     fun defaultValue(key: String): Boolean = key != MESSENGER_INSTANTS_VIDEO_UPLOAD
 }

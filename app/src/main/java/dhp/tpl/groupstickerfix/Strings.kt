@@ -50,6 +50,7 @@ object Strings {
             Prefs.ZALO_NATIVE_PICKER -> "Bộ chọn ảnh Android"
             Prefs.ZALO_ORIGINAL_QUALITY -> "Gửi ảnh chất lượng gốc"
             Prefs.ZALO_PICKER_ORIGINAL -> "Luôn gửi ảnh gốc qua bộ chọn ảnh"
+            Prefs.ZALO_CUSTOM_REACTION -> "Thả cảm xúc emoji tùy chỉnh"
             else -> key
         }
     }
@@ -75,6 +76,7 @@ object Strings {
             Prefs.ZALO_NATIVE_PICKER -> "Nút chọn ảnh mở bộ chọn ảnh hệ thống Android (ảnh & video, một hoặc nhiều) thay cho thư viện Zalo"
             Prefs.ZALO_ORIGINAL_QUALITY -> "Mặc định gửi ảnh chất lượng Gốc/HD trên Zalo (port từ ElectroHeavenVN/ZaloXposed)"
             Prefs.ZALO_PICKER_ORIGINAL -> "Ép chất lượng Gốc và giữ nguyên file JPEG/PNG khi gửi qua bộ chọn ảnh Android"
+            Prefs.ZALO_CUSTOM_REACTION -> "Thêm nút Emoji vào thanh cảm xúc Zalo để thả bất kỳ emoji nào (port từ zalo-patch)"
             else -> ""
         }
     }
