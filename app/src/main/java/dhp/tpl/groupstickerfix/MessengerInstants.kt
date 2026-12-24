@@ -2107,16 +2107,29 @@ object MessengerInstants {
     }
 
     private fun installFiltersUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
-        val unlockedLegacy = unlockMobileConfigFlag(
-            lpparam = lpparam,
-            modulePath = modulePath,
-            cacheName = "instants_filters_mc",
-            mcId = 0x101043a00033aa3L,
-            label = "Messenger Instant Filters",
-            prefKey = Prefs.MESSENGER_INSTANTS_FILTERS,
-            optional = true,
+        val filterMcIds = listOf(
+            "instants_filters_mc" to 0x101043a00033aa3L,
+            "instants_filters_mc_591_composer" to 0x101043700023ab4L,
+            "instants_filters_mc_591_sheet" to 0x101043700033ab5L,
+            "instants_filters_mc_591_swipe" to 0x1010437000b3ab8L,
+            "instants_filters_mc_591_dial" to 0x101043700233ab9L,
         )
-        if (!unlockedLegacy) {
+        var unlockedAny = false
+        for ((cacheName, mcId) in filterMcIds) {
+            if (unlockMobileConfigFlag(
+                    lpparam = lpparam,
+                    modulePath = modulePath,
+                    cacheName = cacheName,
+                    mcId = mcId,
+                    label = "Messenger Instant Filters",
+                    prefKey = Prefs.MESSENGER_INSTANTS_FILTERS,
+                    optional = true,
+                )
+            ) {
+                unlockedAny = true
+            }
+        }
+        if (!unlockedAny) {
             var hooked = 0
             // Structural DexKit resolution: find (FbUserSession)->boolean gates called alongside MsgrQuicksnapImmersiveDialPicker
             try {
