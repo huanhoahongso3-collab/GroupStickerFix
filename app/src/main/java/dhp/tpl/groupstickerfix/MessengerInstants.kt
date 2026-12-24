@@ -2110,13 +2110,27 @@ object MessengerInstants {
         var hooked = 0
         val videoGateClassName = resolveQuickSnapGateClass(lpparam.classLoader)?.second?.name
         // 1. Pure DexKit: find the filter model class from "selected_swipe_filter" in MsgrQuicksnapComposerFragment,
-        // then hook all (FbUserSession)->boolean filter/dial gates in onCreate, dial callers, and filter-model callers
-        // (excluding Video Instant gates so toggling Video Instant OFF actually disables it).
+        // then hook all (FbUserSession)->boolean filter gates in onCreate and filter-model callers
+        // (excluding Video Instant gates and audience dial gates so turning Video Instant OFF stays off).
         try {
-            val composerGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_gates_v5") { bridge ->
+            val composerGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_gates_v6") { bridge ->
                 val videoGateDescriptors = bridge.findMethod {
                     matcher {
                         usingStrings("Failed to snapshot recording capture attribution")
+                    }
+                }.flatMap { it.invokes }.filter { inv ->
+                    inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession")
+                }.mapTo(HashSet()) { it.descriptor }
+
+                val dialOnlyDescriptors = bridge.findMethod {
+                    matcher {
+                        declaredClass(COMPOSER_FRAG)
+                        invokeMethods {
+                            add {
+                                declaredClass("com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapImmersiveDialPicker")
+                            }
+                        }
                     }
                 }.flatMap { it.invokes }.filter { inv ->
                     inv.returnTypeName == "boolean" &&
@@ -2150,21 +2164,12 @@ object MessengerInstants {
                         name = "onCreate"
                     }
                 }
-                val dialCallers = bridge.findMethod {
-                    matcher {
-                        declaredClass(COMPOSER_FRAG)
-                        invokeMethods {
-                            add {
-                                declaredClass("com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapImmersiveDialPicker")
-                            }
-                        }
-                    }
-                }
-                (onCreateMethods + dialCallers + filterModelCallers).flatMap { it.invokes }.filter { inv ->
+                (onCreateMethods + filterModelCallers).flatMap { it.invokes }.filter { inv ->
                     inv.returnTypeName == "boolean" &&
                         inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession") &&
                         inv.className != videoGateClassName &&
-                        inv.descriptor !in videoGateDescriptors
+                        inv.descriptor !in videoGateDescriptors &&
+                        inv.descriptor !in dialOnlyDescriptors
                 }.distinctBy { it.descriptor }.ifEmpty { null }
             }
             if (!composerGates.isNullOrEmpty()) {
@@ -2186,11 +2191,10 @@ object MessengerInstants {
         }
 
         // 2. Pure DexKit scoped MC hook: arm ThreadLocal around the composer filter-UI setup method
-        // (invokes ClippedQuicksnapFrameLayout), MsgrInstantsFilterDetailsSheet, and all callers of the
-        // "selected_swipe_filter" model class (e.g. swipe filter & video filter controllers) so their
-        // MobileConfigUnsafeContext boolean checks return true without hardcoding any MC IDs.
+        // (only its 3-param MC check if present, avoiding unrelated 0x0227 video/NUX flags),
+        // MsgrInstantsFilterDetailsSheet, and all callers of the "selected_swipe_filter" model class.
         try {
-            val scopedMc = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc_scoped_v5") { bridge ->
+            val scopedMc = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc_scoped_v6") { bridge ->
                 val filterModelClass = bridge.findMethod {
                     matcher {
                         declaredClass(COMPOSER_FRAG)
@@ -2212,7 +2216,7 @@ object MessengerInstants {
                     emptyList()
                 }
 
-                val callers = bridge.findMethod {
+                val frameCallers = bridge.findMethod {
                     matcher {
                         declaredClass(COMPOSER_FRAG)
                         invokeMethods {
@@ -2221,22 +2225,29 @@ object MessengerInstants {
                             }
                         }
                     }
-                } + bridge.findMethod {
+                }
+                val otherCallers = bridge.findMethod {
                     matcher {
                         declaredClass("com.facebook.messaging.quicksnap.consumption.viewer.uicomponents.MsgrInstantsFilterDetailsSheet")
                     }
                 } + filterModelCallers
-                val mcTargets = callers.flatMap { it.invokes }.filter { inv ->
+
+                val frameMc = frameCallers.flatMap { it.invokes }.filter { inv ->
                     inv.className == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" &&
                         inv.returnTypeName == "boolean" &&
                         inv.paramTypeNames.lastOrNull() == "long"
-                }.distinctBy { it.descriptor }
-                val activeCallers = callers.filter { c ->
-                    c.invokes.any { inv ->
-                        inv.className == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" &&
-                            inv.returnTypeName == "boolean" &&
-                            inv.paramTypeNames.lastOrNull() == "long"
-                    }
+                }
+                val frameTargetedMc = frameMc.filter { it.paramTypeNames.size == 3 }.ifEmpty { frameMc }
+                val otherMc = otherCallers.flatMap { it.invokes }.filter { inv ->
+                    inv.className == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" &&
+                        inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames.lastOrNull() == "long"
+                }
+
+                val mcTargets = (frameTargetedMc + otherMc).distinctBy { it.descriptor }
+                val targetDescriptors = mcTargets.mapTo(HashSet()) { it.descriptor }
+                val activeCallers = (frameCallers + otherCallers).filter { c ->
+                    c.invokes.any { it.descriptor in targetDescriptors }
                 }.distinctBy { it.descriptor }
                 (activeCallers + mcTargets).ifEmpty { null }
             }
