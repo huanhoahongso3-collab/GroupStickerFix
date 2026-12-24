@@ -63,7 +63,6 @@ object ZaloCustomReaction {
         val companionInstance: Any?,
         val factory: Method,
         val barWidth: Method?,
-        val expand: Method?,
     ) {
         fun newReaction(emoji: String): Any? {
             val receiver = if (Modifier.isStatic(factory.modifiers)) null else companionInstance
@@ -87,8 +86,6 @@ object ZaloCustomReaction {
     private class EmojiButtonMarker
 
     private val pickerEntryPoints = Collections.synchronizedMap(WeakHashMap<ViewGroup, String>())
-    private val pickerByListener = Collections.synchronizedMap(WeakHashMap<Any, ViewGroup>())
-    private val expandHookedClasses = Collections.synchronizedSet(HashSet<Class<*>>())
 
     @Volatile private var bindings: EmojiBindings? = null
     @Volatile private var cachedCatalogEn: List<Category>? = null
@@ -218,11 +215,6 @@ object ZaloCustomReaction {
             factory.isAccessible = true
 
             val barWidth = runCatching { baseCls.getMethod("getReactionBarWidth").apply { isAccessible = true } }.getOrNull()
-            val expand = listenerType.methods.filter { m ->
-                !Modifier.isStatic(m.modifiers) &&
-                    m.returnType == Void.TYPE &&
-                    m.parameterTypes.contentEquals(arrayOf(String::class.java))
-            }.singleOrNull()?.apply { isAccessible = true }
 
             EmojiBindings(
                 listenerType = listenerType,
@@ -232,7 +224,6 @@ object ZaloCustomReaction {
                 companionInstance = companionInstance,
                 factory = factory,
                 barWidth = barWidth,
-                expand = expand,
             )
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [zalo] resolveBindings failed: $t")
@@ -248,7 +239,6 @@ object ZaloCustomReaction {
 
     private fun attachEmojiButton(picker: ViewGroup, entryPoint: String) {
         pickerEntryPoints[picker] = entryPoint
-        registerExpandRoute(picker)
         if (findEmojiButton(picker) != null) return
 
         val ctx = picker.context
@@ -270,33 +260,6 @@ object ZaloCustomReaction {
         }
         val size = dp(ctx, CUSTOM_BUTTON_DP)
         picker.addView(btn, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, size))
-    }
-
-    private fun registerExpandRoute(picker: ViewGroup) {
-        val b = bindings ?: return
-        val expandBase = b.expand ?: return
-        val listener = runCatching { b.listenerOf(picker) }.getOrNull() ?: return
-        if (!b.listenerType.isInstance(listener)) return
-        pickerByListener[listener] = picker
-
-        val listenerCls = listener.javaClass
-        if (!expandHookedClasses.add(listenerCls)) return
-
-        runCatching {
-            val concreteExpand = listenerCls.getMethod(expandBase.name, String::class.java).apply { isAccessible = true }
-            XposedBridge.hookMethod(
-                concreteExpand,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!HookPrefs.enabled(Prefs.ZALO_CUSTOM_REACTION)) return
-                        val captured = param.thisObject ?: return
-                        val routed = pickerByListener[captured] ?: return
-                        param.result = null
-                        openEmojiDialog(routed, captured, detachedAllowed = true)
-                    }
-                },
-            )
-        }
     }
 
     private fun layoutEmojiButton(picker: ViewGroup) {
