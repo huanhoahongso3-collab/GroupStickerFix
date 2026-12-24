@@ -1132,28 +1132,39 @@ object InstagramInstants {
         return found
     }
 
-    private fun extractUserFromMedia(mediaObj: Any): Any? {
+    private fun extractUserFromObject(
+        target: Any?,
+        depth: Int = 0,
+        visited: java.util.IdentityHashMap<Any, Boolean> = java.util.IdentityHashMap(),
+    ): Any? {
+        if (target == null || depth > 2) return null
         val uc = userClass ?: return null
-        runCatching { XposedHelpers.callMethod(mediaObj, "getUser") }.getOrNull()?.let {
+        if (uc.isInstance(target)) return target
+        if (visited.put(target, true) != null) return null
+        runCatching { XposedHelpers.callMethod(target, "getUser") }.getOrNull()?.let {
             if (uc.isInstance(it)) return it
         }
-        for (f in allInstanceFields(mediaObj.javaClass)) {
-            if (uc.isAssignableFrom(f.type)) {
-                val u = runCatching { f.isAccessible = true; f.get(mediaObj) }.getOrNull()
+        for (m in target.javaClass.declaredMethods) {
+            if (Modifier.isStatic(m.modifiers) || m.isSynthetic || m.parameterTypes.isNotEmpty()) continue
+            if (uc.isAssignableFrom(m.returnType)) {
+                val u = runCatching { m.isAccessible = true; m.invoke(target) }.getOrNull()
                 if (u != null) return u
             }
         }
-        // Modern Instagram Media stores fields inside an inner MediaData object
-        for (f in mediaObj.javaClass.declaredFields) {
-            if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
-            val tn = f.type.name
-            if (tn.startsWith("java.") || tn.startsWith("android.") || tn.startsWith("kotlin.")) continue
-            val inner = runCatching { f.isAccessible = true; f.get(mediaObj) }.getOrNull() ?: continue
-            for (inf in allInstanceFields(inner.javaClass)) {
-                if (uc.isAssignableFrom(inf.type)) {
-                    val u = runCatching { inf.isAccessible = true; inf.get(inner) }.getOrNull()
-                    if (u != null) return u
-                }
+        for (f in allInstanceFields(target.javaClass)) {
+            if (uc.isAssignableFrom(f.type)) {
+                val u = runCatching { f.isAccessible = true; f.get(target) }.getOrNull()
+                if (u != null) return u
+            }
+        }
+        if (depth < 2) {
+            for (f in allInstanceFields(target.javaClass)) {
+                val ft = f.type
+                if (ft.isPrimitive || ft == String::class.java) continue
+                val tn = ft.name
+                if (tn.startsWith("java.") || tn.startsWith("android.") || tn.startsWith("kotlin.") || tn.startsWith("kotlinx.")) continue
+                val inner = runCatching { f.isAccessible = true; f.get(target) }.getOrNull() ?: continue
+                extractUserFromObject(inner, depth + 1, visited)?.let { return it }
             }
         }
         return null
@@ -1185,7 +1196,10 @@ object InstagramInstants {
             }
         }
         if (userObj == null && mediaObj != null) {
-            userObj = extractUserFromMedia(mediaObj)
+            userObj = extractUserFromObject(mediaObj)
+        }
+        if (userObj == null) {
+            userObj = extractUserFromObject(obj)
         }
 
         val urlAndType: Pair<String, Boolean>?
@@ -1213,7 +1227,11 @@ object InstagramInstants {
             sender = sender,
             ownerId = ownerId,
             avatarUrl = avatarUrl,
-        ).also { extractedItemCache[obj] = it }
+        ).also {
+            if (sender.isNotBlank() && avatarUrl.isNotBlank()) {
+                extractedItemCache[obj] = it
+            }
+        }
     }
 
     private fun extractQuickSnapModelUrl(item: Any): Pair<String, Boolean>? {
@@ -1314,8 +1332,8 @@ object InstagramInstants {
         if (obj == null) return null
         val url = runCatching { XposedHelpers.callMethod(obj, "getUrl") as? String }.getOrNull()
         if (!url.isNullOrBlank() && url.startsWith("http")) return url
-        for (f in obj.javaClass.declaredFields) {
-            if (Modifier.isStatic(f.modifiers) || f.type != String::class.java) continue
+        for (f in allInstanceFields(obj.javaClass)) {
+            if (f.type != String::class.java) continue
             val s = runCatching { f.isAccessible = true; f.get(obj) as? String }.getOrNull()
             if (!s.isNullOrBlank() && s.startsWith("http")) return s
         }
@@ -1402,45 +1420,82 @@ object InstagramInstants {
         return ""
     }
 
+    private fun isDifferentMediaUrl(candidate: String?, mediaUrl: String): Boolean {
+        if (candidate.isNullOrBlank() || !candidate.startsWith("http", true)) return false
+        return candidate != mediaUrl && candidate.substringBefore('?') != mediaUrl.substringBefore('?')
+    }
+
+    private fun isLikelyCdnImageUrl(url: String): Boolean {
+        val low = url.lowercase()
+        if (low.substringBefore('?').contains(".mp4")) return false
+        return low.contains("cdninstagram") || low.contains("fbcdn") || low.contains("scontent")
+    }
+
+    private fun extractImageUrlFromObject(target: Any, mediaUrl: String, checkStrings: Boolean): String? {
+        runCatching { XposedHelpers.callMethod(target, "getProfilePicUrl") }.getOrNull()?.let { picObj ->
+            val u = (picObj as? String) ?: extractUrlFromImageUrl(picObj)
+            if (isDifferentMediaUrl(u, mediaUrl)) return u
+        }
+        val iuc = imageUrlClass
+        if (iuc != null) {
+            for (m in target.javaClass.declaredMethods) {
+                if (Modifier.isStatic(m.modifiers) || m.isSynthetic || m.parameterTypes.isNotEmpty()) continue
+                if (iuc.isAssignableFrom(m.returnType)) {
+                    val v = runCatching { m.isAccessible = true; m.invoke(target) }.getOrNull() ?: continue
+                    val url = extractUrlFromImageUrl(v)
+                    if (isDifferentMediaUrl(url, mediaUrl)) return url
+                }
+            }
+            for (f in allInstanceFields(target.javaClass)) {
+                if (!iuc.isAssignableFrom(f.type)) continue
+                val v = runCatching { f.isAccessible = true; f.get(target) }.getOrNull() ?: continue
+                val url = extractUrlFromImageUrl(v)
+                if (isDifferentMediaUrl(url, mediaUrl)) return url
+            }
+        }
+        if (checkStrings) {
+            var fallbackUrl: String? = null
+            for (f in allInstanceFields(target.javaClass)) {
+                if (f.type != String::class.java) continue
+                val s = runCatching { f.isAccessible = true; f.get(target) as? String }.getOrNull()
+                if (isDifferentMediaUrl(s, mediaUrl) && !s!!.substringBefore('?').contains(".mp4", true)) {
+                    if (isLikelyCdnImageUrl(s)) return s
+                    if (fallbackUrl == null) fallbackUrl = s
+                }
+            }
+            if (fallbackUrl != null) return fallbackUrl
+        }
+        return null
+    }
+
     private fun extractAvatarUrl(container: Any, user: Any?, mediaUrl: String): String {
         if (user != null) {
-            val picObj = runCatching { XposedHelpers.callMethod(user, "getProfilePicUrl") }.getOrNull()
-            val u = (picObj as? String) ?: extractUrlFromImageUrl(picObj)
-            if (!u.isNullOrBlank() && u.startsWith("http", true) && u != mediaUrl) return u
-            val iuc = imageUrlClass
-            if (iuc != null) {
-                for (f in allInstanceFields(user.javaClass)) {
-                    if (Modifier.isStatic(f.modifiers) || !iuc.isAssignableFrom(f.type)) continue
-                    val v = runCatching { f.isAccessible = true; f.get(user) }.getOrNull() ?: continue
-                    val url = extractUrlFromImageUrl(v)
-                    if (!url.isNullOrBlank() && url.startsWith("http", true) && url != mediaUrl) return url
-                }
-                for (f in user.javaClass.declaredFields) {
-                    if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
-                    val tn = f.type.name
-                    if (tn.startsWith("java.") || tn.startsWith("android.") || tn.startsWith("kotlin.")) continue
-                    val inner = runCatching { f.isAccessible = true; f.get(user) }.getOrNull() ?: continue
-                    for (inf in allInstanceFields(inner.javaClass)) {
-                        if (!iuc.isAssignableFrom(inf.type)) continue
-                        val v = runCatching { inf.isAccessible = true; inf.get(inner) }.getOrNull() ?: continue
-                        val url = extractUrlFromImageUrl(v)
-                        if (!url.isNullOrBlank() && url.startsWith("http", true) && url != mediaUrl) return url
-                    }
-                }
+            extractImageUrlFromObject(user, mediaUrl, checkStrings = true)?.let { return it }
+            for (f in allInstanceFields(user.javaClass)) {
+                if (f.type.isPrimitive) continue
+                val tn = f.type.name
+                if (tn.startsWith("java.") || tn.startsWith("android.") || tn.startsWith("kotlin.") || tn.startsWith("kotlinx.")) continue
+                val inner = runCatching { f.isAccessible = true; f.get(user) }.getOrNull() ?: continue
+                extractImageUrlFromObject(inner, mediaUrl, checkStrings = true)?.let { return it }
             }
         }
         val stm = shareTargetMethod
         if (stm != null && stm.parameterTypes[0].isInstance(container)) {
             val dst = runCatching { stm.invoke(null, container) }.getOrNull()
             if (dst != null) {
-                val iuc = imageUrlClass
-                for (f in dst.javaClass.declaredFields) {
-                    if (Modifier.isStatic(f.modifiers)) continue
-                    val v = runCatching { f.isAccessible = true; f.get(dst) }.getOrNull() ?: continue
-                    val url = if (iuc != null && iuc.isInstance(v)) extractUrlFromImageUrl(v) else null
-                    if (!url.isNullOrBlank() && url.startsWith("http", true) && url != mediaUrl) return url
+                extractImageUrlFromObject(dst, mediaUrl, checkStrings = false)?.let { return it }
+                for (f in allInstanceFields(dst.javaClass)) {
+                    if (!Collection::class.java.isAssignableFrom(f.type)) continue
+                    val col = runCatching { f.isAccessible = true; f.get(dst) as? Collection<*> }.getOrNull() ?: continue
+                    for (elem in col) {
+                        if (elem == null) continue
+                        extractImageUrlFromObject(elem, mediaUrl, checkStrings = true)?.let { return it }
+                    }
                 }
             }
+        }
+        if (mediaClass?.isInstance(container) != true && userClass?.isInstance(container) != true) {
+            extractImageUrlFromObject(container, mediaUrl, checkStrings = false)?.let { return it }
         }
         return ""
     }

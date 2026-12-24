@@ -44,9 +44,9 @@ object InstantsVaultDialog {
     private fun loadAvatarBitmap(ctx: Context, sender: String): Bitmap? {
         val clean = sender.trim()
         if (clean.isEmpty()) return null
-        val key = clean.lowercase()
-        avatarCache.get(key)?.let { return it }
         val file = InstantsVault.avatarFileFor(ctx, clean) ?: return null
+        val key = "${clean.lowercase()}:${file.lastModified()}"
+        avatarCache.get(key)?.let { return it }
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, opts)
