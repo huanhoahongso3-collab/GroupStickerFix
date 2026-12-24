@@ -33,7 +33,7 @@ Open the module app (or its entry in LSPosed) to switch each tweak on or off ind
 - **Messenger: Instants vault (keep forever)** - automatically archives other people's received and viewed Instants locally (surviving watch, 24h expiry, and sender deletion, with sender names & avatars cached locally for UI display only) and adds a Vault button on the Instant viewer, camera, and archive screens with person filtering (with avatars), multi-select Export/Delete, Clear person/all, and full-screen viewing.
 - **Messenger: upload Instant from gallery** - adds a gallery button in the Instant camera; shows a live preview overlay over the camera, swaps the uploaded file at Messenger's upload step, renders Messenger's native read-only corner-arc caption (without the `×` delete button) onto the gallery photo, and detects Live Photos / Motion Photos (asking whether to send as photo or video when video Instant upload is enabled).
 - **Messenger: video Instant gallery upload (Unstable / GUI Unlocked)** - *(Disabled by default)* unlocks Messenger's video Instant gates (GUI, hold-to-record, prefetch, archive) to allow picking gallery videos or Live Photos, previewing in a looping `TextureView`, cropping/rotating in 1:1 square (`VideoCropDialog`), syncing real video duration across `SendOperationOwner`/`attachMedia`/`UploadStep`, and sending by holding Capture (with tap/hold mismatch guards). *(Experimental: known bugs when using/pushing videos — uploaded videos may disappear after ~10 minutes on the server and video captions may not appear.)*
-- **Messenger: Instant camera filters** - unlocks Messenger's swipeable QuickSnap camera filters (`MsgrQuicksnapSwipeFilterController`) by forcing its MobileConfig gate (`0x101043a00033aa3L`) via DexKit.
+- **Messenger: Instant camera filters** - unlocks Messenger's swipeable QuickSnap camera filters (`MsgrQuicksnapSwipeFilterController`) structurally via DexKit (decoupled from Video Instant gates).
 - **Messenger: download View-Once media** - adds a download button in chat View-Once viewers to save both original View-Once photos and decrypted View-Once videos.
 - **Messenger: download Note photos** - adds a **Save Photo** overlay button when viewing someone else's Note that contains a photo or GIF, saving directly to `Pictures/MessengerNotes`.
 - **Instagram: upload Instant from gallery** - adds a gallery button in the Instagram QuickSnap camera supporting **photos** (live squircle preview, tap shutter to send), **videos** (interactive 1:1 square drag-to-crop UI with hardware `MediaCodec`/GLES transcoding preserving audio and 90° rotation, hold shutter to send), and **Live Photos / Motion Photos** (prompts to send as photo or extracted video), plus mismatch guards preventing accidental camera sends.
@@ -41,6 +41,7 @@ Open the module app (or its entry in LSPosed) to switch each tweak on or off ind
 - **Instagram: Instants vault (keep forever)** - automatically archives other people's Instagram Instants locally (photos and videos with sender usernames & avatars, in viewer and background prefetch, skipping your own) and adds a Vault button on the viewer and camera screens, with person filtering, multi-select Export/Delete, and Export All to Gallery.
 - **Zalo: send photos in original quality** - defaults to Original/HD quality when sending photos from Zalo's gallery, camera, paste, and share (ported from [ElectroHeavenVN/ZaloXposed](https://github.com/ElectroHeavenVN/ZaloXposed), AGPL-3.0).
 - **Zalo: always send original photo via photo picker** - forces Original quality and preserves upright JPEG/PNGs without re-encoding when sending from the Android photo picker.
+- **Zalo: custom emoji reactions** - adds an expressive `+ Emoji` button to Zalo's message reaction bar (keeping Zalo's original `+` sticker button intact) with a Material 3 Expressive emoji catalog picker and custom emoji/text input bar, resolved via DexKit (ported from [huanhoahongso3-collab/zalo-patch](https://github.com/huanhoahongso3-collab/zalo-patch/tree/custom-reaction)).
 
 For maintaining or re-finding Messenger hooks in smali after major app rewrites, see [MESSENGER_HOOKS.md](MESSENGER_HOOKS.md).
 
@@ -52,7 +53,7 @@ For maintaining or re-finding Messenger hooks in smali after major app rewrites,
 ## Troubleshooting
 The module logs lines tagged `GroupStickerFix` to the LSPosed module log. In Zalo every received image logs its source, MIME, label, extras and the decision taken, which shows what tag your keyboard sets. If a sticker still arrives as an image, open an issue with those lines and the app version.
 
-Tested against Messenger 587.0.0.54.96, 588.1.0.66.98, and 590.0.0.61.199, Instagram 458.0.0.58.163, and Zalo 26.10.02 / 26.12.01. Other versions rely on the DexKit fingerprints still matching.
+Tested against Messenger 587.0.0.54.96 – 591.1.0.72.94, Instagram 458.0.0.58.163 – 459.0.0.47.68, and Zalo 26.10.02 – 26.12.01. Other versions rely on the DexKit fingerprints still matching.
 
 > **Note:** When sending videos via the Google Photos / Native Photo Picker hook in Messenger, `GalleryMediaItem.Builder`'s `long` fields are ordered alphabetically (`dateAdded`, `durationMs`, `id`, `sizeBytes`). Setting `durationMs` at index `1` prevents videos from showing an inflated duration (billions of seconds).
 
@@ -61,6 +62,7 @@ CI (`.github/workflows/build.yml`) builds and signs a release APK with Gradle 8.
 
 ## Credits & Sponsors
 - **Zalo original quality photo sending** (`ZaloOriginalQuality.kt`) is ported from [ElectroHeavenVN/ZaloXposed](https://github.com/ElectroHeavenVN/ZaloXposed) (`DefaultOriginalQualityHook.java`), licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**.
+- **Zalo custom emoji reactions** (`ZaloCustomReaction.kt`) is ported from [huanhoahongso3-collab/zalo-patch](https://github.com/huanhoahongso3-collab/zalo-patch/tree/custom-reaction).
 - **Financial Sponsor:** Special thanks to **Nguyen** for sponsoring this project financially.
 
 ## How a sticker is recognised
