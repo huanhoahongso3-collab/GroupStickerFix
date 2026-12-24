@@ -1,16 +1,23 @@
 package dhp.tpl.groupstickerfix
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
+import android.widget.EditText
 import android.widget.GridView
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -474,11 +481,71 @@ object ZaloCustomReaction {
         }
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, gridHeight))
 
+        val input = EditText(ctx).apply {
+            hint = Strings.pick(vi, "Custom emoji or text", "Emoji hoặc chữ tùy chỉnh")
+            setHintTextColor(pal.onSurfaceVariant)
+            setTextColor(pal.onSurface)
+            textSize = 15f
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setPadding(px(16), 0, px(16), 0)
+            background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                setStroke(px(1), pal.outlineVariant)
+                cornerRadius = px(24).toFloat()
+            }
+            setOnFocusChangeListener { _, focused ->
+                val lp = grid.layoutParams
+                lp.height = if (focused) px(96) else gridHeight
+                grid.layoutParams = lp
+            }
+        }
+        val submitCustom = {
+            val text = input.text?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty()) {
+                dlg.dismiss()
+                sendEmoji(picker, listener, text, detachedAllowed)
+            }
+        }
+        input.setOnEditorActionListener { _, _, _ ->
+            submitCustom()
+            true
+        }
+        val sendBtn = TextView(ctx).apply {
+            text = Strings.pick(vi, "Send", "Gửi")
+            textSize = 13.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(pal.onPrimary)
+            gravity = Gravity.CENTER
+            background = M3Ui.roundedBg(pal.primary, px(999).toFloat(), rippleColor = pal.ripple)
+            setPadding(px(18), 0, px(18), 0)
+            M3Ui.applyExpressivePress(this)
+            setOnClickListener { submitCustom() }
+        }
+        val customRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(input, LinearLayout.LayoutParams(0, px(44), 1f))
+            addView(
+                sendBtn,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(44)).apply {
+                    marginStart = px(8)
+                },
+            )
+        }
+        root.addView(
+            customRow,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = px(10)
+            },
+        )
+
         dlg.setContentView(root)
         dlg.show()
         dlg.window?.apply {
             val w = (ctx.resources.displayMetrics.widthPixels * 0.92f).toInt().coerceAtMost(px(440))
             setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             M3Ui.applySystemBars(this, pal.surfaceContainerHigh, dark)
         }
     }
@@ -496,9 +563,32 @@ object ZaloCustomReaction {
             val reaction = b.newReaction(emoji)
             val entryPoint = pickerEntryPoints[picker] ?: ""
             b.invokeCallback(listener, reaction, entryPoint)
+            dismissReactionPopup(picker)
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [zalo] sendEmoji failed: ${t.cause ?: t}")
         }
+    }
+
+    private fun dismissReactionPopup(picker: ViewGroup) {
+        picker.postDelayed({
+            val act = findActivity(picker.context) ?: return@postDelayed
+            if (picker.isAttachedToWindow && picker.isShown) {
+                val root = picker.rootView
+                if (root != null && root !== act.window?.decorView) {
+                    root.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+                    root.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+                }
+            }
+        }, 150L)
+    }
+
+    private fun findActivity(ctx: Context?): Activity? {
+        var c = ctx
+        while (c is ContextWrapper) {
+            if (c is Activity) return c
+            c = c.baseContext
+        }
+        return c as? Activity
     }
 
     private fun loadCatalog(ctx: Context, vi: Boolean): List<Category> {
