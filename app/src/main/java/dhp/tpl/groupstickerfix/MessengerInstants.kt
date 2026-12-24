@@ -2109,11 +2109,11 @@ object MessengerInstants {
     private fun installFiltersUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         var hooked = 0
         val videoGateClassName = resolveQuickSnapGateClass(lpparam.classLoader)?.second?.name
-        // 1. Pure DexKit: hook (FbUserSession)->boolean filter/dial gates in MsgrQuicksnapComposerFragment.onCreate
-        // and alongside MsgrQuicksnapImmersiveDialPicker, excluding Video Instant gates so toggling Video Instant OFF
-        // actually disables it without conflicting with Instant Filters.
+        // 1. Pure DexKit: find the filter model class from "selected_swipe_filter" in MsgrQuicksnapComposerFragment,
+        // then hook all (FbUserSession)->boolean filter/dial gates in onCreate, dial callers, and filter-model callers
+        // (excluding Video Instant gates so toggling Video Instant OFF actually disables it).
         try {
-            val composerGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_gates_v4") { bridge ->
+            val composerGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_gates_v5") { bridge ->
                 val videoGateDescriptors = bridge.findMethod {
                     matcher {
                         usingStrings("Failed to snapshot recording capture attribution")
@@ -2122,6 +2122,27 @@ object MessengerInstants {
                     inv.returnTypeName == "boolean" &&
                         inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession")
                 }.mapTo(HashSet()) { it.descriptor }
+
+                val filterModelClass = bridge.findMethod {
+                    matcher {
+                        declaredClass(COMPOSER_FRAG)
+                        usingStrings("selected_swipe_filter")
+                    }
+                }.firstNotNullOfOrNull { m ->
+                    m.returnTypeName.takeIf { it != "void" && !it.startsWith("java.") }
+                }
+
+                val filterModelCallers = if (filterModelClass != null) {
+                    bridge.findMethod {
+                        matcher {
+                            invokeMethods {
+                                add { declaredClass(filterModelClass) }
+                            }
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
 
                 val onCreateMethods = bridge.findMethod {
                     matcher {
@@ -2139,7 +2160,7 @@ object MessengerInstants {
                         }
                     }
                 }
-                (onCreateMethods + dialCallers).flatMap { it.invokes }.filter { inv ->
+                (onCreateMethods + dialCallers + filterModelCallers).flatMap { it.invokes }.filter { inv ->
                     inv.returnTypeName == "boolean" &&
                         inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession") &&
                         inv.className != videoGateClassName &&
@@ -2165,10 +2186,32 @@ object MessengerInstants {
         }
 
         // 2. Pure DexKit scoped MC hook: arm ThreadLocal around the composer filter-UI setup method
-        // (invokes ClippedQuicksnapFrameLayout) and MsgrInstantsFilterDetailsSheet so their
+        // (invokes ClippedQuicksnapFrameLayout), MsgrInstantsFilterDetailsSheet, and all callers of the
+        // "selected_swipe_filter" model class (e.g. swipe filter & video filter controllers) so their
         // MobileConfigUnsafeContext boolean checks return true without hardcoding any MC IDs.
         try {
-            val scopedMc = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc_scoped_v3") { bridge ->
+            val scopedMc = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc_scoped_v5") { bridge ->
+                val filterModelClass = bridge.findMethod {
+                    matcher {
+                        declaredClass(COMPOSER_FRAG)
+                        usingStrings("selected_swipe_filter")
+                    }
+                }.firstNotNullOfOrNull { m ->
+                    m.returnTypeName.takeIf { it != "void" && !it.startsWith("java.") }
+                }
+
+                val filterModelCallers = if (filterModelClass != null) {
+                    bridge.findMethod {
+                        matcher {
+                            invokeMethods {
+                                add { declaredClass(filterModelClass) }
+                            }
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+
                 val callers = bridge.findMethod {
                     matcher {
                         declaredClass(COMPOSER_FRAG)
@@ -2182,7 +2225,7 @@ object MessengerInstants {
                     matcher {
                         declaredClass("com.facebook.messaging.quicksnap.consumption.viewer.uicomponents.MsgrInstantsFilterDetailsSheet")
                     }
-                }
+                } + filterModelCallers
                 val mcTargets = callers.flatMap { it.invokes }.filter { inv ->
                     inv.className == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" &&
                         inv.returnTypeName == "boolean" &&
