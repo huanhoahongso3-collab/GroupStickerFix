@@ -59,15 +59,29 @@ object MessengerMedia {
             }.filter { it.returnTypeName == "java.util.List" && it.paramTypeNames.isEmpty() }.take(1).ifEmpty { null }
         }?.single()
 
-        val handlers = Resolver.resolve(lp, modulePath, Resolver.ANY, "gp-handlers") { bridge ->
+        val handlers = Resolver.resolve(lp, modulePath, Resolver.ANY, "gp-handlers-v2") { bridge ->
             bridge.findMethod {
-                matcher { usingStrings("GooglePhotos", EDITOR_TRIGGER) }
+                matcher {
+                    usingStrings("GooglePhotos")
+                    invokeMethods {
+                        add {
+                            declaredClass("com.facebook.messaging.montage.composer.model.MontageComposerFragmentParams\$Builder")
+                        }
+                    }
+                }
             }.filter { it.methodName == "run" || it.methodName == "invokeSuspend" }.ifEmpty { null }
         }
 
-        val editor = Resolver.resolve(lp, modulePath, 1, "gp-editor") { bridge ->
+        val editor = Resolver.resolve(lp, modulePath, 1, "gp-editor-v2") { bridge ->
             bridge.findMethod {
-                matcher { usingStrings("GooglePhotos", EDITOR_TRIGGER) }
+                matcher {
+                    usingStrings("GooglePhotos")
+                    invokeMethods {
+                        add {
+                            declaredClass("com.facebook.messaging.montage.composer.model.MontageComposerFragmentParams\$Builder")
+                        }
+                    }
+                }
             }.flatMap { it.invokes }.filter {
                 it.returnTypeName == "void" && it.paramTypeNames.size == 4 &&
                     it.paramTypeNames[1].endsWith(".MontageComposerFragmentParams") && it.paramTypeNames[3] == "int"

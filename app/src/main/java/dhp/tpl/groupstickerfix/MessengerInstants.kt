@@ -2081,15 +2081,71 @@ object MessengerInstants {
         }.start()
     }
 
+    private fun resolveQuickSnapGateClass(cl: ClassLoader): Triple<Class<*>, Class<*>, Class<*>>? {
+        val compCls = runCatching { XposedHelpers.findClass(COMPOSER_FRAG, cl) }.getOrNull() ?: return null
+        val fbSessionCls = runCatching {
+            Class.forName("com.facebook.auth.usersession.FbUserSession", false, cl)
+        }.getOrNull() ?: return null
+        val gateCls = compCls.declaredMethods.firstNotNullOfOrNull { m ->
+            if (m.parameterTypes.isNotEmpty() || m.isSynthetic) return@firstNotNullOfOrNull null
+            val rt = m.returnType
+            if (rt.isPrimitive || rt.name.startsWith("java.") || rt.name.startsWith("android.")) return@firstNotNullOfOrNull null
+            val hasStaticComposerCheck = rt.declaredMethods.any { gm ->
+                !gm.isSynthetic &&
+                    Modifier.isStatic(gm.modifiers) &&
+                    gm.returnType == Boolean::class.javaPrimitiveType &&
+                    gm.parameterTypes.contentEquals(arrayOf(compCls))
+            }
+            val hasSessionBool = rt.declaredMethods.count { gm ->
+                !gm.isSynthetic &&
+                    gm.returnType == Boolean::class.javaPrimitiveType &&
+                    gm.parameterTypes.any { it == fbSessionCls }
+            }
+            if (hasStaticComposerCheck && hasSessionBool >= 3) rt else null
+        } ?: return null
+        return Triple(compCls, gateCls, fbSessionCls)
+    }
+
     private fun installFiltersUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
-        unlockMobileConfigFlag(
+        val unlockedLegacy = unlockMobileConfigFlag(
             lpparam = lpparam,
             modulePath = modulePath,
             cacheName = "instants_filters_mc",
             mcId = 0x101043a00033aa3L,
             label = "Messenger Instant Filters",
             prefKey = Prefs.MESSENGER_INSTANTS_FILTERS,
+            optional = true,
         )
+        if (!unlockedLegacy) {
+            val gateInfo = resolveQuickSnapGateClass(lpparam.classLoader)
+            if (gateInfo != null) {
+                val (_, gateCls, fbSessionCls) = gateInfo
+                val hook = object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) {
+                            param.result = true
+                        }
+                    }
+                }
+                var hooked = 0
+                for (m in gateCls.declaredMethods) {
+                    if (!m.isSynthetic && !Modifier.isStatic(m.modifiers) &&
+                        m.returnType == Boolean::class.javaPrimitiveType &&
+                        m.parameterTypes.contentEquals(arrayOf(fbSessionCls))
+                    ) {
+                        XposedBridge.hookMethod(m, hook)
+                        hooked++
+                    }
+                }
+                if (hooked > 0) {
+                    XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters via ${gateCls.name} ($hooked methods)")
+                } else {
+                    PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
+                }
+            } else {
+                PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
+            }
+        }
     }
 
     private fun unlockMobileConfigFlag(
@@ -2099,7 +2155,8 @@ object MessengerInstants {
         mcId: Long,
         label: String,
         prefKey: String,
-    ) {
+        optional: Boolean = false,
+    ): Boolean {
         try {
             val mcMethods = Resolver.resolve(lpparam, modulePath, Resolver.ANY, cacheName) { bridge ->
                 val callers = bridge.findMethod {
@@ -2114,9 +2171,13 @@ object MessengerInstants {
                 }.distinctBy { it.descriptor }.ifEmpty { null }
             }
             if (mcMethods.isNullOrEmpty()) {
-                XposedBridge.log("${Resolver.TAG}: [messenger] $label MC method not found")
-                PatchMonitor.reportFailure(label, prefKey)
-                return
+                if (!optional) {
+                    XposedBridge.log("${Resolver.TAG}: [messenger] $label MC method not found")
+                    PatchMonitor.reportFailure(label, prefKey)
+                } else {
+                    XposedBridge.log("${Resolver.TAG}: [messenger] $label legacy MC id skipped (covered structurally)")
+                }
+                return false
             }
             val hook = object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
@@ -2128,9 +2189,11 @@ object MessengerInstants {
             }
             for (m in mcMethods) XposedBridge.hookMethod(m, hook)
             XposedBridge.log("${Resolver.TAG}: [messenger] unlocked $label (${mcMethods.joinToString { it.name }})")
+            return true
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: [messenger] $label unlock failed: $t")
-            PatchMonitor.reportFailure(label, prefKey)
+            if (!optional) PatchMonitor.reportFailure(label, prefKey)
+            return false
         }
     }
 
@@ -2246,6 +2309,7 @@ object MessengerInstants {
             mcId = 0x2101049600043e43L,
             label = "Messenger Video Instant Fetch",
             prefKey = Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD,
+            optional = true,
         )
         unlockMobileConfigFlag(
             lpparam = lpparam,
@@ -2254,6 +2318,7 @@ object MessengerInstants {
             mcId = 0x101022700c3228fL,
             label = "Messenger Video Instant Prefetch",
             prefKey = Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD,
+            optional = true,
         )
         unlockMobileConfigFlag(
             lpparam = lpparam,
@@ -2262,6 +2327,7 @@ object MessengerInstants {
             mcId = 0x101059100114bf0L,
             label = "Messenger Video Instant Caption",
             prefKey = Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD,
+            optional = true,
         )
         // Force fetch_quicksnap_video=true at GraphQL param-set level (bypasses 0x2101049600033e42L short-circuit)
         try {
@@ -2359,39 +2425,15 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: [messenger] archive video gate unlock failed: $t")
         }
 
-        // 2. Unlock QuickSnap video feature-gate helper (Rxu) structurally from MsgrQuicksnapComposerFragment
+        // 2. Unlock QuickSnap video feature-gate helper structurally from MsgrQuicksnapComposerFragment
         try {
-            val compCls = XposedHelpers.findClass(COMPOSER_FRAG, cl)
-            val fbSessionCls = runCatching {
-                Class.forName("com.facebook.auth.usersession.FbUserSession", false, cl)
-            }.getOrNull() ?: return
-
-            // Locate the QuickSnap video feature-gate helper structurally from MsgrQuicksnapComposerFragment:
-            // a zero-arg getter returning a class that exposes BOTH static (ComposerFrag)->boolean
-            // and instance (FbUserSession)->boolean methods (avoids matching generic MC helpers).
-            val gateCls = compCls.declaredMethods.firstNotNullOfOrNull { m ->
-                if (m.parameterTypes.isNotEmpty() || m.isSynthetic) return@firstNotNullOfOrNull null
-                val rt = m.returnType
-                if (rt.isPrimitive || rt.name.startsWith("java.") || rt.name.startsWith("android.")) return@firstNotNullOfOrNull null
-                val hasStaticComposerCheck = rt.declaredMethods.any { gm ->
-                    !gm.isSynthetic &&
-                        Modifier.isStatic(gm.modifiers) &&
-                        gm.returnType == Boolean::class.javaPrimitiveType &&
-                        gm.parameterTypes.contentEquals(arrayOf(compCls))
-                }
-                val hasSessionBool = rt.declaredMethods.count { gm ->
-                    !gm.isSynthetic &&
-                        gm.returnType == Boolean::class.javaPrimitiveType &&
-                        gm.parameterTypes.any { it == fbSessionCls }
-                }
-                if (hasStaticComposerCheck && hasSessionBool >= 3) rt else null
-            }
-
-            if (gateCls == null) {
+            val gateInfo = resolveQuickSnapGateClass(cl)
+            if (gateInfo == null) {
                 XposedBridge.log("${Resolver.TAG}: [messenger] video gate helper not found on $COMPOSER_FRAG")
                 PatchMonitor.reportFailure("Messenger Video Instant Gate", Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD)
                 return
             }
+            val (compCls, gateCls, fbSessionCls) = gateInfo
 
             var hooked = 0
             for (m in gateCls.declaredMethods) {
