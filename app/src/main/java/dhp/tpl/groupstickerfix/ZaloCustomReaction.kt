@@ -256,7 +256,7 @@ object ZaloCustomReaction {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(pal.onSecondaryContainer)
             gravity = Gravity.CENTER
-            background = M3Ui.pillBg(pal.secondaryContainer, pal.ripple)
+            background = M3Ui.roundedBg(pal.secondaryContainer, dp(ctx, 999).toFloat(), rippleColor = pal.ripple)
             setPadding(dp(ctx, 14), 0, dp(ctx, 14), 0)
             M3Ui.applyExpressivePress(this)
             setOnClickListener { openEmojiDialog(picker, null, detachedAllowed = false) }
@@ -379,7 +379,7 @@ object ZaloCustomReaction {
                 textSize = 13f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(pal.primary)
-                background = M3Ui.pillBg(pal.surfaceContainerHighest, pal.ripple)
+                background = M3Ui.roundedBg(pal.surfaceContainer, px(999).toFloat(), rippleColor = pal.ripple)
                 setPadding(px(14), px(6), px(14), px(6))
                 M3Ui.applyExpressivePress(this)
                 setOnClickListener { dlg.dismiss() }
@@ -413,9 +413,10 @@ object ZaloCustomReaction {
             chipViews.forEachIndexed { idx, tv ->
                 val sel = idx == selectedCategory
                 tv.setTextColor(if (sel) pal.onSecondaryContainer else pal.onSurfaceVariant)
-                tv.background = M3Ui.pillBg(
+                tv.background = M3Ui.roundedBg(
                     if (sel) pal.secondaryContainer else pal.surfaceContainer,
-                    pal.ripple,
+                    px(999).toFloat(),
+                    rippleColor = pal.ripple,
                 )
             }
         }
@@ -478,7 +479,7 @@ object ZaloCustomReaction {
         dlg.window?.apply {
             val w = (ctx.resources.displayMetrics.widthPixels * 0.92f).toInt().coerceAtMost(px(440))
             setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
-            M3Ui.applyDialogSystemBars(this, pal.surfaceContainerHigh, dark)
+            M3Ui.applySystemBars(this, pal.surfaceContainerHigh, dark)
         }
     }
 
