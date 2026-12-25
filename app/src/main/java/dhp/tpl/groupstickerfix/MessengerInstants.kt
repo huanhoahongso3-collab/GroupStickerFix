@@ -2111,7 +2111,7 @@ object MessengerInstants {
         // MsgrInstantsFilterDetailsSheet or callers of the "selected_swipe_filter" model class.
         // Excludes Video Instant gates and audience dial gates. No global MobileConfigUnsafeContext hooks.
         try {
-            val filterGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_dexkit_clean") { bridge ->
+            val filterGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_dexkit_v2") { bridge ->
                 val videoGateDescriptors = bridge.findMethod {
                     matcher {
                         usingStrings("Failed to snapshot recording capture attribution")
@@ -2156,13 +2156,20 @@ object MessengerInstants {
                     emptyList()
                 }
 
+                val onCreateMethods = bridge.findMethod {
+                    matcher {
+                        declaredClass(COMPOSER_FRAG)
+                        name = "onCreate"
+                    }
+                }
+
                 val detailsSheetMethods = bridge.findMethod {
                     matcher {
                         declaredClass("com.facebook.messaging.quicksnap.consumption.viewer.uicomponents.MsgrInstantsFilterDetailsSheet")
                     }
                 }
 
-                (detailsSheetMethods + filterModelCallers).flatMap { it.invokes }.filter { inv ->
+                (onCreateMethods + detailsSheetMethods + filterModelCallers).flatMap { it.invokes }.filter { inv ->
                     inv.returnTypeName == "boolean" &&
                         inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession") &&
                         inv.className != videoGateClassName &&

@@ -19,6 +19,8 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.Executors
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Persistent local vault for Instants (Messenger & Instagram) inside the host app's private filesDir.
@@ -42,7 +44,25 @@ object InstantsVault {
         val sender: String = "",
     )
 
-    fun vaultDir(ctx: Context): File = File(ctx.filesDir, DIR_NAME).apply { mkdirs() }
+    fun vaultDir(ctx: Context): File {
+        val pkg = ctx.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val extRoot = runCatching {
+            val base = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "GroupStickerFix/$DIR_NAME/$pkg")
+            if (base.exists() || base.mkdirs()) {
+                val probe = File(base, ".write_test")
+                if (probe.createNewFile() || probe.exists()) {
+                    probe.delete()
+                    base
+                } else null
+            } else null
+        }.getOrNull()
+        val dir = extRoot ?: File(ctx.filesDir, DIR_NAME).apply { mkdirs() }
+        runCatching {
+            val nm = File(dir, ".nomedia")
+            if (!nm.exists()) nm.createNewFile()
+        }
+        return dir
+    }
 
     fun avatarsDir(ctx: Context): File = File(vaultDir(ctx), "avatars").apply { mkdirs() }
 
@@ -341,6 +361,74 @@ object InstantsVault {
                     "Exported $saved item(s) to Gallery ($failed failed)"
                 }
                 Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    /**
+     * Exports a .zip backup (index.json + media files + avatars/) to Downloads/GroupStickerFix/.
+     * Survives app uninstall / data clear and is accessible from any Files app without being indexed by Photos.
+     */
+    fun exportBackupZip(ctx: Context, entries: List<Entry>) {
+        val appCtx = ctx.applicationContext
+        val snapshot = entries.toList()
+        Thread {
+            val zipName = "InstantsBackup_${System.currentTimeMillis()}.zip"
+            var saved = 0
+            try {
+                val vDir = vaultDir(appCtx)
+                val avDir = avatarsDir(appCtx)
+                val outStream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, zipName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/GroupStickerFix")
+                    }
+                    val uri = appCtx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Failed to create MediaStore download entry")
+                    appCtx.contentResolver.openOutputStream(uri)
+                        ?: error("Failed to open download output stream")
+                } else {
+                    val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GroupStickerFix").apply { mkdirs() }
+                    File(dlDir, zipName).outputStream()
+                }
+
+                outStream.use { rawOut ->
+                    ZipOutputStream(rawOut.buffered()).use { zos ->
+                        // index.json
+                        val indexFile = File(vDir, INDEX_NAME)
+                        if (indexFile.exists()) {
+                            zos.putNextEntry(ZipEntry(INDEX_NAME))
+                            indexFile.inputStream().use { it.copyTo(zos) }
+                            zos.closeEntry()
+                        }
+                        // Media files
+                        for (e in snapshot) {
+                            val file = fileFor(appCtx, e)
+                            if (!file.exists()) continue
+                            zos.putNextEntry(ZipEntry(e.fileName))
+                            file.inputStream().use { it.copyTo(zos) }
+                            zos.closeEntry()
+                            saved++
+                        }
+                        // Avatars
+                        avDir.listFiles()?.forEach { f ->
+                            if (f.isFile && (f.name.endsWith(".jpg") || f.name.endsWith(".url"))) {
+                                zos.putNextEntry(ZipEntry("avatars/${f.name}"))
+                                f.inputStream().use { it.copyTo(zos) }
+                                zos.closeEntry()
+                            }
+                        }
+                    }
+                }
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(appCtx, "Backed up $saved item(s) to Downloads/GroupStickerFix/$zipName", Toast.LENGTH_LONG).show()
+                }
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: exportBackupZip failed: $t")
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(appCtx, "Backup failed: ${t.message ?: t.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+                }
             }
         }.start()
     }

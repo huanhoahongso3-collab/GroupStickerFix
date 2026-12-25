@@ -488,7 +488,37 @@ object InstantsVaultDialog {
         actionBar.addView(exportFilteredBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })
-        actionBar.addView(exportAllBtn)
+        val backupZipBtn = TextView(ctx).apply {
+            text = tr("Backup ZIP", "Sao lưu ZIP")
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(14), px(8), px(14), px(8))
+            M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer)
+            setOnClickListener {
+                val target = if (selectedSender == null) allEntries else entries
+                if (target.isEmpty()) {
+                    Toast.makeText(ctx, tr("Nothing to backup", "Không có mục nào để sao lưu"), Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                M3Ui.showExpressiveDialog(
+                    ctx = ctx,
+                    title = tr("Backup as .zip?", "Sao lưu thành .zip?"),
+                    message = tr(
+                        "Save ${target.size} item(s) + avatars to Downloads/GroupStickerFix/ as a .zip file (survives app data clear, not indexed by Photos).",
+                        "Lưu ${target.size} mục + ảnh đại diện vào Downloads/GroupStickerFix/ dưới dạng tệp .zip (không bị mất khi xóa dữ liệu app, không bị Ảnh sao lưu).",
+                    ),
+                    positiveText = tr("Backup ZIP", "Sao lưu ZIP"),
+                    onPositive = {
+                        Toast.makeText(ctx, tr("Creating backup .zip...", "Đang tạo tệp sao lưu .zip..."), Toast.LENGTH_SHORT).show()
+                        InstantsVault.exportBackupZip(ctx.applicationContext, target)
+                    },
+                )
+            }
+        }
+        actionBar.addView(exportAllBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
+        actionBar.addView(backupZipBtn)
         actionScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
             setBackgroundColor(pal.surface)
