@@ -70,20 +70,19 @@ object InstantsVault {
 
     private val migratedDirs = Collections.synchronizedSet(HashSet<String>())
 
-    /** Copies legacy internal vault (filesDir/gsf_instants_vault) to the new external folder when new folder has no index yet. */
+    /** Merges legacy internal vault (filesDir/gsf_instants_vault) into the new external folder without overwriting or deleting. */
     private fun migrateLegacyVaultIfNeeded(oldDir: File, newDir: File) {
         val key = newDir.absolutePath
         if (key in migratedDirs) return
         synchronized(lock) {
             if (!migratedDirs.add(key)) return
-            val newIndex = File(newDir, INDEX_NAME)
             val oldIndex = File(oldDir, INDEX_NAME)
-            val hasNewContent = newIndex.exists() && newIndex.length() > 2L
-            if (hasNewContent || (!oldIndex.exists() && (oldDir.listFiles()?.isEmpty() != false))) return
+            val newIndex = File(newDir, INDEX_NAME)
+            if (!oldIndex.exists() && (oldDir.listFiles()?.isEmpty() != false)) return
             runCatching {
                 var copied = 0
                 oldDir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.name != ".nomedia" && !f.name.endsWith(".tmp")) {
+                    if (f.isFile && f.name != INDEX_NAME && f.name != ".nomedia" && !f.name.endsWith(".tmp")) {
                         val dst = File(newDir, f.name)
                         if (!dst.exists()) {
                             f.copyTo(dst, overwrite = false)
@@ -103,8 +102,39 @@ object InstantsVault {
                         }
                     }
                 }
+                // Merge index.json by id (keep all new entries + add any missing legacy entries)
+                if (oldIndex.exists() && oldIndex.length() > 2L) {
+                    val oldArr = runCatching { JSONArray(oldIndex.readText()) }.getOrElse { JSONArray() }
+                    val newArr = runCatching {
+                        if (newIndex.exists()) JSONArray(newIndex.readText()) else JSONArray()
+                    }.getOrElse { JSONArray() }
+                    val existingIds = HashSet<String>()
+                    for (i in 0 until newArr.length()) {
+                        newArr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotEmpty() }?.let(existingIds::add)
+                    }
+                    var merged = 0
+                    for (i in 0 until oldArr.length()) {
+                        val obj = oldArr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id")
+                        if (id.isNotEmpty() && existingIds.add(id)) {
+                            newArr.put(obj)
+                            merged++
+                        }
+                    }
+                    if (merged > 0 || !newIndex.exists()) {
+                        val items = ArrayList<JSONObject>(newArr.length())
+                        for (i in 0 until newArr.length()) {
+                            newArr.optJSONObject(i)?.let(items::add)
+                        }
+                        items.sortByDescending { it.optLong("savedAt", 0L) }
+                        val out = JSONArray()
+                        items.forEach { out.put(it) }
+                        newIndex.writeText(out.toString())
+                        copied += merged
+                    }
+                }
                 if (copied > 0) {
-                    XposedBridge.log("${Resolver.TAG}: migrated $copied legacy vault file(s) from ${oldDir.absolutePath} -> ${newDir.absolutePath}")
+                    XposedBridge.log("${Resolver.TAG}: merged $copied legacy vault item(s) from ${oldDir.absolutePath} -> ${newDir.absolutePath}")
                 }
             }.onFailure { t ->
                 XposedBridge.log("${Resolver.TAG}: legacy vault migration failed: $t")
