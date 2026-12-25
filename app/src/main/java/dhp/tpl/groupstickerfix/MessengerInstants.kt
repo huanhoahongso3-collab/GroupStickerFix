@@ -699,8 +699,6 @@ object MessengerInstants {
             PatchMonitor.reportFailure("Messenger Instants Composer", Prefs.MESSENGER_INSTANTS_UPLOAD)
         }
 
-        // Unlock Messenger server/MobileConfig video Instant gates ("enable_quicksnap_video" / composer hold-to-record gate)
-        installVideoGateUnlock(lpparam, modulePath)
         // Guard Capture button: block tap-to-photo when video is queued, and block hold-to-video when photo is queued
         installCaptureMismatchGuards(lpparam, modulePath)
 
@@ -2109,11 +2107,11 @@ object MessengerInstants {
     private fun installFiltersUnlock(lpparam: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         var hooked = 0
         val videoGateClassName = resolveQuickSnapGateClass(lpparam.classLoader)?.second?.name
-        // 1. Pure DexKit: find the filter model class from "selected_swipe_filter" in MsgrQuicksnapComposerFragment,
-        // then hook all (FbUserSession)->boolean filter gates in onCreate and filter-model callers
-        // (excluding Video Instant gates and audience dial gates so turning Video Instant OFF stays off).
+        // Pure DexKit: hook only (FbUserSession)->boolean filter gate wrappers invoked by
+        // MsgrInstantsFilterDetailsSheet or callers of the "selected_swipe_filter" model class.
+        // Excludes Video Instant gates and audience dial gates. No global MobileConfigUnsafeContext hooks.
         try {
-            val composerGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_gates_v6") { bridge ->
+            val filterGates = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_dexkit_clean") { bridge ->
                 val videoGateDescriptors = bridge.findMethod {
                     matcher {
                         usingStrings("Failed to snapshot recording capture attribution")
@@ -2123,7 +2121,7 @@ object MessengerInstants {
                         inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession")
                 }.mapTo(HashSet()) { it.descriptor }
 
-                val dialOnlyDescriptors = bridge.findMethod {
+                val dialDescriptors = bridge.findMethod {
                     matcher {
                         declaredClass(COMPOSER_FRAG)
                         invokeMethods {
@@ -2158,21 +2156,21 @@ object MessengerInstants {
                     emptyList()
                 }
 
-                val onCreateMethods = bridge.findMethod {
+                val detailsSheetMethods = bridge.findMethod {
                     matcher {
-                        declaredClass(COMPOSER_FRAG)
-                        name = "onCreate"
+                        declaredClass("com.facebook.messaging.quicksnap.consumption.viewer.uicomponents.MsgrInstantsFilterDetailsSheet")
                     }
                 }
-                (onCreateMethods + filterModelCallers).flatMap { it.invokes }.filter { inv ->
+
+                (detailsSheetMethods + filterModelCallers).flatMap { it.invokes }.filter { inv ->
                     inv.returnTypeName == "boolean" &&
                         inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession") &&
                         inv.className != videoGateClassName &&
                         inv.descriptor !in videoGateDescriptors &&
-                        inv.descriptor !in dialOnlyDescriptors
+                        inv.descriptor !in dialDescriptors
                 }.distinctBy { it.descriptor }.ifEmpty { null }
             }
-            if (!composerGates.isNullOrEmpty()) {
+            if (!filterGates.isNullOrEmpty()) {
                 val hook = object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) {
@@ -2180,104 +2178,14 @@ object MessengerInstants {
                         }
                     }
                 }
-                for (m in composerGates) {
+                for (m in filterGates) {
                     XposedBridge.hookMethod(m, hook)
                     hooked++
                 }
-                XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters gates (${composerGates.joinToString { "${it.declaringClass.name}.${it.name}" }})")
+                XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters (${filterGates.joinToString { "${it.declaringClass.name}.${it.name}" }})")
             }
         } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: [messenger] Instant Filters gate resolve failed: $t")
-        }
-
-        // 2. Pure DexKit scoped MC hook: arm ThreadLocal around the composer filter-UI setup method
-        // (only its 3-param MC check if present, avoiding unrelated 0x0227 video/NUX flags),
-        // MsgrInstantsFilterDetailsSheet, and all callers of the "selected_swipe_filter" model class.
-        try {
-            val scopedMc = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc_scoped_v6") { bridge ->
-                val filterModelClass = bridge.findMethod {
-                    matcher {
-                        declaredClass(COMPOSER_FRAG)
-                        usingStrings("selected_swipe_filter")
-                    }
-                }.firstNotNullOfOrNull { m ->
-                    m.returnTypeName.takeIf { it != "void" && !it.startsWith("java.") }
-                }
-
-                val filterModelCallers = if (filterModelClass != null) {
-                    bridge.findMethod {
-                        matcher {
-                            invokeMethods {
-                                add { declaredClass(filterModelClass) }
-                            }
-                        }
-                    }
-                } else {
-                    emptyList()
-                }
-
-                val frameCallers = bridge.findMethod {
-                    matcher {
-                        declaredClass(COMPOSER_FRAG)
-                        invokeMethods {
-                            add {
-                                declaredClass("com.facebook.messaging.quicksnap.creation.ui.ClippedQuicksnapFrameLayout")
-                            }
-                        }
-                    }
-                }
-                val otherCallers = bridge.findMethod {
-                    matcher {
-                        declaredClass("com.facebook.messaging.quicksnap.consumption.viewer.uicomponents.MsgrInstantsFilterDetailsSheet")
-                    }
-                } + filterModelCallers
-
-                val frameMc = frameCallers.flatMap { it.invokes }.filter { inv ->
-                    inv.className == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" &&
-                        inv.returnTypeName == "boolean" &&
-                        inv.paramTypeNames.lastOrNull() == "long"
-                }
-                val frameTargetedMc = frameMc.filter { it.paramTypeNames.size == 3 }.ifEmpty { frameMc }
-                val otherMc = otherCallers.flatMap { it.invokes }.filter { inv ->
-                    inv.className == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" &&
-                        inv.returnTypeName == "boolean" &&
-                        inv.paramTypeNames.lastOrNull() == "long"
-                }
-
-                val mcTargets = (frameTargetedMc + otherMc).distinctBy { it.descriptor }
-                val targetDescriptors = mcTargets.mapTo(HashSet()) { it.descriptor }
-                val activeCallers = (frameCallers + otherCallers).filter { c ->
-                    c.invokes.any { it.descriptor in targetDescriptors }
-                }.distinctBy { it.descriptor }
-                (activeCallers + mcTargets).ifEmpty { null }
-            }
-            if (!scopedMc.isNullOrEmpty()) {
-                val armed = ThreadLocal<Boolean>()
-                val callerHook = object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) armed.set(true)
-                    }
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        armed.set(false)
-                    }
-                }
-                val mcHook = object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        if (armed.get() == true) param.result = true
-                    }
-                }
-                for (m in scopedMc) {
-                    if (m.declaringClass.name == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext") {
-                        XposedBridge.hookMethod(m, mcHook)
-                    } else {
-                        XposedBridge.hookMethod(m, callerHook)
-                    }
-                    hooked++
-                }
-                XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters scoped MC (${scopedMc.size} hooks)")
-            }
-        } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: [messenger] Instant Filters scoped MC resolve failed: $t")
+            XposedBridge.log("${Resolver.TAG}: [messenger] Instant Filters resolve failed: $t")
         }
 
         if (hooked == 0) {
