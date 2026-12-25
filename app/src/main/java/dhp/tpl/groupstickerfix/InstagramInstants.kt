@@ -473,6 +473,19 @@ object InstagramInstants {
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val reqCode = param.args[0] as? Int ?: return
+                    if (reqCode == InstantsVault.REQ_RESTORE_VAULT_ZIP) {
+                        val resultCode = param.args[1] as? Int ?: return
+                        val data = param.args[2] as? Intent
+                        param.result = null
+                        if (resultCode == Activity.RESULT_OK) {
+                            val uri = data?.data
+                            val act = param.thisObject as? Activity
+                            if (uri != null && act != null) {
+                                InstantsVaultDialog.handleRestoreZipResult(act, uri)
+                            }
+                        }
+                        return
+                    }
                     if (reqCode != REQ_PICK_IG_INSTANT) return
                     val resultCode = param.args[1] as? Int ?: return
                     val data = param.args[2] as? Intent

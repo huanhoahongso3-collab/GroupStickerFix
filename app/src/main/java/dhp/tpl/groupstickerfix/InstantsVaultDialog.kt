@@ -43,6 +43,23 @@ object InstantsVaultDialog {
     private val inFlightAvatars = java.util.Collections.synchronizedSet(HashSet<String>())
     private val inFlightThumbs = java.util.Collections.synchronizedSet(HashSet<String>())
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var pendingRestoreOnDone: ((Int) -> Unit)? = null
+
+    fun handleRestoreZipResult(ctx: Context, uri: Uri) {
+        val cb = pendingRestoreOnDone
+        InstantsVault.importBackupZip(ctx.applicationContext, uri) { count ->
+            cb?.invoke(count)
+        }
+    }
+
+    private fun findActivity(ctx: Context?): android.app.Activity? {
+        var c = ctx
+        while (c is android.content.ContextWrapper) {
+            if (c is android.app.Activity) return c
+            c = c.baseContext
+        }
+        return c as? android.app.Activity
+    }
 
     private class CellHolder(
         val iv: ImageView,
@@ -528,8 +545,8 @@ object InstantsVaultDialog {
                     ctx = ctx,
                     title = tr("Backup as .zip?", "Sao lưu thành .zip?"),
                     message = tr(
-                        "Save ${target.size} item(s) + avatars to Downloads/GroupStickerFix/ as a .zip file (survives app data clear, not indexed by Photos).",
-                        "Lưu ${target.size} mục + ảnh đại diện vào Downloads/GroupStickerFix/ dưới dạng tệp .zip (không bị mất khi xóa dữ liệu app, không bị Ảnh sao lưu).",
+                        "Save ${target.size} item(s) + avatars to Downloads/GroupStickerFix/ as a .zip file (use Restore ZIP to recover after clearing app data or reinstalling).",
+                        "Lưu ${target.size} mục + ảnh đại diện vào Downloads/GroupStickerFix/ dưới dạng tệp .zip (dùng Khôi phục ZIP để khôi phục sau khi xóa dữ liệu hoặc cài lại app).",
                     ),
                     positiveText = tr("Backup ZIP", "Sao lưu ZIP"),
                     onPositive = {
@@ -539,10 +556,47 @@ object InstantsVaultDialog {
                 )
             }
         }
+        val restoreZipBtn = TextView(ctx).apply {
+            text = tr("Restore ZIP", "Khôi phục ZIP")
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(14), px(8), px(14), px(8))
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+            setOnClickListener {
+                val act = findActivity(ctx)
+                if (act == null) {
+                    Toast.makeText(ctx, tr("Cannot open file picker here", "Không thể mở trình chọn tệp tại đây"), Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                pendingRestoreOnDone = { _ ->
+                    missingAvatars.clear()
+                    allEntries.clear()
+                    allEntries.addAll(InstantsVault.listEntries(appCtx))
+                    applyFilter(selectedSender)
+                }
+                try {
+                    val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                        type = "application/zip"
+                        putExtra(
+                            android.content.Intent.EXTRA_MIME_TYPES,
+                            arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
+                        )
+                    }
+                    act.startActivityForResult(intent, InstantsVault.REQ_RESTORE_VAULT_ZIP)
+                } catch (t: Throwable) {
+                    pendingRestoreOnDone = null
+                    Toast.makeText(ctx, tr("Failed to open picker: ${t.message}", "Không thể mở tệp: ${t.message}"), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         actionBar.addView(exportAllBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })
-        actionBar.addView(backupZipBtn)
+        actionBar.addView(backupZipBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
+        actionBar.addView(restoreZipBtn)
         actionScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
             setBackgroundColor(pal.surface)
@@ -878,6 +932,7 @@ object InstantsVaultDialog {
         val resumeCamera = runCatching { pauseCamera?.invoke() }.getOrNull()
         var resumedOnce = false
         dialog.setOnDismissListener {
+            pendingRestoreOnDone = null
             if (!resumedOnce) {
                 resumedOnce = true
                 runCatching { resumeCamera?.invoke() }

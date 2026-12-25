@@ -3,7 +3,8 @@
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="Group Sticker Fix"
-        android:allowBackup="false">
+        android:allowBackup="false"
+        android:hasFragileUserData="true">
         <activity
             android:name=".SettingsActivity"
             android:exported="true"

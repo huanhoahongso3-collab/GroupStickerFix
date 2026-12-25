@@ -20,6 +20,7 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
@@ -30,14 +31,12 @@ import java.util.zip.ZipOutputStream
 object InstantsVault {
     private const val DIR_NAME = "gsf_instants_vault"
     private const val INDEX_NAME = "index.json"
-    private const val DUAL_SYNC_MARKER = ".gsf_dual_sync_v1"
+    private const val REIMPORT_MARKER = ".gsf_reimported_internal_v1"
+    const val REQ_RESTORE_VAULT_ZIP = 0x4755
 
     private val io = Executors.newSingleThreadExecutor()
     private val inFlight = Collections.synchronizedSet(HashSet<String>())
     private val lock = Any()
-    @Volatile private var cachedExtDir: File? = null
-    @Volatile private var extProbeDone: Boolean = false
-    @Volatile private var healScheduled: Boolean = false
 
     data class Entry(
         val id: String,
@@ -51,30 +50,6 @@ object InstantsVault {
     private fun internalDir(ctx: Context): File =
         File(ctx.filesDir, DIR_NAME).apply { if (!exists()) mkdirs() }
 
-    private fun externalDirLocked(ctx: Context, forceRecheck: Boolean = false): File? {
-        if (!forceRecheck && extProbeDone) {
-            return cachedExtDir?.takeIf { it.exists() || it.mkdirs() }
-        }
-        val pkg = ctx.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val base = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "GroupStickerFix/$DIR_NAME/$pkg")
-        val ok = runCatching {
-            if (base.exists() || base.mkdirs()) {
-                val probe = File(base, ".write_test")
-                try {
-                    probe.createNewFile() || probe.exists()
-                } finally {
-                    runCatching { probe.delete() }
-                }
-            } else false
-        }.getOrDefault(false)
-        extProbeDone = true
-        cachedExtDir = if (ok) {
-            ensureNoMedia(base)
-            base
-        } else null
-        return cachedExtDir
-    }
-
     private fun ensureNoMedia(dir: File) {
         runCatching {
             val nm = File(dir, ".nomedia")
@@ -82,7 +57,7 @@ object InstantsVault {
         }
     }
 
-    /** Primary fast internal vault directory (ext4/f2fs, zero FUSE latency, protected from file managers). */
+    /** Strictly private internal vault directory (filesDir/gsf_instants_vault). Zero automatic external writes. */
     fun vaultDir(ctx: Context): File = internalDir(ctx)
 
     fun avatarsDir(ctx: Context): File = File(internalDir(ctx), "avatars").apply { if (!exists()) mkdirs() }
@@ -96,36 +71,20 @@ object InstantsVault {
         return File(File(internalDir(ctx), "avatars"), "$key.jpg").takeIf { it.exists() && it.length() >= 256L }
     }
 
-    /**
-     * One-time bidirectional union sync on upgrade or after app-data clear (marker missing),
-     * plus a one-way background heal from internal -> external on subsequent launches.
-     */
-    fun syncIfNeeded(ctx: Context) {
+    /** One-time read-only import from legacy Documents/GroupStickerFix folder into private internal storage. */
+    private fun importLegacyExternalOnce(ctx: Context) {
         val appCtx = ctx.applicationContext
-        val marker = File(appCtx.filesDir, DUAL_SYNC_MARKER)
-        if (marker.exists()) {
-            if (!healScheduled) {
-                healScheduled = true
-                io.execute {
-                    synchronized(lock) {
-                        healExternalMirrorLocked(appCtx)
-                    }
-                }
-            }
-            return
-        }
+        val marker = File(appCtx.filesDir, REIMPORT_MARKER)
+        if (marker.exists()) return
         synchronized(lock) {
             if (marker.exists()) return
-            val intDir = internalDir(appCtx)
-            val extDir = externalDirLocked(appCtx, forceRecheck = true)
-            if (extDir != null) {
-                mergeVaultDirsLocked(src = extDir, dst = intDir)
-                mergeVaultDirsLocked(src = intDir, dst = extDir)
-                ensureNoMedia(intDir)
-                ensureNoMedia(extDir)
-                runCatching { marker.writeText("synced:${System.currentTimeMillis()}") }
-                XposedBridge.log("${Resolver.TAG}: dual-vault sync complete (internal=${intDir.absolutePath}, external=${extDir.absolutePath})")
+            val pkg = appCtx.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val oldExt = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "GroupStickerFix/$DIR_NAME/$pkg")
+            if (oldExt.exists() && oldExt.isDirectory) {
+                mergeVaultDirsLocked(src = oldExt, dst = internalDir(appCtx))
+                XposedBridge.log("${Resolver.TAG}: imported legacy external vault into private storage (${oldExt.absolutePath} -> ${internalDir(appCtx).absolutePath})")
             }
+            runCatching { marker.writeText("done:${System.currentTimeMillis()}") }
         }
     }
 
@@ -195,94 +154,6 @@ object InstantsVault {
         }
     }
 
-    /** Strictly one-way heal from internal -> external so intentionally deleted items are never resurrected. */
-    private fun healExternalMirrorLocked(appCtx: Context) {
-        val extDir = externalDirLocked(appCtx, forceRecheck = true) ?: return
-        val intDir = internalDir(appCtx)
-        runCatching {
-            var restored = 0
-            intDir.listFiles()?.forEach { f ->
-                if (f.isFile && f.name != INDEX_NAME && f.name != ".nomedia" && !f.name.endsWith(".tmp")) {
-                    val target = File(extDir, f.name)
-                    if (!target.exists() || target.length() != f.length()) {
-                        copyAtomically(f, target)
-                        restored++
-                    }
-                }
-            }
-            val intAv = File(intDir, "avatars")
-            if (intAv.exists() && intAv.isDirectory) {
-                val extAv = File(extDir, "avatars").apply { if (!exists()) mkdirs() }
-                intAv.listFiles()?.forEach { f ->
-                    if (f.isFile && !f.name.endsWith(".tmp")) {
-                        val target = File(extAv, f.name)
-                        if (!target.exists() || target.length() != f.length()) {
-                            copyAtomically(f, target)
-                        }
-                    }
-                }
-            }
-            val intIdx = File(intDir, INDEX_NAME)
-            val extIdx = File(extDir, INDEX_NAME)
-            if (intIdx.exists() && (!extIdx.exists() || extIdx.length() != intIdx.length())) {
-                copyAtomically(intIdx, extIdx)
-            }
-            ensureNoMedia(extDir)
-            if (restored > 0) {
-                XposedBridge.log("${Resolver.TAG}: healed $restored external mirror file(s) -> ${extDir.absolutePath}")
-            }
-        }.onFailure { t ->
-            XposedBridge.log("${Resolver.TAG}: external mirror heal failed: $t")
-        }
-    }
-
-    private fun copyAtomically(src: File, dst: File) {
-        dst.parentFile?.let { if (!it.exists()) it.mkdirs() }
-        val tmp = File(dst.parentFile, "${dst.name}.tmp")
-        src.copyTo(tmp, overwrite = true)
-        if (!tmp.renameTo(dst)) {
-            tmp.copyTo(dst, overwrite = true)
-            tmp.delete()
-        }
-    }
-
-    private fun mirrorFileToExternalLocked(appCtx: Context, relPath: String, srcFile: File) {
-        if (!srcFile.exists()) return
-        val extDir = externalDirLocked(appCtx) ?: return
-        runCatching {
-            val dst = File(extDir, relPath)
-            copyAtomically(srcFile, dst)
-            ensureNoMedia(extDir)
-        }.onFailure { t ->
-            XposedBridge.log("${Resolver.TAG}: mirror to external failed ($relPath): $t")
-        }
-    }
-
-    private fun mirrorIndexToExternalLocked(appCtx: Context) {
-        val intIdx = File(internalDir(appCtx), INDEX_NAME)
-        if (intIdx.exists()) {
-            mirrorFileToExternalLocked(appCtx, INDEX_NAME, intIdx)
-        }
-    }
-
-    private fun deleteFromExternalLocked(appCtx: Context, fileNames: List<String>) {
-        val extDir = externalDirLocked(appCtx) ?: return
-        for (name in fileNames) {
-            runCatching { File(extDir, name).delete() }
-        }
-    }
-
-    private fun clearExternalLocked(appCtx: Context) {
-        val extDir = externalDirLocked(appCtx) ?: return
-        extDir.listFiles()?.forEach { f ->
-            if (f.name == ".nomedia") return@forEach
-            runCatching {
-                if (f.isDirectory) f.deleteRecursively() else f.delete()
-            }
-        }
-        ensureNoMedia(extDir)
-    }
-
     /** Downloads and caches a sender's avatar locally for UI display only (never exported to Gallery). */
     fun saveAvatarAsync(ctx: Context, sender: String, avatarUrl: String) {
         val clean = sender.trim()
@@ -320,10 +191,6 @@ object InstantsVault {
                     tmp.delete()
                 }
                 runCatching { urlFile.writeText(urlPath) }
-                synchronized(lock) {
-                    mirrorFileToExternalLocked(appCtx, "avatars/$key.jpg", dst)
-                    mirrorFileToExternalLocked(appCtx, "avatars/$key.url", urlFile)
-                }
                 XposedBridge.log("${Resolver.TAG}: vaulted avatar for $clean (${dst.length()}B)")
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: avatar download failed for $clean: $t")
@@ -355,16 +222,12 @@ object InstantsVault {
 
         io.execute {
             try {
-                syncIfNeeded(appCtx)
+                importLegacyExternalOnce(appCtx)
                 val dir = internalDir(appCtx)
                 val ext = if (isVideo) "mp4" else "jpg"
                 val finalFile = File(dir, "$id.$ext")
                 if (finalFile.exists() && finalFile.length() >= 8192L) {
                     ensureInIndex(dir, Entry(id, finalFile.name, isVideo, finalFile.lastModified(), finalFile.length(), sender))
-                    synchronized(lock) {
-                        mirrorFileToExternalLocked(appCtx, finalFile.name, finalFile)
-                        mirrorIndexToExternalLocked(appCtx)
-                    }
                     return@execute
                 }
 
@@ -409,10 +272,6 @@ object InstantsVault {
 
                 val entry = Entry(id, finalFile.name, isVideo, System.currentTimeMillis(), finalFile.length(), sender)
                 ensureInIndex(dir, entry)
-                synchronized(lock) {
-                    mirrorFileToExternalLocked(appCtx, finalFile.name, finalFile)
-                    mirrorIndexToExternalLocked(appCtx)
-                }
                 XposedBridge.log("${Resolver.TAG}: vaulted Instant ${finalFile.name} (${finalFile.length()}B) sender=$sender")
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: vault archive failed: $t")
@@ -431,14 +290,13 @@ object InstantsVault {
                 if (idx >= 0 && list[idx].sender.isBlank()) {
                     list[idx] = list[idx].copy(sender = sender)
                     writeIndexLocked(dir, list)
-                    mirrorIndexToExternalLocked(appCtx)
                 }
             }
         }
     }
 
     fun listEntries(ctx: Context): List<Entry> {
-        syncIfNeeded(ctx)
+        importLegacyExternalOnce(ctx)
         return synchronized(lock) {
             val dir = internalDir(ctx)
             val entries = readIndexLocked(dir).filter { File(dir, it.fileName).exists() }
@@ -451,25 +309,16 @@ object InstantsVault {
     fun deleteEntries(ctx: Context, ids: Collection<String>) {
         if (ids.isEmpty()) return
         val appCtx = ctx.applicationContext
-        val removedFiles = synchronized(lock) {
+        synchronized(lock) {
             val idSet = ids.toHashSet()
             val dir = internalDir(appCtx)
             val current = readIndexLocked(dir)
-            val removed = ArrayList<String>()
             for (e in current) {
                 if (e.id in idSet) {
-                    removed.add(e.fileName)
                     try { File(dir, e.fileName).delete() } catch (_: Throwable) {}
                 }
             }
             writeIndexLocked(dir, current.filter { it.id !in idSet })
-            removed
-        }
-        io.execute {
-            synchronized(lock) {
-                deleteFromExternalLocked(appCtx, removedFiles)
-                mirrorIndexToExternalLocked(appCtx)
-            }
         }
     }
 
@@ -484,11 +333,6 @@ object InstantsVault {
                 } catch (_: Throwable) {}
             }
             ensureNoMedia(dir)
-        }
-        io.execute {
-            synchronized(lock) {
-                clearExternalLocked(appCtx)
-            }
         }
     }
 
@@ -677,6 +521,125 @@ object InstantsVault {
                 XposedBridge.log("${Resolver.TAG}: exportBackupZip failed: $t")
                 Handler(Looper.getMainLooper()).post {
                     Toast.makeText(appCtx, "Backup failed: ${t.message ?: t.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    /** Restores a .zip backup created by exportBackupZip into private internal storage (merging without overwriting). */
+    fun importBackupZip(ctx: Context, zipUri: Uri, onComplete: ((Int) -> Unit)? = null) {
+        val appCtx = ctx.applicationContext
+        Thread {
+            try {
+                val input = appCtx.contentResolver.openInputStream(zipUri)
+                    ?: error("Cannot open selected backup file")
+                var restoredFiles = 0
+                var restoredEntries = 0
+                var importedIndexJson: String? = null
+                input.use { rawIn ->
+                    ZipInputStream(rawIn.buffered()).use { zis ->
+                        synchronized(lock) {
+                            val dir = internalDir(appCtx)
+                            val avDir = avatarsDir(appCtx)
+                            var ze = zis.nextEntry
+                            while (ze != null) {
+                                if (!ze.isDirectory) {
+                                    val name = ze.name.replace('\\', '/').trimStart('/')
+                                    if (!name.contains("..") && !name.startsWith("/")) {
+                                        when {
+                                            name == INDEX_NAME -> {
+                                                importedIndexJson = zis.readBytes().toString(Charsets.UTF_8)
+                                            }
+                                            name.startsWith("avatars/") -> {
+                                                val leaf = name.removePrefix("avatars/")
+                                                if (leaf.isNotEmpty() && '/' !in leaf && !leaf.endsWith(".tmp") &&
+                                                    (leaf.endsWith(".jpg") || leaf.endsWith(".url"))
+                                                ) {
+                                                    val dst = File(avDir, leaf)
+                                                    if (!dst.exists()) {
+                                                        val tmp = File(avDir, "$leaf.tmp")
+                                                        tmp.outputStream().use { out -> zis.copyTo(out) }
+                                                        if (!tmp.renameTo(dst)) {
+                                                            tmp.copyTo(dst, overwrite = true)
+                                                            tmp.delete()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            '/' !in name && name.isNotEmpty() && name != ".nomedia" && !name.endsWith(".tmp") -> {
+                                                val dst = File(dir, name)
+                                                if (!dst.exists()) {
+                                                    val tmp = File(dir, "$name.tmp")
+                                                    tmp.outputStream().use { out -> zis.copyTo(out) }
+                                                    if (!tmp.renameTo(dst)) {
+                                                        tmp.copyTo(dst, overwrite = true)
+                                                        tmp.delete()
+                                                    }
+                                                    restoredFiles++
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                zis.closeEntry()
+                                ze = zis.nextEntry
+                            }
+
+                            if (!importedIndexJson.isNullOrBlank()) {
+                                val srcArr = runCatching { JSONArray(importedIndexJson) }.getOrNull()
+                                if (srcArr != null) {
+                                    val dstIdx = File(dir, INDEX_NAME)
+                                    val dstArr = runCatching {
+                                        if (dstIdx.exists()) JSONArray(dstIdx.readText()) else JSONArray()
+                                    }.getOrElse { JSONArray() }
+                                    val existingIds = HashSet<String>()
+                                    for (i in 0 until dstArr.length()) {
+                                        dstArr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotEmpty() }?.let(existingIds::add)
+                                    }
+                                    for (i in 0 until srcArr.length()) {
+                                        val obj = srcArr.optJSONObject(i) ?: continue
+                                        val id = obj.optString("id")
+                                        val fn = obj.optString("fileName")
+                                        if (id.isNotEmpty() && fn.isNotEmpty() && File(dir, fn).exists() && existingIds.add(id)) {
+                                            dstArr.put(obj)
+                                            restoredEntries++
+                                        }
+                                    }
+                                    if (restoredEntries > 0 || !dstIdx.exists()) {
+                                        val items = ArrayList<JSONObject>(dstArr.length())
+                                        for (i in 0 until dstArr.length()) {
+                                            dstArr.optJSONObject(i)?.let(items::add)
+                                        }
+                                        items.sortByDescending { it.optLong("savedAt", 0L) }
+                                        val out = JSONArray()
+                                        items.forEach { out.put(it) }
+                                        val tmpIdx = File(dir, "$INDEX_NAME.tmp")
+                                        tmpIdx.writeText(out.toString())
+                                        if (!tmpIdx.renameTo(dstIdx)) {
+                                            tmpIdx.copyTo(dstIdx, overwrite = true)
+                                            tmpIdx.delete()
+                                        }
+                                    }
+                                }
+                            }
+                            ensureNoMedia(dir)
+                        }
+                    }
+                }
+                val totalRestored = maxOf(restoredEntries, restoredFiles)
+                Handler(Looper.getMainLooper()).post {
+                    val msg = if (totalRestored > 0) {
+                        "Restored $totalRestored item(s) from backup"
+                    } else {
+                        "Backup restored (all items already present)"
+                    }
+                    Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
+                    onComplete?.invoke(totalRestored)
+                }
+            } catch (t: Throwable) {
+                XposedBridge.log("${Resolver.TAG}: importBackupZip failed: $t")
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(appCtx, "Restore failed: ${t.message ?: t.javaClass.simpleName}", Toast.LENGTH_LONG).show()
                 }
             }
         }.start()

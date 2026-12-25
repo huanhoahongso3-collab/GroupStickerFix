@@ -768,6 +768,17 @@ object MessengerInstants {
                     val req = param.args.getOrNull(0) as? Int ?: return
                     val res = param.args.getOrNull(1) as? Int ?: return
                     val data = param.args.getOrNull(2) as? Intent
+                    if (req == InstantsVault.REQ_RESTORE_VAULT_ZIP) {
+                        param.result = null
+                        if (res == Activity.RESULT_OK) {
+                            val uri = data?.data
+                            val act = param.thisObject as? Activity
+                            if (uri != null && act != null) {
+                                InstantsVaultDialog.handleRestoreZipResult(act, uri)
+                            }
+                        }
+                        return
+                    }
                     if (req != REQ_PICK_INSTANT) return
                     param.result = null
                     if (res != Activity.RESULT_OK) return
