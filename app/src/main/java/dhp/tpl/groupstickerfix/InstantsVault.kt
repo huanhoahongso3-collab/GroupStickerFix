@@ -56,12 +56,60 @@ object InstantsVault {
                 } else null
             } else null
         }.getOrNull()
-        val dir = extRoot ?: File(ctx.filesDir, DIR_NAME).apply { mkdirs() }
+        val oldDir = File(ctx.filesDir, DIR_NAME)
+        val dir = extRoot ?: oldDir.apply { mkdirs() }
+        if (extRoot != null && oldDir.exists() && oldDir.isDirectory) {
+            migrateLegacyVaultIfNeeded(oldDir, extRoot)
+        }
         runCatching {
             val nm = File(dir, ".nomedia")
             if (!nm.exists()) nm.createNewFile()
         }
         return dir
+    }
+
+    private val migratedDirs = Collections.synchronizedSet(HashSet<String>())
+
+    /** Copies legacy internal vault (filesDir/gsf_instants_vault) to the new external folder when new folder has no index yet. */
+    private fun migrateLegacyVaultIfNeeded(oldDir: File, newDir: File) {
+        val key = newDir.absolutePath
+        if (key in migratedDirs) return
+        synchronized(lock) {
+            if (!migratedDirs.add(key)) return
+            val newIndex = File(newDir, INDEX_NAME)
+            val oldIndex = File(oldDir, INDEX_NAME)
+            val hasNewContent = newIndex.exists() && newIndex.length() > 2L
+            if (hasNewContent || (!oldIndex.exists() && (oldDir.listFiles()?.isEmpty() != false))) return
+            runCatching {
+                var copied = 0
+                oldDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name != ".nomedia" && !f.name.endsWith(".tmp")) {
+                        val dst = File(newDir, f.name)
+                        if (!dst.exists()) {
+                            f.copyTo(dst, overwrite = false)
+                            copied++
+                        }
+                    }
+                }
+                val oldAvatars = File(oldDir, "avatars")
+                if (oldAvatars.exists() && oldAvatars.isDirectory) {
+                    val newAvatars = File(newDir, "avatars").apply { mkdirs() }
+                    oldAvatars.listFiles()?.forEach { f ->
+                        if (f.isFile && !f.name.endsWith(".tmp")) {
+                            val dst = File(newAvatars, f.name)
+                            if (!dst.exists()) {
+                                f.copyTo(dst, overwrite = false)
+                            }
+                        }
+                    }
+                }
+                if (copied > 0) {
+                    XposedBridge.log("${Resolver.TAG}: migrated $copied legacy vault file(s) from ${oldDir.absolutePath} -> ${newDir.absolutePath}")
+                }
+            }.onFailure { t ->
+                XposedBridge.log("${Resolver.TAG}: legacy vault migration failed: $t")
+            }
+        }
     }
 
     fun avatarsDir(ctx: Context): File = File(vaultDir(ctx), "avatars").apply { mkdirs() }
