@@ -210,6 +210,20 @@ Instagram's Instants feature is internally named **QuickSnap** (`com.instagram.q
 
 ---
 
+### D. Shared Instants Vault & Hardware Camera Pause Internals (Maintainer / AI Docs)
+- **Storage & Backup/Restore (`InstantsVault.kt`, `InstantsVaultDialog.kt`):**
+  - Strictly private internal storage (`filesDir/gsf_instants_vault/`). Zero automatic writes to `/sdcard/Documents` (avoids Android FUSE UI latency and accidental deletion from file managers).
+  - One-time read-only re-import (`.gsf_reimported_internal_v1`) copies any missing items/avatars/index entries from legacy `Documents/GroupStickerFix/gsf_instants_vault/<pkg>/` into private internal storage.
+  - **Backup ZIP** (`exportBackupZip` → `Downloads/GroupStickerFix/InstantsBackup_<ts>.zip`) exports `index.json`, media files, and `avatars/`.
+  - **Restore ZIP** (`importBackupZip` via `ACTION_OPEN_DOCUMENT`, `REQ_RESTORE_VAULT_ZIP = 0x4755`) validates paths against Zip Slip, skips existing files, and merges `index.json` by `id`.
+  - **UI performance (`InstantsVaultDialog.kt`):** uses `CellHolder` view recycling, `128`-entry LRU thumbnail/avatar caches, negative missing-avatar caching, deduplicated in-flight decoding, and async avatar loading so zero disk I/O runs on the UI thread.
+- **Vault hardware camera auto-pause (best-effort; intentionally omitted from user release notes):**
+  - `InstantsVaultDialog.show(ctx, pauseCamera = ...)` invokes `pauseCamera()` before `dialog.show()` and invokes the returned `resumeCamera()` callback in `setOnDismissListener`.
+  - **Messenger (`MessengerInstants.kt`):** tracks unobfuscated `com.facebook.messaging.quicksnap.creation.composer.camera.SimpleCameraFragment` (`onResume`/`onPause`/`onDestroyView`), calls `SimpleCameraFragment.onPause()` on open and `onResume()` on dismiss (guarded by `inSyntheticCameraToggle` and `vaultOpenCount`; re-pauses on `onResume` if returning from background while Vault is open).
+  - **Instagram (`InstagramInstants.kt`):** tracks the QuickSnap camera/unified fragment structurally via `androidx.fragment.app.Fragment.onResume` (`isQuickSnapCameraFragment`, matching `QuickSnapCameraViewModel` or `quicksnap` fields/args/module name). Resolves R8-obfuscated `LifecycleRegistry` instances from `mViewLifecycleOwner`/`getViewLifecycleOwner()` and `mLifecycleRegistry`/`getLifecycle()` structurally by locating the `(Enum[7]) -> void` method (`handleLifecycleEvent(Lifecycle.Event)`) and reading 5-constant `Lifecycle.State` enum ordinals. Dispatches `ON_PAUSE` → `ON_STOP` + `camFrag.onPause()` on open and `camFrag.onResume()` + `ON_START` → `ON_RESUME` on dismiss (never touching the `Activity`'s own `LifecycleRegistry`). Guards resume with `cameraFragPausedByRealLifecycle`, `getActivity()`, and `isAdded`/`isResumed != false`.
+
+---
+
 ## 4. Debugging Live Hooks via LSPosed Logs
 
 On a rooted device with LSPosed / Vector:
