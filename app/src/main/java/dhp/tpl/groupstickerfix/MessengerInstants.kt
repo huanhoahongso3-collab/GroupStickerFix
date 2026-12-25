@@ -2193,8 +2193,21 @@ object MessengerInstants {
         // 2. Pure DexKit scoped MC hook: arm ThreadLocal around the composer filter-UI setup method
         // (only its 3-param MC check if present, avoiding unrelated 0x0227 video/NUX flags),
         // MsgrInstantsFilterDetailsSheet, and all callers of the "selected_swipe_filter" model class.
+        // Shield nested Video Instant gate calls (e.g. X.1vd.A0J, X.Xe2.A0D) so armed MC hooks never
+        // force Video Instant or its introduction/tutorial ON when MESSENGER_INSTANTS_VIDEO_UPLOAD is OFF.
         try {
-            val scopedMc = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc_scoped_v6") { bridge ->
+            val armed = ThreadLocal<Boolean>()
+            val inVideoGate = ThreadLocal<Int>()
+            val scopedMc = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc_scoped_v7") { bridge ->
+                val videoGateDescriptors = bridge.findMethod {
+                    matcher {
+                        usingStrings("Failed to snapshot recording capture attribution")
+                    }
+                }.flatMap { it.invokes }.filter { inv ->
+                    inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession")
+                }.mapTo(HashSet()) { it.descriptor }
+
                 val filterModelClass = bridge.findMethod {
                     matcher {
                         declaredClass(COMPOSER_FRAG)
@@ -2249,10 +2262,14 @@ object MessengerInstants {
                 val activeCallers = (frameCallers + otherCallers).filter { c ->
                     c.invokes.any { it.descriptor in targetDescriptors }
                 }.distinctBy { it.descriptor }
-                (activeCallers + mcTargets).ifEmpty { null }
+                val nestedVideoGates = (activeCallers + otherCallers).flatMap { it.invokes }.filter { inv ->
+                    inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames == listOf("com.facebook.auth.usersession.FbUserSession") &&
+                        (inv.className == videoGateClassName || inv.descriptor in videoGateDescriptors)
+                }.distinctBy { it.descriptor }
+                (activeCallers + mcTargets + nestedVideoGates).ifEmpty { null }
             }
             if (!scopedMc.isNullOrEmpty()) {
-                val armed = ThreadLocal<Boolean>()
                 val callerHook = object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) armed.set(true)
@@ -2261,20 +2278,35 @@ object MessengerInstants {
                         armed.set(false)
                     }
                 }
+                val videoShieldHook = object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        inVideoGate.set((inVideoGate.get() ?: 0) + 1)
+                    }
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        inVideoGate.set(((inVideoGate.get() ?: 1) - 1).coerceAtLeast(0))
+                    }
+                }
                 val mcHook = object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        if (armed.get() == true) param.result = true
+                        if (armed.get() == true && (inVideoGate.get() ?: 0) == 0) {
+                            param.result = true
+                        }
                     }
                 }
                 for (m in scopedMc) {
-                    if (m.declaringClass.name == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext") {
-                        XposedBridge.hookMethod(m, mcHook)
-                    } else {
-                        XposedBridge.hookMethod(m, callerHook)
+                    when {
+                        m.declaringClass.name == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" ->
+                            XposedBridge.hookMethod(m, mcHook)
+                        m.returnType == Boolean::class.javaPrimitiveType &&
+                            m.parameterTypes.size == 1 &&
+                            m.parameterTypes[0].name == "com.facebook.auth.usersession.FbUserSession" ->
+                            XposedBridge.hookMethod(m, videoShieldHook)
+                        else ->
+                            XposedBridge.hookMethod(m, callerHook)
                     }
                     hooked++
                 }
-                XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters scoped MC (${scopedMc.size} hooks)")
+                XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters scoped MC (${scopedMc.size} hooks, video gates shielded)")
             }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: [messenger] Instant Filters scoped MC resolve failed: $t")
