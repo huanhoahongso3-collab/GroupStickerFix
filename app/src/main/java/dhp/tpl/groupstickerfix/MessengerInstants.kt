@@ -2190,6 +2190,96 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: [messenger] Instant Filters gate resolve failed: $t")
         }
 
+        // 2. Pure DexKit scoped MC hook: arm ThreadLocal around the composer filter-UI setup method
+        // (only its 3-param MC check if present, avoiding unrelated 0x0227 video/NUX flags),
+        // MsgrInstantsFilterDetailsSheet, and all callers of the "selected_swipe_filter" model class.
+        try {
+            val scopedMc = Resolver.resolve(lpparam, modulePath, Resolver.ANY, "instants_filters_mc_scoped_v6") { bridge ->
+                val filterModelClass = bridge.findMethod {
+                    matcher {
+                        declaredClass(COMPOSER_FRAG)
+                        usingStrings("selected_swipe_filter")
+                    }
+                }.firstNotNullOfOrNull { m ->
+                    m.returnTypeName.takeIf { it != "void" && !it.startsWith("java.") }
+                }
+
+                val filterModelCallers = if (filterModelClass != null) {
+                    bridge.findMethod {
+                        matcher {
+                            invokeMethods {
+                                add { declaredClass(filterModelClass) }
+                            }
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val frameCallers = bridge.findMethod {
+                    matcher {
+                        declaredClass(COMPOSER_FRAG)
+                        invokeMethods {
+                            add {
+                                declaredClass("com.facebook.messaging.quicksnap.creation.ui.ClippedQuicksnapFrameLayout")
+                            }
+                        }
+                    }
+                }
+                val otherCallers = bridge.findMethod {
+                    matcher {
+                        declaredClass("com.facebook.messaging.quicksnap.consumption.viewer.uicomponents.MsgrInstantsFilterDetailsSheet")
+                    }
+                } + filterModelCallers
+
+                val frameMc = frameCallers.flatMap { it.invokes }.filter { inv ->
+                    inv.className == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" &&
+                        inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames.lastOrNull() == "long"
+                }
+                val frameTargetedMc = frameMc.filter { it.paramTypeNames.size == 3 }.ifEmpty { frameMc }
+                val otherMc = otherCallers.flatMap { it.invokes }.filter { inv ->
+                    inv.className == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext" &&
+                        inv.returnTypeName == "boolean" &&
+                        inv.paramTypeNames.lastOrNull() == "long"
+                }
+
+                val mcTargets = (frameTargetedMc + otherMc).distinctBy { it.descriptor }
+                val targetDescriptors = mcTargets.mapTo(HashSet()) { it.descriptor }
+                val activeCallers = (frameCallers + otherCallers).filter { c ->
+                    c.invokes.any { it.descriptor in targetDescriptors }
+                }.distinctBy { it.descriptor }
+                (activeCallers + mcTargets).ifEmpty { null }
+            }
+            if (!scopedMc.isNullOrEmpty()) {
+                val armed = ThreadLocal<Boolean>()
+                val callerHook = object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_FILTERS)) armed.set(true)
+                    }
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        armed.set(false)
+                    }
+                }
+                val mcHook = object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (armed.get() == true) param.result = true
+                    }
+                }
+                for (m in scopedMc) {
+                    if (m.declaringClass.name == "com.facebook.mobileconfig.factory.MobileConfigUnsafeContext") {
+                        XposedBridge.hookMethod(m, mcHook)
+                    } else {
+                        XposedBridge.hookMethod(m, callerHook)
+                    }
+                    hooked++
+                }
+                XposedBridge.log("${Resolver.TAG}: [messenger] unlocked Instant Filters scoped MC (${scopedMc.size} hooks)")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] Instant Filters scoped MC resolve failed: $t")
+        }
+
         if (hooked == 0) {
             PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
         }
