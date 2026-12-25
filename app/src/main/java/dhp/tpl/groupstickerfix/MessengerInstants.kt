@@ -2198,6 +2198,29 @@ object MessengerInstants {
         if (hooked == 0) {
             PatchMonitor.reportFailure("Messenger Instant Filters", Prefs.MESSENGER_INSTANTS_FILTERS)
         }
+
+        // Targeted filter MobileConfig flags (resolved via DexKit usingNumbers; no ThreadLocal, no Video Instant flags).
+        val filterMcIds = listOf(
+            "instants_filters_mc" to 0x101043a00033aa3L,
+            "instants_filters_mc_591_composer" to 0x101043700023ab4L,
+            "instants_filters_mc_591_sheet" to 0x101043700033ab5L,
+            "instants_filters_mc_591_swipe" to 0x1010437000b3ab8L,
+            "instants_filters_mc_591_dial" to 0x101043700233ab9L,
+        )
+        for ((cacheName, mcId) in filterMcIds) {
+            if (unlockMobileConfigFlag(
+                    lpparam = lpparam,
+                    modulePath = modulePath,
+                    cacheName = cacheName,
+                    mcId = mcId,
+                    label = "Messenger Instant Filters",
+                    prefKey = Prefs.MESSENGER_INSTANTS_FILTERS,
+                    optional = true,
+                )
+            ) {
+                hooked++
+            }
+        }
     }
 
     private fun unlockMobileConfigFlag(
