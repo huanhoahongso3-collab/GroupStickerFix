@@ -236,9 +236,9 @@ object InstagramInstants {
                                     val actLifecycle = runCatching { XposedHelpers.callMethod(act, "getLifecycle") }.getOrNull()
                                     val regs = collectCameraLifecycleRegistries(frag, coverView, actLifecycle)
                                     for (reg in regs) {
-                                        val st = runCatching { XposedHelpers.callMethod(reg, "getCurrentState")?.toString() }.getOrNull()
-                                        if (st == "RESUMED") dispatchLifecycleEvents(reg, "ON_PAUSE", "ON_STOP")
-                                        else if (st == "STARTED") dispatchLifecycleEvents(reg, "ON_STOP")
+                                        val ord = getLifecycleStateOrdinal(reg)
+                                        if (ord >= 4 || ord < 0) dispatchLifecycleEvents(reg, "ON_PAUSE", "ON_STOP")
+                                        else if (ord == 3) dispatchLifecycleEvents(reg, "ON_STOP")
                                     }
                                     runCatching { XposedHelpers.callMethod(frag, "onPause") }
                                     XposedBridge.log("${Resolver.TAG}: [ig] re-paused QuickSnap camera while Vault is open")
@@ -630,26 +630,98 @@ object InstagramInstants {
         return best
     }
 
+    private fun findHandleLifecycleEventMethod(reg: Any): Method? {
+        var fallback: Method? = null
+        var c: Class<*>? = reg.javaClass
+        while (c != null && c != Any::class.java) {
+            for (m in c.declaredMethods) {
+                if (Modifier.isStatic(m.modifiers) || m.isSynthetic) continue
+                if (m.returnType != Void.TYPE || m.parameterTypes.size != 1) continue
+                val p0 = m.parameterTypes[0]
+                if (!p0.isEnum) continue
+                if (m.name == "handleLifecycleEvent") {
+                    m.isAccessible = true
+                    return m
+                }
+                val constants = p0.enumConstants
+                if (constants != null && constants.size == 7) {
+                    val hasPauseOrStop = constants.any {
+                        val n = (it as? Enum<*>)?.name
+                        n == "ON_PAUSE" || n == "ON_STOP"
+                    }
+                    if (hasPauseOrStop) {
+                        m.isAccessible = true
+                        return m
+                    }
+                    if (fallback == null) {
+                        m.isAccessible = true
+                        fallback = m
+                    }
+                }
+            }
+            c = c.superclass
+        }
+        return fallback
+    }
+
+    private fun getLifecycleStateOrdinal(reg: Any): Int {
+        runCatching { XposedHelpers.callMethod(reg, "getCurrentState") }.getOrNull()?.let { st ->
+            (st as? Enum<*>)?.ordinal?.let { return it }
+        }
+        var c: Class<*>? = reg.javaClass
+        while (c != null && c != Any::class.java) {
+            for (m in c.declaredMethods) {
+                if (Modifier.isStatic(m.modifiers) || m.isSynthetic || m.parameterTypes.isNotEmpty()) continue
+                val rt = m.returnType
+                if (rt.isEnum && rt.enumConstants?.size == 5) {
+                    val v = runCatching { m.isAccessible = true; m.invoke(reg) }.getOrNull()
+                    (v as? Enum<*>)?.ordinal?.let { return it }
+                }
+            }
+            c = c.superclass
+        }
+        c = reg.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                val ft = f.type
+                if (ft.isEnum && ft.enumConstants?.size == 5) {
+                    val v = runCatching { f.isAccessible = true; f.get(reg) }.getOrNull()
+                    (v as? Enum<*>)?.ordinal?.let { return it }
+                }
+            }
+            c = c.superclass
+        }
+        return -1
+    }
+
     private fun collectCameraLifecycleRegistries(camFrag: Any?, coverView: View, actLifecycle: Any?): List<Any> {
         val out = ArrayList<Any>()
         val seen = java.util.IdentityHashMap<Any, Boolean>()
         fun addIfRegistry(lc: Any?) {
             if (lc == null || lc === actLifecycle || seen.containsKey(lc)) return
-            val hasMethod = lc.javaClass.name == "androidx.lifecycle.LifecycleRegistry" ||
-                runCatching { lc.javaClass.getMethod("handleLifecycleEvent", Class.forName("androidx.lifecycle.Lifecycle\$Event", false, lc.javaClass.classLoader)) }.isSuccess
-            if (hasMethod) {
+            if (findHandleLifecycleEventMethod(lc) != null) {
                 seen[lc] = true
                 out.add(lc)
             }
         }
         if (camFrag != null) {
-            runCatching {
-                val vlo = XposedHelpers.callMethod(camFrag, "getViewLifecycleOwner")
-                addIfRegistry(XposedHelpers.callMethod(vlo, "getLifecycle"))
+            val viewOwner = runCatching { XposedHelpers.callMethod(camFrag, "getViewLifecycleOwner") }.getOrNull()
+                ?: runCatching { XposedHelpers.getObjectField(camFrag, "mViewLifecycleOwner") }.getOrNull()
+            if (viewOwner != null) {
+                val viewLc = runCatching { XposedHelpers.callMethod(viewOwner, "getLifecycle") }.getOrNull()
+                if (viewLc != null) {
+                    addIfRegistry(viewLc)
+                } else {
+                    for (f in allInstanceFields(viewOwner.javaClass)) {
+                        val v = runCatching { f.isAccessible = true; f.get(viewOwner) }.getOrNull() ?: continue
+                        addIfRegistry(v)
+                    }
+                }
             }
-            runCatching {
-                addIfRegistry(XposedHelpers.callMethod(camFrag, "getLifecycle"))
-            }
+            val fragLc = runCatching { XposedHelpers.callMethod(camFrag, "getLifecycle") }.getOrNull()
+                ?: runCatching { XposedHelpers.getObjectField(camFrag, "mLifecycleRegistry") }.getOrNull()
+            addIfRegistry(fragLc)
         }
         runCatching {
             val vtlo = Class.forName("androidx.lifecycle.ViewTreeLifecycleOwner", false, coverView.javaClass.classLoader)
@@ -664,11 +736,22 @@ object InstagramInstants {
     private fun dispatchLifecycleEvents(lifecycle: Any?, vararg eventNames: String): Boolean {
         if (lifecycle == null) return false
         return runCatching {
-            val eventCls = Class.forName("androidx.lifecycle.Lifecycle\$Event", false, lifecycle.javaClass.classLoader)
+            val method = findHandleLifecycleEventMethod(lifecycle) ?: return false
+            val constants = method.parameterTypes[0].enumConstants ?: return false
+            val defaultOrdinals = mapOf(
+                "ON_CREATE" to 0,
+                "ON_START" to 1,
+                "ON_RESUME" to 2,
+                "ON_PAUSE" to 3,
+                "ON_STOP" to 4,
+                "ON_DESTROY" to 5,
+                "ON_ANY" to 6,
+            )
             for (name in eventNames) {
-                @Suppress("UNCHECKED_CAST")
-                val ev = java.lang.Enum.valueOf(eventCls as Class<out Enum<*>>, name)
-                XposedHelpers.callMethod(lifecycle, "handleLifecycleEvent", ev)
+                val ev = constants.firstOrNull { (it as? Enum<*>)?.name == name }
+                    ?: defaultOrdinals[name]?.let { constants.getOrNull(it) }
+                    ?: return false
+                method.invoke(lifecycle, ev)
             }
             true
         }.getOrDefault(false)
@@ -691,10 +774,10 @@ object InstagramInstants {
         inSyntheticCameraToggle = true
         try {
             for (reg in registries) {
-                val st = runCatching { XposedHelpers.callMethod(reg, "getCurrentState")?.toString() }.getOrNull()
-                if (st == "RESUMED") {
+                val ord = getLifecycleStateOrdinal(reg)
+                if (ord >= 4 || ord < 0) {
                     if (dispatchLifecycleEvents(reg, "ON_PAUSE", "ON_STOP")) pausedRegistries.add(reg)
-                } else if (st == "STARTED") {
+                } else if (ord == 3) {
                     if (dispatchLifecycleEvents(reg, "ON_STOP")) pausedRegistries.add(reg)
                 }
             }
@@ -723,14 +806,14 @@ object InstagramInstants {
                             runCatching { XposedHelpers.callMethod(f, "onResume") }
                         }
                         for (reg in pausedRegistries.asReversed()) {
-                            val st = runCatching { XposedHelpers.callMethod(reg, "getCurrentState")?.toString() }.getOrNull()
-                            if (st == "CREATED") {
+                            val ord = getLifecycleStateOrdinal(reg)
+                            if (ord == 2 || ord < 0) {
                                 dispatchLifecycleEvents(reg, "ON_START", "ON_RESUME")
-                            } else if (st == "STARTED") {
+                            } else if (ord == 3) {
                                 dispatchLifecycleEvents(reg, "ON_RESUME")
                             }
                         }
-                        XposedBridge.log("${Resolver.TAG}: [ig] resumed QuickSnap camera (${f?.javaClass?.name}) after Vault")
+                        XposedBridge.log("${Resolver.TAG}: [ig] resumed QuickSnap camera (${f?.javaClass?.name}, registries=${pausedRegistries.size}) after Vault")
                     } finally {
                         inSyntheticCameraToggle = false
                     }
