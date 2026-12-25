@@ -81,6 +81,9 @@ object InstagramInstants {
     @Volatile private var viewerActive: Boolean = false
     @Volatile private var coverLayoutClass: Class<*>? = null
     @Volatile private var coverPathField: Field? = null
+    @Volatile private var vaultOpenCount: Int = 0
+    @Volatile private var inSyntheticCameraToggle: Boolean = false
+    @Volatile private var pausedCameraFragRef: WeakReference<Any>? = null
 
     private val seenArchivedKeys = Collections.synchronizedSet(HashSet<String>())
     private val extractedItemCache = Collections.synchronizedMap(java.util.WeakHashMap<Any, QuickSnapItem>())
@@ -193,7 +196,31 @@ object InstagramInstants {
                 "onResume",
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
+                        if (inSyntheticCameraToggle) return
                         val frag = param.thisObject ?: return
+                        if (vaultOpenCount > 0 && pausedCameraFragRef?.get() === frag) {
+                            mainHandler.post {
+                                if (vaultOpenCount <= 0 || pausedCameraFragRef?.get() !== frag) return@post
+                                val act = runCatching { XposedHelpers.callMethod(frag, "getActivity") as? Activity }.getOrNull()
+                                    ?: currentActivityRef?.get() ?: return@post
+                                val coverView = cameraPreviewHostRef?.get()?.takeIf { it.isAttachedToWindow } ?: return@post
+                                inSyntheticCameraToggle = true
+                                try {
+                                    val actLifecycle = runCatching { XposedHelpers.callMethod(act, "getLifecycle") }.getOrNull()
+                                    val regs = collectCameraLifecycleRegistries(frag, coverView, actLifecycle)
+                                    for (reg in regs) {
+                                        val st = runCatching { XposedHelpers.callMethod(reg, "getCurrentState")?.toString() }.getOrNull()
+                                        if (st == "RESUMED") dispatchLifecycleEvents(reg, "ON_PAUSE", "ON_STOP")
+                                        else if (st == "STARTED") dispatchLifecycleEvents(reg, "ON_STOP")
+                                    }
+                                    runCatching { XposedHelpers.callMethod(frag, "onPause") }
+                                    XposedBridge.log("${Resolver.TAG}: [ig] re-paused QuickSnap camera while Vault is open")
+                                } finally {
+                                    inSyntheticCameraToggle = false
+                                }
+                            }
+                            return
+                        }
                         if (!isQuickSnapViewerFragment(frag)) return
                         viewerActive = true
                         activeViewerFragRef = WeakReference(frag)
@@ -214,6 +241,7 @@ object InstagramInstants {
 
             val hideHook = object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
+                    if (inSyntheticCameraToggle) return
                     val frag = param.thisObject ?: return
                     // Only hide if THIS exact fragment is the currently active viewer (never let a previous
                     // fragment's delayed onDestroyView wipe out a newly resumed viewer's buttons!)
@@ -279,7 +307,7 @@ object InstagramInstants {
         if (vaultEnabled) {
             if (decor.findViewWithTag<View>(VAULT_VIEWER_BTN_TAG) == null) {
                 val btn = makeCircleButton(ctx, VAULT_VIEWER_BTN_TAG, android.R.drawable.ic_menu_recent_history) {
-                    InstantsVaultDialog.show(act)
+                    InstantsVaultDialog.show(act, pauseCamera = { pauseCameraForVault(act) })
                 }
                 val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.TOP or Gravity.END).apply {
                     topMargin = px(if (dlEnabled) 162 else 108)
@@ -422,7 +450,7 @@ object InstagramInstants {
         if (vaultEnabled) {
             if (decor.findViewWithTag<View>(VAULT_CAMERA_BTN_TAG) == null) {
                 val btn = makeCircleButton(ctx, VAULT_CAMERA_BTN_TAG, android.R.drawable.ic_menu_recent_history) {
-                    InstantsVaultDialog.show(act)
+                    InstantsVaultDialog.show(act, pauseCamera = { pauseCameraForVault(act) })
                 }
                 val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.START).apply {
                     bottomMargin = px(if (uploadEnabled) 98 else 44)
@@ -514,6 +542,146 @@ object InstagramInstants {
             val host = cameraPreviewHostRef?.get() ?: return@post
             setSurfaceViewsVisible(host, false)
             host.invalidate()
+        }
+    }
+
+    private fun findQuickSnapCameraFragment(act: Activity, coverView: View): Any? {
+        val cl = act.javaClass.classLoader
+        runCatching {
+            val fmCls = Class.forName("androidx.fragment.app.FragmentManager", false, cl)
+            XposedHelpers.callStaticMethod(fmCls, "findFragment", coverView)
+        }.getOrNull()?.let { return it }
+
+        val rootFm = runCatching { XposedHelpers.callMethod(act, "getSupportFragmentManager") }.getOrNull() ?: return null
+        val ancestors = HashSet<View>()
+        var cur: View? = coverView
+        while (cur != null) {
+            ancestors.add(cur)
+            cur = cur.parent as? View
+        }
+
+        var best: Any? = null
+        var bestDepth = -1
+        fun walk(fm: Any?, depth: Int) {
+            val frags = runCatching { XposedHelpers.callMethod(fm, "getFragments") as? List<*> }.getOrNull() ?: return
+            for (f in frags) {
+                if (f == null) continue
+                val resumed = runCatching { XposedHelpers.callMethod(f, "isResumed") as? Boolean }.getOrNull() == true
+                val fv = runCatching { XposedHelpers.callMethod(f, "getView") as? View }.getOrNull()
+                if (resumed && fv != null && fv in ancestors && depth >= bestDepth) {
+                    best = f
+                    bestDepth = depth
+                }
+                val childFm = runCatching { XposedHelpers.callMethod(f, "getChildFragmentManager") }.getOrNull()
+                if (childFm != null) walk(childFm, depth + 1)
+            }
+        }
+        walk(rootFm, 0)
+        return best
+    }
+
+    private fun collectCameraLifecycleRegistries(camFrag: Any?, coverView: View, actLifecycle: Any?): List<Any> {
+        val out = ArrayList<Any>()
+        val seen = java.util.IdentityHashMap<Any, Boolean>()
+        fun addIfRegistry(lc: Any?) {
+            if (lc == null || lc === actLifecycle || seen.containsKey(lc)) return
+            val hasMethod = lc.javaClass.name == "androidx.lifecycle.LifecycleRegistry" ||
+                runCatching { lc.javaClass.getMethod("handleLifecycleEvent", Class.forName("androidx.lifecycle.Lifecycle\$Event", false, lc.javaClass.classLoader)) }.isSuccess
+            if (hasMethod) {
+                seen[lc] = true
+                out.add(lc)
+            }
+        }
+        if (camFrag != null) {
+            runCatching {
+                val vlo = XposedHelpers.callMethod(camFrag, "getViewLifecycleOwner")
+                addIfRegistry(XposedHelpers.callMethod(vlo, "getLifecycle"))
+            }
+            runCatching {
+                addIfRegistry(XposedHelpers.callMethod(camFrag, "getLifecycle"))
+            }
+        }
+        runCatching {
+            val vtlo = Class.forName("androidx.lifecycle.ViewTreeLifecycleOwner", false, coverView.javaClass.classLoader)
+            val owner = XposedHelpers.callStaticMethod(vtlo, "get", coverView)
+            if (owner != null) {
+                addIfRegistry(XposedHelpers.callMethod(owner, "getLifecycle"))
+            }
+        }
+        return out
+    }
+
+    private fun dispatchLifecycleEvents(lifecycle: Any?, vararg eventNames: String): Boolean {
+        if (lifecycle == null) return false
+        return runCatching {
+            val eventCls = Class.forName("androidx.lifecycle.Lifecycle\$Event", false, lifecycle.javaClass.classLoader)
+            for (name in eventNames) {
+                @Suppress("UNCHECKED_CAST")
+                val ev = java.lang.Enum.valueOf(eventCls as Class<out Enum<*>>, name)
+                XposedHelpers.callMethod(lifecycle, "handleLifecycleEvent", ev)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun pauseCameraForVault(act: Activity): (() -> Unit) {
+        vaultOpenCount++
+        val coverView = cameraPreviewHostRef?.get()?.takeIf { it.isAttachedToWindow }
+        if (coverView == null) {
+            return { vaultOpenCount = (vaultOpenCount - 1).coerceAtLeast(0) }
+        }
+        val camFrag = findQuickSnapCameraFragment(act, coverView)
+        val actLifecycle = runCatching { XposedHelpers.callMethod(act, "getLifecycle") }.getOrNull()
+        val registries = collectCameraLifecycleRegistries(camFrag, coverView, actLifecycle)
+        val pausedRegistries = ArrayList<Any>()
+        inSyntheticCameraToggle = true
+        try {
+            for (reg in registries) {
+                val st = runCatching { XposedHelpers.callMethod(reg, "getCurrentState")?.toString() }.getOrNull()
+                if (st == "RESUMED") {
+                    if (dispatchLifecycleEvents(reg, "ON_PAUSE", "ON_STOP")) pausedRegistries.add(reg)
+                } else if (st == "STARTED") {
+                    if (dispatchLifecycleEvents(reg, "ON_STOP")) pausedRegistries.add(reg)
+                }
+            }
+            if (camFrag != null) {
+                runCatching { XposedHelpers.callMethod(camFrag, "onPause") }
+            }
+            pausedCameraFragRef = camFrag?.let(::WeakReference)
+            XposedBridge.log("${Resolver.TAG}: [ig] paused QuickSnap camera (${camFrag?.javaClass?.name}, registries=${pausedRegistries.size}) for Vault")
+        } finally {
+            inSyntheticCameraToggle = false
+        }
+        return {
+            vaultOpenCount = (vaultOpenCount - 1).coerceAtLeast(0)
+            if (vaultOpenCount == 0) {
+                pausedCameraFragRef = null
+                val actAlive = !act.isFinishing && !act.isDestroyed
+                val f = camFrag
+                val fragAlive = f == null || (
+                    runCatching { XposedHelpers.callMethod(f, "isAdded") as? Boolean }.getOrNull() == true &&
+                        runCatching { XposedHelpers.callMethod(f, "isResumed") as? Boolean }.getOrNull() == true
+                    )
+                if (actAlive && fragAlive) {
+                    inSyntheticCameraToggle = true
+                    try {
+                        if (f != null) {
+                            runCatching { XposedHelpers.callMethod(f, "onResume") }
+                        }
+                        for (reg in pausedRegistries.asReversed()) {
+                            val st = runCatching { XposedHelpers.callMethod(reg, "getCurrentState")?.toString() }.getOrNull()
+                            if (st == "CREATED") {
+                                dispatchLifecycleEvents(reg, "ON_START", "ON_RESUME")
+                            } else if (st == "STARTED") {
+                                dispatchLifecycleEvents(reg, "ON_RESUME")
+                            }
+                        }
+                        XposedBridge.log("${Resolver.TAG}: [ig] resumed QuickSnap camera (${f?.javaClass?.name}) after Vault")
+                    } finally {
+                        inSyntheticCameraToggle = false
+                    }
+                }
+            }
         }
     }
 

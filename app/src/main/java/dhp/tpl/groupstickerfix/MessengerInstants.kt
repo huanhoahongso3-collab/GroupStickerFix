@@ -74,6 +74,7 @@ object MessengerInstants {
     private const val ARCHIVE_VIEWER_FRAG = "com.facebook.messaging.quicksnap.consumption.archive.cardviewer.MsgrQuicksnapArchiveCardLazyListFragment"
     private const val ARCHIVE_GRID_FRAG = "com.facebook.messaging.quicksnap.consumption.archive.grid.MsgrQuicksnapArchiveGridFragment"
     private const val COMPOSER_FRAG = "com.facebook.messaging.quicksnap.creation.composer.MsgrQuicksnapComposerFragment"
+    private const val SIMPLE_CAMERA_FRAG = "com.facebook.messaging.quicksnap.creation.composer.camera.SimpleCameraFragment"
     private const val CAPTURE_PREPARER = "com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapCapturePreparerImpl"
     private const val UPLOAD_STEP = "com.facebook.messaging.quicksnap.creation.engine.steps.MsgrQuicksnapUploadStep"
     private const val PUBLISH_REMOTE = "com.facebook.messaging.quicksnap.creation.engine.datasource.MsgrQuicksnapSendPublishRemoteDataSourceImpl"
@@ -96,6 +97,18 @@ object MessengerInstants {
 
     @Volatile
     private var lastQuicksnapMedia: Any? = null
+
+    @Volatile
+    private var activeComposerFragRef: WeakReference<Any>? = null
+
+    @Volatile
+    private var activeSimpleCameraFragRef: WeakReference<Any>? = null
+
+    @Volatile
+    private var vaultOpenCount: Int = 0
+
+    @Volatile
+    private var inSyntheticCameraToggle: Boolean = false
 
     @Volatile
     private var ephemeralActive = false
@@ -668,6 +681,7 @@ object MessengerInstants {
                         ?: return
                     appContext = root.context.applicationContext
                     composerRootRef = WeakReference(root)
+                    activeComposerFragRef = WeakReference(param.thisObject)
                     if (uploadOn) {
                         watchComposerCaption(root)
                         if (root.findViewWithTag<View>(UPLOAD_BTN_TAG) == null) {
@@ -691,12 +705,57 @@ object MessengerInstants {
             })
             XposedBridge.hookAllMethods(compCls, "onDestroyView", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
+                    if (activeComposerFragRef?.get() === param.thisObject) {
+                        activeComposerFragRef = null
+                    }
                     clearGalleryPreview()
                 }
             })
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: MsgrQuicksnapComposerFragment hook failed: $t")
             PatchMonitor.reportFailure("Messenger Instants Composer", Prefs.MESSENGER_INSTANTS_UPLOAD)
+        }
+
+        // Track SimpleCameraFragment so opening the Vault pauses/disconnects the real hardware camera
+        try {
+            val camFragCls = XposedHelpers.findClass(SIMPLE_CAMERA_FRAG, cl)
+            XposedBridge.hookAllMethods(camFragCls, "onResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (inSyntheticCameraToggle) return
+                    val f = param.thisObject
+                    activeSimpleCameraFragRef = WeakReference(f)
+                    if (vaultOpenCount > 0) {
+                        Handler(Looper.getMainLooper()).post {
+                            if (vaultOpenCount <= 0) return@post
+                            val added = runCatching { XposedHelpers.callMethod(f, "isAdded") as? Boolean }.getOrNull() == true
+                            val resumed = runCatching { XposedHelpers.callMethod(f, "isResumed") as? Boolean }.getOrNull() == true
+                            if (added && resumed) {
+                                inSyntheticCameraToggle = true
+                                try {
+                                    XposedHelpers.callMethod(f, "onPause")
+                                    XposedBridge.log("${Resolver.TAG}: [messenger] re-paused SimpleCameraFragment camera while Vault is open")
+                                } catch (t: Throwable) {
+                                    XposedBridge.log("${Resolver.TAG}: [messenger] re-pause SimpleCameraFragment failed: $t")
+                                } finally {
+                                    inSyntheticCameraToggle = false
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            val clearCamRef = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (inSyntheticCameraToggle) return
+                    if (activeSimpleCameraFragRef?.get() === param.thisObject) {
+                        activeSimpleCameraFragRef = null
+                    }
+                }
+            }
+            XposedBridge.hookAllMethods(camFragCls, "onPause", clearCamRef)
+            XposedBridge.hookAllMethods(camFragCls, "onDestroyView", clearCamRef)
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: [messenger] SimpleCameraFragment hook failed: $t")
         }
 
         // Guard Capture button: block tap-to-photo when video is queued, and block hold-to-video when photo is queued
@@ -1924,7 +1983,7 @@ object MessengerInstants {
         ) {
             try {
                 beforeOpen?.invoke()
-                InstantsVaultDialog.show(ctx)
+                InstantsVaultDialog.show(ctx, pauseCamera = { pauseCameraForVault() })
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: InstantsVaultDialog failed: $t")
                 Toast.makeText(ctx, "Vault error: ${t.message}", Toast.LENGTH_SHORT).show()
@@ -1936,6 +1995,72 @@ object MessengerInstants {
             marginEnd = if (nextToDownload) px(68) else px(16)
         }
         root.addView(btn, lp)
+    }
+
+    private fun findActiveSimpleCameraFragment(): Any? {
+        activeSimpleCameraFragRef?.get()?.let { f ->
+            if (runCatching { XposedHelpers.callMethod(f, "isAdded") as? Boolean }.getOrNull() == true) {
+                return f
+            }
+        }
+        val comp = activeComposerFragRef?.get() ?: return null
+        val childList = runCatching {
+            val fm = XposedHelpers.callMethod(comp, "getChildFragmentManager")
+            XposedHelpers.callMethod(fm, "getFragments") as? List<*>
+        }.getOrNull()
+        childList?.firstOrNull { it != null && it.javaClass.name == SIMPLE_CAMERA_FRAG }?.let { return it }
+        var c: Class<*>? = comp.javaClass
+        while (c != null && c != Any::class.java) {
+            for (fld in c.declaredFields) {
+                if (Modifier.isStatic(fld.modifiers) || fld.type.isPrimitive) continue
+                val v = runCatching { fld.isAccessible = true; fld.get(comp) }.getOrNull() ?: continue
+                if (v.javaClass.name == SIMPLE_CAMERA_FRAG) return v
+            }
+            c = c.superclass
+        }
+        return null
+    }
+
+    private fun pauseCameraForVault(): (() -> Unit) {
+        vaultOpenCount++
+        val camFrag = findActiveSimpleCameraFragment()
+        var pausedFragRef: WeakReference<Any>? = null
+        if (camFrag != null) {
+            val added = runCatching { XposedHelpers.callMethod(camFrag, "isAdded") as? Boolean }.getOrNull() == true
+            val hasView = runCatching { XposedHelpers.callMethod(camFrag, "getView") != null }.getOrNull() == true
+            if (added && hasView) {
+                inSyntheticCameraToggle = true
+                try {
+                    XposedHelpers.callMethod(camFrag, "onPause")
+                    pausedFragRef = WeakReference(camFrag)
+                    XposedBridge.log("${Resolver.TAG}: [messenger] paused SimpleCameraFragment camera for Vault")
+                } catch (t: Throwable) {
+                    XposedBridge.log("${Resolver.TAG}: [messenger] pause SimpleCameraFragment failed: $t")
+                } finally {
+                    inSyntheticCameraToggle = false
+                }
+            }
+        }
+        return {
+            vaultOpenCount = (vaultOpenCount - 1).coerceAtLeast(0)
+            if (vaultOpenCount == 0) {
+                val f = pausedFragRef?.get()
+                val added = f != null && (runCatching { XposedHelpers.callMethod(f, "isAdded") as? Boolean }.getOrNull() == true)
+                val resumed = f != null && (runCatching { XposedHelpers.callMethod(f, "isResumed") as? Boolean }.getOrNull() == true)
+                val act = f?.let { runCatching { XposedHelpers.callMethod(it, "getActivity") as? Activity }.getOrNull() }
+                if (f != null && added && resumed && act != null && !act.isFinishing && !act.isDestroyed) {
+                    inSyntheticCameraToggle = true
+                    try {
+                        XposedHelpers.callMethod(f, "onResume")
+                        XposedBridge.log("${Resolver.TAG}: [messenger] resumed SimpleCameraFragment camera after Vault")
+                    } catch (t: Throwable) {
+                        XposedBridge.log("${Resolver.TAG}: [messenger] resume SimpleCameraFragment failed: $t")
+                    } finally {
+                        inSyntheticCameraToggle = false
+                    }
+                }
+            }
+        }
     }
 
     fun saveLocalFileToGallery(ctx: Context, file: File, isVideo: Boolean) {

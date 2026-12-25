@@ -59,7 +59,7 @@ object InstantsVaultDialog {
         }
     }
 
-    fun show(ctx: Context) {
+    fun show(ctx: Context, pauseCamera: (() -> (() -> Unit)?)? = null) {
         val vi = Strings.isVietnamese(ctx)
         fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
         val dark = M3Ui.isDark(ctx)
@@ -827,28 +827,14 @@ object InstantsVaultDialog {
             }
             insets
         }
-        // Pause underlying camera preview (SurfaceView / TextureView) while Vault is open on both Instagram & Messenger.
-        val pausedPreviews = ArrayList<View>()
-        val hostAct = ctx as? android.app.Activity
-        fun collectVisiblePreviews(v: View) {
-            if ((v is android.view.SurfaceView || v is android.view.TextureView) && v.visibility == View.VISIBLE) {
-                pausedPreviews.add(v)
-                v.visibility = View.INVISIBLE
-                return
-            }
-            if (v is ViewGroup) {
-                for (i in 0 until v.childCount) {
-                    collectVisiblePreviews(v.getChildAt(i))
-                }
-            }
-        }
+        val resumeCamera = runCatching { pauseCamera?.invoke() }.getOrNull()
+        var resumedOnce = false
         dialog.setOnDismissListener {
-            for (v in pausedPreviews) {
-                runCatching { v.visibility = View.VISIBLE }
+            if (!resumedOnce) {
+                resumedOnce = true
+                runCatching { resumeCamera?.invoke() }
             }
-            pausedPreviews.clear()
         }
-        hostAct?.window?.decorView?.let { runCatching { collectVisiblePreviews(it) } }
         dialog.show()
         frameRoot.requestApplyInsets()
         M3Ui.applySystemBars(dialog.window, pal.surface, dark)

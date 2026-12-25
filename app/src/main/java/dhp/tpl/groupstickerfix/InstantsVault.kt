@@ -30,6 +30,7 @@ import java.util.zip.ZipOutputStream
 object InstantsVault {
     private const val DIR_NAME = "gsf_instants_vault"
     private const val INDEX_NAME = "index.json"
+    private const val MIGRATED_MARKER = ".gsf_vault_migrated_v2"
 
     private val io = Executors.newSingleThreadExecutor()
     private val inFlight = Collections.synchronizedSet(HashSet<String>())
@@ -44,101 +45,147 @@ object InstantsVault {
         val sender: String = "",
     )
 
-    fun vaultDir(ctx: Context): File {
+    fun vaultDir(ctx: Context): File = synchronized(lock) {
         val pkg = ctx.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val oldDir = File(ctx.filesDir, DIR_NAME)
+        val marker = File(ctx.filesDir, MIGRATED_MARKER)
+        val base = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "GroupStickerFix/$DIR_NAME/$pkg")
         val extRoot = runCatching {
-            val base = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "GroupStickerFix/$DIR_NAME/$pkg")
             if (base.exists() || base.mkdirs()) {
                 val probe = File(base, ".write_test")
-                if (probe.createNewFile() || probe.exists()) {
-                    probe.delete()
-                    base
-                } else null
+                try {
+                    if (probe.createNewFile() || probe.exists()) base else null
+                } finally {
+                    runCatching { probe.delete() }
+                }
             } else null
         }.getOrNull()
-        val oldDir = File(ctx.filesDir, DIR_NAME)
-        val dir = extRoot ?: oldDir.apply { mkdirs() }
-        if (extRoot != null && oldDir.exists() && oldDir.isDirectory) {
-            migrateLegacyVaultIfNeeded(oldDir, extRoot)
+        val dir = if (extRoot != null) {
+            if (!marker.exists() && oldDir.exists() && oldDir.isDirectory) {
+                migrateLegacyVaultOnceLocked(oldDir, extRoot, marker)
+            }
+            extRoot
+        } else {
+            oldDir.apply { mkdirs() }
         }
         runCatching {
             val nm = File(dir, ".nomedia")
             if (!nm.exists()) nm.createNewFile()
         }
-        return dir
+        dir
     }
 
-    private val migratedDirs = Collections.synchronizedSet(HashSet<String>())
-
-    /** Merges legacy internal vault (filesDir/gsf_instants_vault) into the new external folder without overwriting or deleting. */
-    private fun migrateLegacyVaultIfNeeded(oldDir: File, newDir: File) {
-        val key = newDir.absolutePath
-        if (key in migratedDirs) return
-        synchronized(lock) {
-            if (!migratedDirs.add(key)) return
-            val oldIndex = File(oldDir, INDEX_NAME)
-            val newIndex = File(newDir, INDEX_NAME)
-            if (!oldIndex.exists() && (oldDir.listFiles()?.isEmpty() != false)) return
+    /** Merges legacy internal vault (filesDir/gsf_instants_vault) into external storage once, verifies every file & id, then cleans up oldDir. */
+    private fun migrateLegacyVaultOnceLocked(oldDir: File, newDir: File, marker: File) {
+        val oldIndex = File(oldDir, INDEX_NAME)
+        val newIndex = File(newDir, INDEX_NAME)
+        val oldFiles = oldDir.listFiles().orEmpty()
+        val hasOldMedia = oldFiles.any { it.isFile && it.name != INDEX_NAME && it.name != ".nomedia" && !it.name.endsWith(".tmp") }
+        val hasOldIndex = oldIndex.exists() && oldIndex.length() > 2L
+        if (!hasOldMedia && !hasOldIndex) {
             runCatching {
-                var copied = 0
-                oldDir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.name != INDEX_NAME && f.name != ".nomedia" && !f.name.endsWith(".tmp")) {
-                        val dst = File(newDir, f.name)
+                marker.writeText("migrated:${System.currentTimeMillis()}")
+                oldDir.deleteRecursively()
+            }
+            return
+        }
+        runCatching {
+            var copied = 0
+            val expectedMedia = ArrayList<Triple<File, File, Boolean>>() // (src, dst, wasCopied)
+            for (f in oldFiles) {
+                if (f.isFile && f.name != INDEX_NAME && f.name != ".nomedia" && !f.name.endsWith(".tmp")) {
+                    val dst = File(newDir, f.name)
+                    if (!dst.exists()) {
+                        f.copyTo(dst, overwrite = false)
+                        expectedMedia.add(Triple(f, dst, true))
+                        copied++
+                    } else {
+                        expectedMedia.add(Triple(f, dst, false))
+                    }
+                }
+            }
+            val oldAvatars = File(oldDir, "avatars")
+            if (oldAvatars.exists() && oldAvatars.isDirectory) {
+                val newAvatars = File(newDir, "avatars").apply { mkdirs() }
+                oldAvatars.listFiles()?.forEach { f ->
+                    if (f.isFile && !f.name.endsWith(".tmp")) {
+                        val dst = File(newAvatars, f.name)
                         if (!dst.exists()) {
                             f.copyTo(dst, overwrite = false)
-                            copied++
                         }
                     }
                 }
-                val oldAvatars = File(oldDir, "avatars")
-                if (oldAvatars.exists() && oldAvatars.isDirectory) {
-                    val newAvatars = File(newDir, "avatars").apply { mkdirs() }
-                    oldAvatars.listFiles()?.forEach { f ->
-                        if (f.isFile && !f.name.endsWith(".tmp")) {
-                            val dst = File(newAvatars, f.name)
-                            if (!dst.exists()) {
-                                f.copyTo(dst, overwrite = false)
-                            }
-                        }
-                    }
+            }
+
+            // Merge index.json by id (keep all new entries + add any missing legacy entries)
+            val oldIds = HashSet<String>()
+            var merged = 0
+            if (hasOldIndex) {
+                val oldArr = JSONArray(oldIndex.readText())
+                val newArr = runCatching {
+                    if (newIndex.exists()) JSONArray(newIndex.readText()) else JSONArray()
+                }.getOrElse { JSONArray() }
+                val existingIds = HashSet<String>()
+                for (i in 0 until newArr.length()) {
+                    newArr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotEmpty() }?.let(existingIds::add)
                 }
-                // Merge index.json by id (keep all new entries + add any missing legacy entries)
-                if (oldIndex.exists() && oldIndex.length() > 2L) {
-                    val oldArr = runCatching { JSONArray(oldIndex.readText()) }.getOrElse { JSONArray() }
-                    val newArr = runCatching {
-                        if (newIndex.exists()) JSONArray(newIndex.readText()) else JSONArray()
-                    }.getOrElse { JSONArray() }
-                    val existingIds = HashSet<String>()
-                    for (i in 0 until newArr.length()) {
-                        newArr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotEmpty() }?.let(existingIds::add)
-                    }
-                    var merged = 0
-                    for (i in 0 until oldArr.length()) {
-                        val obj = oldArr.optJSONObject(i) ?: continue
-                        val id = obj.optString("id")
-                        if (id.isNotEmpty() && existingIds.add(id)) {
+                for (i in 0 until oldArr.length()) {
+                    val obj = oldArr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id")
+                    if (id.isNotEmpty()) {
+                        oldIds.add(id)
+                        if (existingIds.add(id)) {
                             newArr.put(obj)
                             merged++
                         }
                     }
-                    if (merged > 0 || !newIndex.exists()) {
-                        val items = ArrayList<JSONObject>(newArr.length())
-                        for (i in 0 until newArr.length()) {
-                            newArr.optJSONObject(i)?.let(items::add)
-                        }
-                        items.sortByDescending { it.optLong("savedAt", 0L) }
-                        val out = JSONArray()
-                        items.forEach { out.put(it) }
-                        newIndex.writeText(out.toString())
-                        copied += merged
+                }
+                if (merged > 0 || !newIndex.exists()) {
+                    val items = ArrayList<JSONObject>(newArr.length())
+                    for (i in 0 until newArr.length()) {
+                        newArr.optJSONObject(i)?.let(items::add)
+                    }
+                    items.sortByDescending { it.optLong("savedAt", 0L) }
+                    val out = JSONArray()
+                    items.forEach { out.put(it) }
+                    val tmpIdx = File(newDir, "$INDEX_NAME.tmp")
+                    tmpIdx.writeText(out.toString())
+                    if (!tmpIdx.renameTo(newIndex)) {
+                        tmpIdx.copyTo(newIndex, overwrite = true)
+                        tmpIdx.delete()
                     }
                 }
-                if (copied > 0) {
-                    XposedBridge.log("${Resolver.TAG}: merged $copied legacy vault item(s) from ${oldDir.absolutePath} -> ${newDir.absolutePath}")
-                }
-            }.onFailure { t ->
-                XposedBridge.log("${Resolver.TAG}: legacy vault migration failed: $t")
             }
+
+            // Strict verification before creating marker or deleting oldDir
+            for ((src, dst, wasCopied) in expectedMedia) {
+                if (!dst.exists() || dst.length() <= 0L || (wasCopied && dst.length() != src.length())) {
+                    XposedBridge.log("${Resolver.TAG}: legacy vault migration verification failed for ${src.name} (src=${src.length()}, dst=${dst.length()}, copied=$wasCopied)")
+                    return
+                }
+            }
+            if (oldIds.isNotEmpty()) {
+                val verifiedArr = runCatching { JSONArray(newIndex.readText()) }.getOrNull()
+                if (verifiedArr == null) {
+                    XposedBridge.log("${Resolver.TAG}: legacy vault migration verification failed: unreadable new index.json")
+                    return
+                }
+                val verifiedIds = HashSet<String>()
+                for (i in 0 until verifiedArr.length()) {
+                    verifiedArr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotEmpty() }?.let(verifiedIds::add)
+                }
+                if (!oldIds.all { it in verifiedIds }) {
+                    XposedBridge.log("${Resolver.TAG}: legacy vault migration verification failed: missing index ids")
+                    return
+                }
+            }
+
+            // Verification passed 100%: mark migrated and delete legacy internal folder
+            marker.writeText("migrated:${System.currentTimeMillis()}")
+            oldDir.deleteRecursively()
+            XposedBridge.log("${Resolver.TAG}: migrated & cleaned legacy vault ($copied file(s), $merged index entry(ies)) -> ${newDir.absolutePath}")
+        }.onFailure { t ->
+            XposedBridge.log("${Resolver.TAG}: legacy vault migration failed: $t")
         }
     }
 
@@ -317,7 +364,14 @@ object InstantsVault {
     fun clearAll(ctx: Context) = synchronized(lock) {
         val dir = vaultDir(ctx)
         dir.listFiles()?.forEach { f ->
-            try { f.delete() } catch (_: Throwable) {}
+            if (f.name == ".nomedia") return@forEach
+            try {
+                if (f.isDirectory) f.deleteRecursively() else f.delete()
+            } catch (_: Throwable) {}
+        }
+        runCatching {
+            val nm = File(dir, ".nomedia")
+            if (!nm.exists()) nm.createNewFile()
         }
     }
 
