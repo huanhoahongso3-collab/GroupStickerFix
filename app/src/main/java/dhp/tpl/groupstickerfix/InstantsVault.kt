@@ -30,11 +30,14 @@ import java.util.zip.ZipOutputStream
 object InstantsVault {
     private const val DIR_NAME = "gsf_instants_vault"
     private const val INDEX_NAME = "index.json"
-    private const val MIGRATED_MARKER = ".gsf_vault_migrated_v2"
+    private const val DUAL_SYNC_MARKER = ".gsf_dual_sync_v1"
 
     private val io = Executors.newSingleThreadExecutor()
     private val inFlight = Collections.synchronizedSet(HashSet<String>())
     private val lock = Any()
+    @Volatile private var cachedExtDir: File? = null
+    @Volatile private var extProbeDone: Boolean = false
+    @Volatile private var healScheduled: Boolean = false
 
     data class Entry(
         val id: String,
@@ -45,159 +48,239 @@ object InstantsVault {
         val sender: String = "",
     )
 
-    fun vaultDir(ctx: Context): File = synchronized(lock) {
+    private fun internalDir(ctx: Context): File =
+        File(ctx.filesDir, DIR_NAME).apply { if (!exists()) mkdirs() }
+
+    private fun externalDirLocked(ctx: Context, forceRecheck: Boolean = false): File? {
+        if (!forceRecheck && extProbeDone) {
+            return cachedExtDir?.takeIf { it.exists() || it.mkdirs() }
+        }
         val pkg = ctx.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val oldDir = File(ctx.filesDir, DIR_NAME)
-        val marker = File(ctx.filesDir, MIGRATED_MARKER)
         val base = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "GroupStickerFix/$DIR_NAME/$pkg")
-        val extRoot = runCatching {
+        val ok = runCatching {
             if (base.exists() || base.mkdirs()) {
                 val probe = File(base, ".write_test")
                 try {
-                    if (probe.createNewFile() || probe.exists()) base else null
+                    probe.createNewFile() || probe.exists()
                 } finally {
                     runCatching { probe.delete() }
                 }
-            } else null
-        }.getOrNull()
-        val dir = if (extRoot != null) {
-            if (!marker.exists() && oldDir.exists() && oldDir.isDirectory) {
-                migrateLegacyVaultOnceLocked(oldDir, extRoot, marker)
-            }
-            extRoot
-        } else {
-            oldDir.apply { mkdirs() }
-        }
+            } else false
+        }.getOrDefault(false)
+        extProbeDone = true
+        cachedExtDir = if (ok) {
+            ensureNoMedia(base)
+            base
+        } else null
+        return cachedExtDir
+    }
+
+    private fun ensureNoMedia(dir: File) {
         runCatching {
             val nm = File(dir, ".nomedia")
             if (!nm.exists()) nm.createNewFile()
         }
-        dir
     }
 
-    /** Merges legacy internal vault (filesDir/gsf_instants_vault) into external storage once, verifies every file & id, then cleans up oldDir. */
-    private fun migrateLegacyVaultOnceLocked(oldDir: File, newDir: File, marker: File) {
-        val oldIndex = File(oldDir, INDEX_NAME)
-        val newIndex = File(newDir, INDEX_NAME)
-        val oldFiles = oldDir.listFiles().orEmpty()
-        val hasOldMedia = oldFiles.any { it.isFile && it.name != INDEX_NAME && it.name != ".nomedia" && !it.name.endsWith(".tmp") }
-        val hasOldIndex = oldIndex.exists() && oldIndex.length() > 2L
-        if (!hasOldMedia && !hasOldIndex) {
-            runCatching {
-                marker.writeText("migrated:${System.currentTimeMillis()}")
-                oldDir.deleteRecursively()
-            }
-            return
-        }
-        runCatching {
-            var copied = 0
-            val expectedMedia = ArrayList<Triple<File, File, Boolean>>() // (src, dst, wasCopied)
-            for (f in oldFiles) {
-                if (f.isFile && f.name != INDEX_NAME && f.name != ".nomedia" && !f.name.endsWith(".tmp")) {
-                    val dst = File(newDir, f.name)
-                    if (!dst.exists()) {
-                        f.copyTo(dst, overwrite = false)
-                        expectedMedia.add(Triple(f, dst, true))
-                        copied++
-                    } else {
-                        expectedMedia.add(Triple(f, dst, false))
-                    }
-                }
-            }
-            val oldAvatars = File(oldDir, "avatars")
-            if (oldAvatars.exists() && oldAvatars.isDirectory) {
-                val newAvatars = File(newDir, "avatars").apply { mkdirs() }
-                oldAvatars.listFiles()?.forEach { f ->
-                    if (f.isFile && !f.name.endsWith(".tmp")) {
-                        val dst = File(newAvatars, f.name)
-                        if (!dst.exists()) {
-                            f.copyTo(dst, overwrite = false)
-                        }
-                    }
-                }
-            }
+    /** Primary fast internal vault directory (ext4/f2fs, zero FUSE latency, protected from file managers). */
+    fun vaultDir(ctx: Context): File = internalDir(ctx)
 
-            // Merge index.json by id (keep all new entries + add any missing legacy entries)
-            val oldIds = HashSet<String>()
-            var merged = 0
-            if (hasOldIndex) {
-                val oldArr = JSONArray(oldIndex.readText())
-                val newArr = runCatching {
-                    if (newIndex.exists()) JSONArray(newIndex.readText()) else JSONArray()
-                }.getOrElse { JSONArray() }
-                val existingIds = HashSet<String>()
-                for (i in 0 until newArr.length()) {
-                    newArr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotEmpty() }?.let(existingIds::add)
-                }
-                for (i in 0 until oldArr.length()) {
-                    val obj = oldArr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id")
-                    if (id.isNotEmpty()) {
-                        oldIds.add(id)
-                        if (existingIds.add(id)) {
-                            newArr.put(obj)
-                            merged++
-                        }
-                    }
-                }
-                if (merged > 0 || !newIndex.exists()) {
-                    val items = ArrayList<JSONObject>(newArr.length())
-                    for (i in 0 until newArr.length()) {
-                        newArr.optJSONObject(i)?.let(items::add)
-                    }
-                    items.sortByDescending { it.optLong("savedAt", 0L) }
-                    val out = JSONArray()
-                    items.forEach { out.put(it) }
-                    val tmpIdx = File(newDir, "$INDEX_NAME.tmp")
-                    tmpIdx.writeText(out.toString())
-                    if (!tmpIdx.renameTo(newIndex)) {
-                        tmpIdx.copyTo(newIndex, overwrite = true)
-                        tmpIdx.delete()
-                    }
-                }
-            }
+    fun avatarsDir(ctx: Context): File = File(internalDir(ctx), "avatars").apply { if (!exists()) mkdirs() }
 
-            // Strict verification before creating marker or deleting oldDir
-            for ((src, dst, wasCopied) in expectedMedia) {
-                if (!dst.exists() || dst.length() <= 0L || (wasCopied && dst.length() != src.length())) {
-                    XposedBridge.log("${Resolver.TAG}: legacy vault migration verification failed for ${src.name} (src=${src.length()}, dst=${dst.length()}, copied=$wasCopied)")
-                    return
-                }
-            }
-            if (oldIds.isNotEmpty()) {
-                val verifiedArr = runCatching { JSONArray(newIndex.readText()) }.getOrNull()
-                if (verifiedArr == null) {
-                    XposedBridge.log("${Resolver.TAG}: legacy vault migration verification failed: unreadable new index.json")
-                    return
-                }
-                val verifiedIds = HashSet<String>()
-                for (i in 0 until verifiedArr.length()) {
-                    verifiedArr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotEmpty() }?.let(verifiedIds::add)
-                }
-                if (!oldIds.all { it in verifiedIds }) {
-                    XposedBridge.log("${Resolver.TAG}: legacy vault migration verification failed: missing index ids")
-                    return
-                }
-            }
-
-            // Verification passed 100%: mark migrated and delete legacy internal folder
-            marker.writeText("migrated:${System.currentTimeMillis()}")
-            oldDir.deleteRecursively()
-            XposedBridge.log("${Resolver.TAG}: migrated & cleaned legacy vault ($copied file(s), $merged index entry(ies)) -> ${newDir.absolutePath}")
-        }.onFailure { t ->
-            XposedBridge.log("${Resolver.TAG}: legacy vault migration failed: $t")
-        }
-    }
-
-    fun avatarsDir(ctx: Context): File = File(vaultDir(ctx), "avatars").apply { mkdirs() }
-
-    fun fileFor(ctx: Context, entry: Entry): File = File(vaultDir(ctx), entry.fileName)
+    fun fileFor(ctx: Context, entry: Entry): File = File(internalDir(ctx), entry.fileName)
 
     fun avatarFileFor(ctx: Context, sender: String): File? {
         val clean = sender.trim()
         if (clean.isEmpty()) return null
         val key = stableId(null, "avatar:${clean.lowercase()}")
-        return File(avatarsDir(ctx), "$key.jpg").takeIf { it.exists() && it.length() >= 256L }
+        return File(File(internalDir(ctx), "avatars"), "$key.jpg").takeIf { it.exists() && it.length() >= 256L }
+    }
+
+    /**
+     * One-time bidirectional union sync on upgrade or after app-data clear (marker missing),
+     * plus a one-way background heal from internal -> external on subsequent launches.
+     */
+    fun syncIfNeeded(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        val marker = File(appCtx.filesDir, DUAL_SYNC_MARKER)
+        if (marker.exists()) {
+            if (!healScheduled) {
+                healScheduled = true
+                io.execute {
+                    synchronized(lock) {
+                        healExternalMirrorLocked(appCtx)
+                    }
+                }
+            }
+            return
+        }
+        synchronized(lock) {
+            if (marker.exists()) return
+            val intDir = internalDir(appCtx)
+            val extDir = externalDirLocked(appCtx, forceRecheck = true)
+            if (extDir != null) {
+                mergeVaultDirsLocked(src = extDir, dst = intDir)
+                mergeVaultDirsLocked(src = intDir, dst = extDir)
+                ensureNoMedia(intDir)
+                ensureNoMedia(extDir)
+                runCatching { marker.writeText("synced:${System.currentTimeMillis()}") }
+                XposedBridge.log("${Resolver.TAG}: dual-vault sync complete (internal=${intDir.absolutePath}, external=${extDir.absolutePath})")
+            }
+        }
+    }
+
+    private fun mergeVaultDirsLocked(src: File, dst: File) {
+        if (!src.exists() || !src.isDirectory) return
+        runCatching {
+            if (!dst.exists()) dst.mkdirs()
+            src.listFiles()?.forEach { f ->
+                if (f.isFile && f.name != INDEX_NAME && f.name != ".nomedia" && !f.name.endsWith(".tmp")) {
+                    val target = File(dst, f.name)
+                    if (!target.exists()) {
+                        f.copyTo(target, overwrite = false)
+                    }
+                }
+            }
+            val srcAv = File(src, "avatars")
+            if (srcAv.exists() && srcAv.isDirectory) {
+                val dstAv = File(dst, "avatars").apply { if (!exists()) mkdirs() }
+                srcAv.listFiles()?.forEach { f ->
+                    if (f.isFile && !f.name.endsWith(".tmp")) {
+                        val target = File(dstAv, f.name)
+                        if (!target.exists()) {
+                            f.copyTo(target, overwrite = false)
+                        }
+                    }
+                }
+            }
+            val srcIdx = File(src, INDEX_NAME)
+            val dstIdx = File(dst, INDEX_NAME)
+            if (srcIdx.exists() && srcIdx.length() > 2L) {
+                val srcArr = runCatching { JSONArray(srcIdx.readText()) }.getOrElse { JSONArray() }
+                val dstArr = runCatching {
+                    if (dstIdx.exists()) JSONArray(dstIdx.readText()) else JSONArray()
+                }.getOrElse { JSONArray() }
+                val existingIds = HashSet<String>()
+                for (i in 0 until dstArr.length()) {
+                    dstArr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotEmpty() }?.let(existingIds::add)
+                }
+                var merged = 0
+                for (i in 0 until srcArr.length()) {
+                    val obj = srcArr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id")
+                    if (id.isNotEmpty() && existingIds.add(id)) {
+                        dstArr.put(obj)
+                        merged++
+                    }
+                }
+                if (merged > 0 || !dstIdx.exists()) {
+                    val items = ArrayList<JSONObject>(dstArr.length())
+                    for (i in 0 until dstArr.length()) {
+                        dstArr.optJSONObject(i)?.let(items::add)
+                    }
+                    items.sortByDescending { it.optLong("savedAt", 0L) }
+                    val out = JSONArray()
+                    items.forEach { out.put(it) }
+                    val tmpIdx = File(dst, "$INDEX_NAME.tmp")
+                    tmpIdx.writeText(out.toString())
+                    if (!tmpIdx.renameTo(dstIdx)) {
+                        tmpIdx.copyTo(dstIdx, overwrite = true)
+                        tmpIdx.delete()
+                    }
+                }
+            }
+            ensureNoMedia(dst)
+        }.onFailure { t ->
+            XposedBridge.log("${Resolver.TAG}: mergeVaultDirs failed (${src.absolutePath} -> ${dst.absolutePath}): $t")
+        }
+    }
+
+    /** Strictly one-way heal from internal -> external so intentionally deleted items are never resurrected. */
+    private fun healExternalMirrorLocked(appCtx: Context) {
+        val extDir = externalDirLocked(appCtx, forceRecheck = true) ?: return
+        val intDir = internalDir(appCtx)
+        runCatching {
+            var restored = 0
+            intDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name != INDEX_NAME && f.name != ".nomedia" && !f.name.endsWith(".tmp")) {
+                    val target = File(extDir, f.name)
+                    if (!target.exists() || target.length() != f.length()) {
+                        copyAtomically(f, target)
+                        restored++
+                    }
+                }
+            }
+            val intAv = File(intDir, "avatars")
+            if (intAv.exists() && intAv.isDirectory) {
+                val extAv = File(extDir, "avatars").apply { if (!exists()) mkdirs() }
+                intAv.listFiles()?.forEach { f ->
+                    if (f.isFile && !f.name.endsWith(".tmp")) {
+                        val target = File(extAv, f.name)
+                        if (!target.exists() || target.length() != f.length()) {
+                            copyAtomically(f, target)
+                        }
+                    }
+                }
+            }
+            val intIdx = File(intDir, INDEX_NAME)
+            val extIdx = File(extDir, INDEX_NAME)
+            if (intIdx.exists() && (!extIdx.exists() || extIdx.length() != intIdx.length())) {
+                copyAtomically(intIdx, extIdx)
+            }
+            ensureNoMedia(extDir)
+            if (restored > 0) {
+                XposedBridge.log("${Resolver.TAG}: healed $restored external mirror file(s) -> ${extDir.absolutePath}")
+            }
+        }.onFailure { t ->
+            XposedBridge.log("${Resolver.TAG}: external mirror heal failed: $t")
+        }
+    }
+
+    private fun copyAtomically(src: File, dst: File) {
+        dst.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        val tmp = File(dst.parentFile, "${dst.name}.tmp")
+        src.copyTo(tmp, overwrite = true)
+        if (!tmp.renameTo(dst)) {
+            tmp.copyTo(dst, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    private fun mirrorFileToExternalLocked(appCtx: Context, relPath: String, srcFile: File) {
+        if (!srcFile.exists()) return
+        val extDir = externalDirLocked(appCtx) ?: return
+        runCatching {
+            val dst = File(extDir, relPath)
+            copyAtomically(srcFile, dst)
+            ensureNoMedia(extDir)
+        }.onFailure { t ->
+            XposedBridge.log("${Resolver.TAG}: mirror to external failed ($relPath): $t")
+        }
+    }
+
+    private fun mirrorIndexToExternalLocked(appCtx: Context) {
+        val intIdx = File(internalDir(appCtx), INDEX_NAME)
+        if (intIdx.exists()) {
+            mirrorFileToExternalLocked(appCtx, INDEX_NAME, intIdx)
+        }
+    }
+
+    private fun deleteFromExternalLocked(appCtx: Context, fileNames: List<String>) {
+        val extDir = externalDirLocked(appCtx) ?: return
+        for (name in fileNames) {
+            runCatching { File(extDir, name).delete() }
+        }
+    }
+
+    private fun clearExternalLocked(appCtx: Context) {
+        val extDir = externalDirLocked(appCtx) ?: return
+        extDir.listFiles()?.forEach { f ->
+            if (f.name == ".nomedia") return@forEach
+            runCatching {
+                if (f.isDirectory) f.deleteRecursively() else f.delete()
+            }
+        }
+        ensureNoMedia(extDir)
     }
 
     /** Downloads and caches a sender's avatar locally for UI display only (never exported to Gallery). */
@@ -237,6 +320,10 @@ object InstantsVault {
                     tmp.delete()
                 }
                 runCatching { urlFile.writeText(urlPath) }
+                synchronized(lock) {
+                    mirrorFileToExternalLocked(appCtx, "avatars/$key.jpg", dst)
+                    mirrorFileToExternalLocked(appCtx, "avatars/$key.url", urlFile)
+                }
                 XposedBridge.log("${Resolver.TAG}: vaulted avatar for $clean (${dst.length()}B)")
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: avatar download failed for $clean: $t")
@@ -268,11 +355,16 @@ object InstantsVault {
 
         io.execute {
             try {
-                val dir = vaultDir(appCtx)
+                syncIfNeeded(appCtx)
+                val dir = internalDir(appCtx)
                 val ext = if (isVideo) "mp4" else "jpg"
                 val finalFile = File(dir, "$id.$ext")
                 if (finalFile.exists() && finalFile.length() >= 8192L) {
                     ensureInIndex(dir, Entry(id, finalFile.name, isVideo, finalFile.lastModified(), finalFile.length(), sender))
+                    synchronized(lock) {
+                        mirrorFileToExternalLocked(appCtx, finalFile.name, finalFile)
+                        mirrorIndexToExternalLocked(appCtx)
+                    }
                     return@execute
                 }
 
@@ -317,6 +409,10 @@ object InstantsVault {
 
                 val entry = Entry(id, finalFile.name, isVideo, System.currentTimeMillis(), finalFile.length(), sender)
                 ensureInIndex(dir, entry)
+                synchronized(lock) {
+                    mirrorFileToExternalLocked(appCtx, finalFile.name, finalFile)
+                    mirrorIndexToExternalLocked(appCtx)
+                }
                 XposedBridge.log("${Resolver.TAG}: vaulted Instant ${finalFile.name} (${finalFile.length()}B) sender=$sender")
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: vault archive failed: $t")
@@ -329,49 +425,70 @@ object InstantsVault {
     fun updateSenderAsync(appCtx: Context, id: String, sender: String) {
         io.execute {
             synchronized(lock) {
-                val dir = vaultDir(appCtx)
+                val dir = internalDir(appCtx)
                 val list = readIndexLocked(dir).toMutableList()
                 val idx = list.indexOfFirst { it.id == id }
                 if (idx >= 0 && list[idx].sender.isBlank()) {
                     list[idx] = list[idx].copy(sender = sender)
                     writeIndexLocked(dir, list)
+                    mirrorIndexToExternalLocked(appCtx)
                 }
             }
         }
     }
 
-    fun listEntries(ctx: Context): List<Entry> = synchronized(lock) {
-        val dir = vaultDir(ctx)
-        val entries = readIndexLocked(dir).filter { File(dir, it.fileName).exists() }
-        entries.sortedByDescending { it.savedAt }
+    fun listEntries(ctx: Context): List<Entry> {
+        syncIfNeeded(ctx)
+        return synchronized(lock) {
+            val dir = internalDir(ctx)
+            val entries = readIndexLocked(dir).filter { File(dir, it.fileName).exists() }
+            entries.sortedByDescending { it.savedAt }
+        }
     }
 
     fun deleteEntry(ctx: Context, id: String) = deleteEntries(ctx, listOf(id))
 
-    fun deleteEntries(ctx: Context, ids: Collection<String>) = synchronized(lock) {
-        if (ids.isEmpty()) return@synchronized
-        val idSet = ids.toHashSet()
-        val dir = vaultDir(ctx)
-        val current = readIndexLocked(dir)
-        for (e in current) {
-            if (e.id in idSet) {
-                try { File(dir, e.fileName).delete() } catch (_: Throwable) {}
+    fun deleteEntries(ctx: Context, ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val appCtx = ctx.applicationContext
+        val removedFiles = synchronized(lock) {
+            val idSet = ids.toHashSet()
+            val dir = internalDir(appCtx)
+            val current = readIndexLocked(dir)
+            val removed = ArrayList<String>()
+            for (e in current) {
+                if (e.id in idSet) {
+                    removed.add(e.fileName)
+                    try { File(dir, e.fileName).delete() } catch (_: Throwable) {}
+                }
+            }
+            writeIndexLocked(dir, current.filter { it.id !in idSet })
+            removed
+        }
+        io.execute {
+            synchronized(lock) {
+                deleteFromExternalLocked(appCtx, removedFiles)
+                mirrorIndexToExternalLocked(appCtx)
             }
         }
-        writeIndexLocked(dir, current.filter { it.id !in idSet })
     }
 
-    fun clearAll(ctx: Context) = synchronized(lock) {
-        val dir = vaultDir(ctx)
-        dir.listFiles()?.forEach { f ->
-            if (f.name == ".nomedia") return@forEach
-            try {
-                if (f.isDirectory) f.deleteRecursively() else f.delete()
-            } catch (_: Throwable) {}
+    fun clearAll(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        synchronized(lock) {
+            val dir = internalDir(appCtx)
+            dir.listFiles()?.forEach { f ->
+                if (f.name == ".nomedia") return@forEach
+                try {
+                    if (f.isDirectory) f.deleteRecursively() else f.delete()
+                } catch (_: Throwable) {}
+            }
+            ensureNoMedia(dir)
         }
-        runCatching {
-            val nm = File(dir, ".nomedia")
-            if (!nm.exists()) nm.createNewFile()
+        io.execute {
+            synchronized(lock) {
+                clearExternalLocked(appCtx)
+            }
         }
     }
 

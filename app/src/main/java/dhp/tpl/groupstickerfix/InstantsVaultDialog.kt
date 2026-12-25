@@ -36,17 +36,33 @@ import java.util.concurrent.Executors
  * and a full-screen viewer with floating tonal controls.
  */
 object InstantsVaultDialog {
-    private val thumbExec = Executors.newFixedThreadPool(2)
-    private val thumbCache = LruCache<String, Bitmap>(64)
-    private val avatarCache = LruCache<String, Bitmap>(64)
+    private val thumbExec = Executors.newFixedThreadPool(3)
+    private val thumbCache = LruCache<String, Bitmap>(128)
+    private val avatarCache = LruCache<String, Bitmap>(128)
+    private val missingAvatars = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val inFlightAvatars = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val inFlightThumbs = java.util.Collections.synchronizedSet(HashSet<String>())
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private class CellHolder(
+        val iv: ImageView,
+        val badge: TextView,
+        val checkTv: TextView,
+        val avIv: ImageView,
+        val dateTv: TextView,
+    )
 
     private fun loadAvatarBitmap(ctx: Context, sender: String): Bitmap? {
         val clean = sender.trim()
         if (clean.isEmpty()) return null
-        val file = InstantsVault.avatarFileFor(ctx, clean) ?: return null
-        val key = "${clean.lowercase()}:${file.lastModified()}"
+        val key = clean.lowercase()
         avatarCache.get(key)?.let { return it }
+        if (key in missingAvatars) return null
+        val file = InstantsVault.avatarFileFor(ctx, clean)
+        if (file == null) {
+            missingAvatars.add(key)
+            return null
+        }
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, opts)
@@ -54,12 +70,20 @@ object InstantsVaultDialog {
             while (opts.outWidth / (sample * 2) >= 128 && opts.outHeight / (sample * 2) >= 128) sample *= 2
             BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
                 ?.also { avatarCache.put(key, it) }
+                ?: run {
+                    missingAvatars.add(key)
+                    null
+                }
         } catch (_: Throwable) {
+            missingAvatars.add(key)
             null
         }
     }
 
     fun show(ctx: Context, pauseCamera: (() -> (() -> Unit)?)? = null) {
+        missingAvatars.clear()
+        val appCtx = ctx.applicationContext
+        val vaultBaseDir = InstantsVault.vaultDir(appCtx)
         val vi = Strings.isVietnamese(ctx)
         fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
         val dark = M3Ui.isDark(ctx)
@@ -541,34 +565,34 @@ object InstantsVaultDialog {
                     layoutParams = ViewGroup.LayoutParams(cellSize, cellSize)
                     background = M3Ui.roundedBg(pal.surfaceContainer, cardRadius, pal.outlineVariant, 1)
                     M3Ui.clipRounded(this, cardRadius)
+                    val imgView = ImageView(ctx).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                    }
                     addView(
-                        ImageView(ctx).apply {
-                            tag = "img"
-                            scaleType = ImageView.ScaleType.CENTER_CROP
-                        },
+                        imgView,
                         FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
                     )
+                    val checkView = TextView(ctx).apply {
+                        textSize = 12f
+                        setTypeface(typeface, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                    }
                     addView(
-                        TextView(ctx).apply {
-                            tag = "check"
-                            textSize = 12f
-                            setTypeface(typeface, Typeface.BOLD)
-                            gravity = Gravity.CENTER
-                        },
+                        checkView,
                         FrameLayout.LayoutParams(px(22), px(22), Gravity.TOP or Gravity.START).apply {
                             topMargin = px(8)
                             marginStart = px(8)
                         },
                     )
+                    val badgeView = TextView(ctx).apply {
+                        text = "▶"
+                        textSize = 11f
+                        setTextColor(pal.onPrimaryContainer)
+                        setPadding(px(7), px(3), px(7), px(3))
+                        background = M3Ui.roundedBg(0xCC1C1E26.toInt(), px(999).toFloat(), 0x44FFFFFF, 1)
+                    }
                     addView(
-                        TextView(ctx).apply {
-                            tag = "badge"
-                            text = "▶"
-                            textSize = 11f
-                            setTextColor(pal.onPrimaryContainer)
-                            setPadding(px(7), px(3), px(7), px(3))
-                            background = M3Ui.roundedBg(0xCC1C1E26.toInt(), px(999).toFloat(), 0x44FFFFFF, 1)
-                        },
+                        badgeView,
                         FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -585,22 +609,19 @@ object InstantsVaultDialog {
                         background = M3Ui.roundedBg(0xBB111217.toInt(), px(999).toFloat())
                     }
                     val avSize = px(18)
-                    val avIv = ImageView(ctx).apply {
-                        tag = "avatar"
+                    val avView = ImageView(ctx).apply {
                         scaleType = ImageView.ScaleType.CENTER_CROP
                         M3Ui.clipRounded(this, avSize / 2f)
                     }
-                    bottomChip.addView(avIv, LinearLayout.LayoutParams(avSize, avSize).apply {
+                    bottomChip.addView(avView, LinearLayout.LayoutParams(avSize, avSize).apply {
                         marginEnd = px(5)
                     })
-                    bottomChip.addView(
-                        TextView(ctx).apply {
-                            tag = "date"
-                            textSize = 10f
-                            setTextColor(pal.onSurface)
-                            setTypeface(typeface, Typeface.BOLD)
-                        }
-                    )
+                    val dateView = TextView(ctx).apply {
+                        textSize = 10f
+                        setTextColor(pal.onSurface)
+                        setTypeface(typeface, Typeface.BOLD)
+                    }
+                    bottomChip.addView(dateView)
                     addView(
                         bottomChip,
                         FrameLayout.LayoutParams(
@@ -613,13 +634,15 @@ object InstantsVaultDialog {
                             marginEnd = px(6)
                         },
                     )
+                    tag = CellHolder(imgView, badgeView, checkView, avView, dateView)
                 }
 
-                val iv = cell.findViewWithTag<ImageView>("img")
-                val badge = cell.findViewWithTag<TextView>("badge")
-                val checkTv = cell.findViewWithTag<TextView>("check")
-                val avIv = cell.findViewWithTag<ImageView>("avatar")
-                val dateTv = cell.findViewWithTag<TextView>("date")
+                val holder = cell.tag as CellHolder
+                val iv = holder.iv
+                val badge = holder.badge
+                val checkTv = holder.checkTv
+                val avIv = holder.avIv
+                val dateTv = holder.dateTv
 
                 val isSelected = selectionMode && entry.id in selectedIds
                 if (selectionMode) {
@@ -648,29 +671,54 @@ object InstantsVaultDialog {
                 badge.visibility = if (entry.isVideo) View.VISIBLE else View.GONE
                 val dStr = dateFmt.format(Date(entry.savedAt))
                 dateTv.text = if (entry.sender.isNotBlank()) "${entry.sender} · $dStr" else dStr
-                val avBmp = if (entry.sender.isNotBlank()) loadAvatarBitmap(ctx, entry.sender) else null
-                if (avBmp != null) {
-                    avIv.setImageBitmap(avBmp)
-                    avIv.visibility = View.VISIBLE
+
+                // Async avatar loading (zero disk I/O on UI thread)
+                val avKey = entry.sender.trim().lowercase()
+                if (avKey.isNotEmpty()) {
+                    val cachedAv = avatarCache.get(avKey)
+                    if (cachedAv != null) {
+                        avIv.setImageBitmap(cachedAv)
+                        avIv.visibility = View.VISIBLE
+                    } else {
+                        avIv.visibility = View.GONE
+                        if (avKey !in missingAvatars && inFlightAvatars.add(avKey)) {
+                            thumbExec.execute {
+                                try {
+                                    val bmp = loadAvatarBitmap(appCtx, entry.sender)
+                                    if (bmp != null) {
+                                        mainHandler.post { adapter.notifyDataSetChanged() }
+                                    }
+                                } finally {
+                                    inFlightAvatars.remove(avKey)
+                                }
+                            }
+                        }
+                    }
                 } else {
                     avIv.visibility = View.GONE
                 }
 
-                val file = InstantsVault.fileFor(ctx, entry)
+                val file = File(vaultBaseDir, entry.fileName)
                 iv.setTag(0x47530002, entry.id)
                 val cached = thumbCache.get(entry.id)
                 if (cached != null) {
                     iv.setImageBitmap(cached)
                 } else {
                     iv.setImageBitmap(null)
-                    thumbExec.execute {
-                        val bmp = decodeThumb(file, entry.isVideo, cellSize)
-                        if (bmp != null) {
-                            thumbCache.put(entry.id, bmp)
-                            mainHandler.post {
-                                if (iv.getTag(0x47530002) == entry.id) {
-                                    iv.setImageBitmap(bmp)
+                    if (inFlightThumbs.add(entry.id)) {
+                        thumbExec.execute {
+                            try {
+                                val bmp = decodeThumb(file, entry.isVideo, cellSize)
+                                if (bmp != null) {
+                                    thumbCache.put(entry.id, bmp)
+                                    mainHandler.post {
+                                        if (iv.getTag(0x47530002) == entry.id) {
+                                            iv.setImageBitmap(bmp)
+                                        }
+                                    }
                                 }
+                            } finally {
+                                inFlightThumbs.remove(entry.id)
                             }
                         }
                     }
