@@ -17,20 +17,25 @@ object Prefs {
     const val MESSENGER_INSTANTS_VAULT = "messenger_instants_vault"
     const val MESSENGER_VIEW_ONCE_DOWNLOAD = "messenger_view_once_download"
     const val MESSENGER_NOTES_DOWNLOAD = "messenger_notes_download"
+    const val MESSENGER_UNLOCK_APP_ICONS = "messenger_unlock_app_icons"
     const val INSTAGRAM_INSTANTS_DOWNLOAD = "instagram_instants_download"
     const val INSTAGRAM_INSTANTS_UPLOAD = "instagram_instants_upload"
     const val INSTAGRAM_INSTANTS_VAULT = "instagram_instants_vault"
+    const val INSTAGRAM_UNLOCK_APP_ICONS = "instagram_unlock_app_icons"
+    const val FACEBOOK_UNLOCK_APP_ICONS = "facebook_unlock_app_icons"
     const val ZALO_STICKER = "zalo_sticker"
     const val ZALO_NATIVE_PICKER = "zalo_native_picker"
     const val ZALO_ORIGINAL_QUALITY = "zalo_original_quality"
     const val ZALO_PICKER_ORIGINAL = "zalo_picker_original"
     const val ZALO_CUSTOM_REACTION = "zalo_custom_reaction"
 
+    const val PKG_FACEBOOK = "com.facebook.katana"
     const val PKG_MESSENGER = "com.facebook.orca"
     const val PKG_INSTAGRAM = "com.instagram.android"
     const val PKG_ZALO = "com.zing.zalo"
 
     val TARGET_APPS = mapOf(
+        PKG_FACEBOOK to "Facebook",
         PKG_MESSENGER to "Messenger",
         PKG_INSTAGRAM to "Instagram",
         PKG_ZALO to "Zalo",
@@ -39,6 +44,7 @@ object Prefs {
     class Tweak(val key: String, val title: String, val summary: String, val targetPkg: String)
 
     val TWEAKS = listOf(
+        Tweak(FACEBOOK_UNLOCK_APP_ICONS, "Facebook: unlock app icons", "Unlock hidden/subscription-gated custom app icons in Facebook", PKG_FACEBOOK),
         Tweak(MESSENGER_STICKER, "Messenger: stickers in groups", "Send keyboard / pasted stickers as stickers in group chats", PKG_MESSENGER),
         Tweak(MESSENGER_GPHOTOS_MULTI, "Messenger: multi-select Google Photos", "Pick several photos in Google Photos and send them at once, without the edit screen", PKG_MESSENGER),
         Tweak(MESSENGER_NATIVE_PICKER, "Messenger: Android photo picker", "The image button opens Android's own photo picker (photos and videos, single or multiple) and sends the picks directly", PKG_MESSENGER),
@@ -49,9 +55,11 @@ object Prefs {
         Tweak(MESSENGER_INSTANTS_VAULT, "Messenger: Instants vault (keep forever)", "Automatically archive received/viewed Instants locally and add a Vault button next to Download", PKG_MESSENGER),
         Tweak(MESSENGER_VIEW_ONCE_DOWNLOAD, "Messenger: download View-Once media", "Add a download button when viewing View-Once photos and videos in chat", PKG_MESSENGER),
         Tweak(MESSENGER_NOTES_DOWNLOAD, "Messenger: download Note photos", "Add a download button when viewing someone else's Note with a photo", PKG_MESSENGER),
+        Tweak(MESSENGER_UNLOCK_APP_ICONS, "Messenger: unlock app icons", "Unlock hidden/subscription-gated custom app icons and prevent auto-revert", PKG_MESSENGER),
         Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, "Instagram: download Instants", "Add a download button when viewing someone's Instant on Instagram", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_UPLOAD, "Instagram: upload Instant from gallery", "Add a gallery button in Instagram's Instant camera to pick and upload a photo", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_VAULT, "Instagram: Instants vault (keep forever)", "Automatically archive other people's Instagram Instants locally and add a Vault button", PKG_INSTAGRAM),
+        Tweak(INSTAGRAM_UNLOCK_APP_ICONS, "Instagram: unlock app icons", "Unlock hidden/subscription-gated custom app icons in Instagram", PKG_INSTAGRAM),
         Tweak(ZALO_STICKER, "Zalo: stickers", "Send keyboard, pasted and dragged stickers as stickers", PKG_ZALO),
         Tweak(ZALO_NATIVE_PICKER, "Zalo: Android photo picker", "The image button opens Android's own photo picker (photos and videos, single or multiple) instead of Zalo's gallery", PKG_ZALO),
         Tweak(ZALO_ORIGINAL_QUALITY, "Zalo: send photos in original quality", "Default to Original/HD quality when sending photos from Zalo (ported from ElectroHeavenVN/ZaloXposed)", PKG_ZALO),

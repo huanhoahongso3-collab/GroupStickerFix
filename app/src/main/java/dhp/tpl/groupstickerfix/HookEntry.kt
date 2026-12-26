@@ -36,6 +36,10 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
         registerForceStopReceiver(lpparam.packageName)
         try {
             when (lpparam.packageName) {
+                AppIconsUnlock.PKG_FACEBOOK -> {
+                    PatchMonitor.init()
+                    AppIconsUnlock.installFacebook(lpparam, modulePath)
+                }
                 MessengerHook.TARGET -> {
                     PatchMonitor.init()
                     MessengerHook.install(lpparam, modulePath)
@@ -43,10 +47,12 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                     MessengerNativePicker.install(lpparam, modulePath)
                     MessengerInstants.install(lpparam, modulePath)
                     MessengerNotes.install(lpparam, modulePath)
+                    AppIconsUnlock.installMessenger(lpparam, modulePath)
                 }
                 InstagramInstants.TARGET -> {
                     PatchMonitor.init()
                     InstagramInstants.install(lpparam, modulePath)
+                    AppIconsUnlock.installInstagram(lpparam, modulePath)
                 }
                 ZaloHook.TARGET -> {
                     PatchMonitor.init()
