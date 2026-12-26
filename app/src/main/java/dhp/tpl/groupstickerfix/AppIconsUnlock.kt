@@ -34,6 +34,7 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import org.luckypray.dexkit.query.FindClass
 import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.enums.StringMatchType
 import org.luckypray.dexkit.query.matchers.ClassMatcher
 import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.reflect.Method
@@ -49,22 +50,27 @@ object AppIconsUnlock {
     const val PKG_FACEBOOK = "com.facebook.katana"
     const val PREF_IG_SELECTED_ICON = "ig_selected_app_icon"
 
-    val IG_ICON_CHOICES: List<Pair<String, String>> = listOf(
-        "Default" to "com.instagram.android.activity.MainTabActivity",
-        "K-Pop" to "com.instagram.android.activity.MainTabActivity.kpop",
-        "Floral" to "com.instagram.android.activity.MainTabActivity.floral",
-        "Fire" to "com.instagram.android.activity.MainTabActivity.flame",
-        "Slime" to "com.instagram.android.activity.MainTabActivity.slime",
-        "Neon" to "com.instagram.android.activity.MainTabActivity.neon",
-        "Metal" to "com.instagram.android.activity.MainTabActivity.metal",
-        "Haruko" to "com.instagram.android.activity.MainTabActivity.haruko",
-        "Felipe" to "com.instagram.android.activity.MainTabActivity.felipe",
-        "Humberto" to "com.instagram.android.activity.MainTabActivity.humberto",
-        "Zipeng" to "com.instagram.android.activity.MainTabActivity.zipeng",
-        "Uzo" to "com.instagram.android.activity.MainTabActivity.uzo",
-        "Ricky" to "com.instagram.android.activity.MainTabActivity.ricky",
-        "Throwback" to "com.instagram.android.activity.MainTabActivity.throwback",
+    private const val IG_DEFAULT_ALIAS = "com.instagram.android.activity.MainTabActivity"
+
+    private val IG_ICON_LABELS: LinkedHashMap<String, String> = linkedMapOf(
+        "kpop" to "K-Pop",
+        "floral" to "Floral",
+        "flame" to "Fire",
+        "slime" to "Slime",
+        "neon" to "Neon",
+        "metal" to "Metal",
+        "haruko" to "Haruko",
+        "felipe" to "Felipe",
+        "humberto" to "Humberto",
+        "zipeng" to "Zipeng",
+        "uzo" to "Uzo",
+        "ricky" to "Ricky",
+        "throwback" to "Throwback",
     )
+
+    val IG_ICON_CHOICES: List<Pair<String, String>> =
+        listOf("Default" to IG_DEFAULT_ALIAS) +
+            IG_ICON_LABELS.map { (suffix, label) -> label to "$IG_DEFAULT_ALIAS.$suffix" }
 
     private const val CUSTOM_APP_ICON = "CUSTOM_APP_ICON"
     private const val IG_USER_SESSION = "com.instagram.common.session.UserSession"
@@ -86,7 +92,7 @@ object AppIconsUnlock {
     fun installFacebook(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (!HookPrefs.enabled(Prefs.FACEBOOK_UNLOCK_APP_ICONS)) return
         try {
-            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "fb_app_icons") { bridge ->
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "fb_app_icons_v2") { bridge ->
                 val out = mutableListOf<org.luckypray.dexkit.result.MethodData>()
 
                 // 1) SubsBenefitStatusChecker methods taking (String) -> boolean
@@ -107,11 +113,11 @@ object AppIconsUnlock {
                     out.addAll(boolMethods)
                 }
 
-                // 2) shouldShowChangeAppIconBookmark$... if present
+                // 2) shouldShowChangeAppIconBookmark* (prefix match avoids Kotlin module-mangling drift)
                 val bookmarkMethods = bridge.findMethod(
                     FindMethod.create().matcher(
                         MethodMatcher.create()
-                            .name("shouldShowChangeAppIconBookmark\$fbandroid_java_com_facebook_bookmark_settings_settings")
+                            .name("shouldShowChangeAppIconBookmark", StringMatchType.StartsWith)
                             .returnType(Boolean::class.javaPrimitiveType!!)
                     )
                 )
@@ -429,7 +435,7 @@ object AppIconsUnlock {
                         val saved = act.getSharedPreferences(IG_LOCAL_PREFS, Context.MODE_PRIVATE)
                             .getString(PREF_IG_SELECTED_ICON, "") ?: ""
                         if (saved.isNotEmpty() && saved != lastAppliedIgIcon && getActiveIgIcon(act) != saved &&
-                            IG_ICON_CHOICES.any { it.second == saved }
+                            getIgIconChoices(act).any { it.second == saved }
                         ) {
                             applyIgIcon(act, saved)
                         }
@@ -620,16 +626,63 @@ object AppIconsUnlock {
         return null
     }
 
-    private fun loadAliasIconDrawable(act: Activity, alias: String): Drawable? {
-        val pm = act.packageManager
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+    private fun disabledComponentFlags(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             PackageManager.MATCH_DISABLED_COMPONENTS
         } else {
             @Suppress("DEPRECATION")
             PackageManager.GET_DISABLED_COMPONENTS
         }
+
+    private fun formatAliasLabel(suffix: String): String =
+        suffix.split('_', '-')
+            .filter { it.isNotEmpty() }
+            .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
+
+    private fun getIgIconChoices(act: Activity): List<Pair<String, String>> {
+        val pm = act.packageManager
+        val pkg = act.packageName
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+        val resolved = runCatching {
+            pm.queryIntentActivities(launcherIntent, disabledComponentFlags())
+        }.getOrNull().orEmpty()
+
+        val prefix = "$IG_DEFAULT_ALIAS."
+        var hasDefault = false
+        val discoveredSuffixes = LinkedHashSet<String>()
+        for (ri in resolved) {
+            val name = ri.activityInfo?.name ?: continue
+            if (name == IG_DEFAULT_ALIAS) {
+                hasDefault = true
+            } else if (name.startsWith(prefix)) {
+                val suffix = name.removePrefix(prefix)
+                if (suffix.isNotEmpty() && suffix != "bipSplashSmokeTest" && !suffix.startsWith("hushgram_")) {
+                    discoveredSuffixes.add(suffix)
+                }
+            }
+        }
+
+        if (!hasDefault && discoveredSuffixes.isEmpty()) {
+            return IG_ICON_CHOICES
+        }
+
+        val ordered = mutableListOf<Pair<String, String>>()
+        ordered.add("Default" to IG_DEFAULT_ALIAS)
+        for ((knownSuffix, label) in IG_ICON_LABELS) {
+            if (discoveredSuffixes.remove(knownSuffix)) {
+                ordered.add(label to "$IG_DEFAULT_ALIAS.$knownSuffix")
+            }
+        }
+        for (extraSuffix in discoveredSuffixes.sorted()) {
+            ordered.add(formatAliasLabel(extraSuffix) to "$IG_DEFAULT_ALIAS.$extraSuffix")
+        }
+        return ordered
+    }
+
+    private fun loadAliasIconDrawable(act: Activity, alias: String): Drawable? {
+        val pm = act.packageManager
         return runCatching {
-            val ai = pm.getActivityInfo(ComponentName(act.packageName, alias), flags)
+            val ai = pm.getActivityInfo(ComponentName(act.packageName, alias), disabledComponentFlags())
             ai.loadIcon(pm)
         }.getOrElse {
             runCatching { pm.getApplicationIcon(act.packageName) }.getOrNull()
@@ -639,20 +692,22 @@ object AppIconsUnlock {
     private fun getActiveIgIcon(act: Activity): String {
         val pm = act.packageManager
         val pkg = act.packageName
-        for (i in 1 until IG_ICON_CHOICES.size) {
-            val alias = IG_ICON_CHOICES[i].second
+        val choices = getIgIconChoices(act)
+        for (i in 1 until choices.size) {
+            val alias = choices[i].second
             val state = runCatching {
                 pm.getComponentEnabledSetting(ComponentName(pkg, alias))
             }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
             if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return alias
         }
-        return IG_ICON_CHOICES[0].second
+        return choices[0].second
     }
 
     private fun applyIgIcon(act: Activity, desired: String) {
         try {
             val pm = act.packageManager
             val pkg = act.packageName
+            val choices = getIgIconChoices(act)
             val targetComp = ComponentName(pkg, desired)
             if (pm.getComponentEnabledSetting(targetComp) != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                 pm.setComponentEnabledSetting(
@@ -661,7 +716,7 @@ object AppIconsUnlock {
                     PackageManager.DONT_KILL_APP,
                 )
             }
-            for ((_, alias) in IG_ICON_CHOICES) {
+            for ((_, alias) in choices) {
                 if (alias != desired) {
                     val comp = ComponentName(pkg, alias)
                     if (pm.getComponentEnabledSetting(comp) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
@@ -678,7 +733,7 @@ object AppIconsUnlock {
             val resolved = runCatching { pm.queryIntentActivities(launcherIntent, 0) }.getOrNull().orEmpty()
             for (ri in resolved) {
                 val name = ri.activityInfo?.name ?: continue
-                if (name != desired && name.startsWith("com.instagram.android.activity.MainTabActivity.")) {
+                if (name != desired && name.startsWith("$IG_DEFAULT_ALIAS.")) {
                     runCatching {
                         pm.setComponentEnabledSetting(
                             ComponentName(pkg, name),
@@ -710,6 +765,7 @@ object AppIconsUnlock {
         fun px(v: Int) = M3Ui.px(act, v)
         fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
 
+        val choices = getIgIconChoices(act)
         val selectedAlias = getActiveIgIcon(act)
 
         val dialog = Dialog(act)
@@ -732,7 +788,7 @@ object AppIconsUnlock {
 
         val cornerRadiusPx = px(11).toFloat()
         val listCol = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        for ((idx, pair) in IG_ICON_CHOICES.withIndex()) {
+        for ((idx, pair) in choices.withIndex()) {
             val (label, alias) = pair
             val isSelected = alias == selectedAlias
             val row = LinearLayout(act).apply {
@@ -742,7 +798,7 @@ object AppIconsUnlock {
                 background = M3Ui.segmentedItemBg(
                     act,
                     idx,
-                    IG_ICON_CHOICES.size,
+                    choices.size,
                     if (isSelected) pal.primaryContainer else pal.surfaceContainer,
                     pal.ripple,
                 )
@@ -788,7 +844,7 @@ object AppIconsUnlock {
             }
 
             listCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                if (idx < IG_ICON_CHOICES.lastIndex) bottomMargin = px(3)
+                if (idx < choices.lastIndex) bottomMargin = px(3)
             })
         }
 

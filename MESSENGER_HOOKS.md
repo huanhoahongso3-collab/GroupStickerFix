@@ -224,7 +224,61 @@ Instagram's Instants feature is internally named **QuickSnap** (`com.instagram.q
 
 ---
 
-## 4. Debugging Live Hooks via LSPosed Logs
+## 4. Unlock App Icons (Facebook, Messenger, Instagram) — `AppIconsUnlock.kt`
+
+All three apps use **DexKit** (`Resolver.resolve`) with zero hardcoded obfuscated class/method names. Every sub-hook installs independently so a mismatch in one lookup does not block the others.
+
+### A. Facebook (`com.facebook.katana` — `installFacebook`)
+- **Caches:** `fb_app_icons_v2`, `fb_app_icons_listener`
+- **Target 1 — Benefit checker (`SubsBenefitStatusChecker`):**
+  - **DexKit fingerprint:** `ClassMatcher.create().usingStrings("SubsBenefitStatusChecker")`, then all declared methods matching `paramTypes(String::class.java).returnType(Boolean::class.javaPrimitiveType!!)`.
+  - **Behavior:** Forces `true` whenever `args[0] == "CUSTOM_APP_ICON"`.
+- **Target 2 — Settings bookmark visibility (`shouldShowChangeAppIconBookmark*`):**
+  - **DexKit fingerprint:** `MethodMatcher.create().name("shouldShowChangeAppIconBookmark", StringMatchType.StartsWith).returnType(Boolean::class.javaPrimitiveType!!)` (prefix match avoids coupling to Kotlin module-mangling suffixes).
+  - **Behavior:** Forces `true`.
+- **Target 3 — Async benefits callback (`ChangeAppIconFragment` `benefitsListener`):**
+  - **DexKit fingerprint:** `MethodMatcher.create().paramTypes(Set::class.java).returnType(Void.TYPE).usingStrings("fb_app_icon_selection_screen", "CUSTOM_APP_ICON")`.
+  - **Behavior:** Adds `"CUSTOM_APP_ICON"` to the incoming `Set<String>` before the listener runs, preventing later subscription refreshes from reverting the picker to locked.
+- **Smali search if changed:**
+  ```bash
+  grep -rn "SubsBenefitStatusChecker\|fb_app_icon_selection_screen\|shouldShowChangeAppIconBookmark" smali_out/
+  ```
+
+### B. Messenger (`com.facebook.orca` — `installMessenger`)
+- **Cache:** `msgr_app_icons`
+- **Target — `AppIconManager`:**
+  - **DexKit fingerprint:** `ClassMatcher.create().usingStrings("com.facebook.orca.LauncherAliasClassicBlue")`, then all declared methods matching `returnType(Boolean::class.javaPrimitiveType!!).usingStrings("CUSTOM_APP_ICON")`.
+  - **Behavior:** Forces `true`, unlocking both the Me Settings entry (`AppIconSetting`), `AppIconSettingFragment`'s icon grid, and preventing the `onStop` rollback observer from resetting the chosen icon to `default`.
+- **Smali search if changed:**
+  ```bash
+  grep -rn "LauncherAliasClassicBlue\|msgr_app_icon_selection_screen\|AppiconKillSwitch" smali_out/
+  ```
+
+### C. Instagram (`com.instagram.android` — `installInstagram`)
+- **Caches:** `ig_app_icons_v3`, `ig_app_icons_launcher_v3`, `ig_settings_root_v3`
+- **Target 1 — Master benefit checks (`ig_app_icons_v3`):**
+  - **DexKit fingerprint A (deep-link router):** `MethodMatcher.create().usingStrings("custom_app_icon", "os_app_shortcut")`, then scan `invokes` for `(?, UserSession) -> boolean` (`paramCount == 2`, `paramTypeNames[1] == "com.instagram.common.session.UserSession"`).
+    - Note: The router checks this 2-arg `(Enum, UserSession) -> boolean` helper directly rather than `AuraAppIconPickerFragment`'s 1-arg wrapper. At runtime `isCustomAppIconEnum(args[0])` checks enum name / `toString()` / `String` fields for `"CUSTOM_APP_ICON"` before forcing `true`.
+  - **DexKit fingerprint B (picker fragment):** `ClassMatcher.create().usingStrings("AuraAppIconPickerFragment")` → `onViewCreated` → scan `invokes` for `(UserSession) -> boolean` (`paramCount == 1`). Verifies `Modifier.isStatic(m.modifiers)` via reflection after resolution (not on DexKit invoke stubs).
+- **Target 2 — Native launcher shortcut intercept (`ig_app_icons_launcher_v3`):**
+  - **DexKit fingerprint:** From the same `"custom_app_icon"` + `"os_app_shortcut"` router method, scan `invokes` for `(Activity, UserSession, String) -> void` (fallback: method with that signature that invokes `AuraAppIconPickerFragment.<init>`).
+  - **Behavior:** Intercepts the call (`param.result = null`) and opens our Material 3 Expressive preview dialog directly instead of Instagram's server-gated GraphQL sheet. Also hooks `Activity.onCreate`, `onNewIntent`, and `onResume` as a non-destructive fallback (never clearing `intent.data`) with an 800 ms debounce (`igDialogShownAt`).
+- **Target 3 — Root "Settings and activity" top-right overlay (`ig_settings_root_v3`):**
+  - **DexKit fingerprint:** `ClassMatcher.create().usingStrings("screen_id", "new_settings_session")` → `onCreateView(LayoutInflater, ViewGroup, Bundle) -> View`.
+  - **Why DexKit instead of view-tree text polling:** Instagram's `SettingsScreenFragment` renders a Jetpack `ComposeView` with no `android.widget.TextView` children for `"Settings and activity"`.
+  - **Root-screen gating:** Strictly checks `frag.getModuleName().equals("main_settings_screen", ignoreCase = true)` or `(arguments.getSerializable("screen_id") as? Enum<*>)?.name == "MAIN_SETTINGS_SCREEN"`. Wraps the returned `ComposeView` in a `FrameLayout` with a top-right **App Icon** pill aligned via `rootWindowInsets?.systemWindowInsetTop` (fallback `status_bar_height`).
+- **Dynamic alias discovery & real icon previews:**
+  - Queries `PackageManager.queryIntentActivities(Intent(ACTION_MAIN).addCategory(CATEGORY_LAUNCHER).setPackage(pkg), MATCH_DISABLED_COMPONENTS)` to dynamically discover all `MainTabActivity.*` aliases (skipping `bipSplashSmokeTest` and unrelated third-party prefixes like `hushgram_`), preserving friendly labels for known suffixes and auto-formatting any newly added aliases.
+  - Disabled launcher aliases throw `NameNotFoundException` under `PackageManager.getActivityIcon(ComponentName)`. Always load previews with `pm.getActivityInfo(ComponentName(pkg, alias), MATCH_DISABLED_COMPONENTS).loadIcon(pm)`.
+  - Applying an icon enables the chosen alias, disables all other `MainTabActivity.*` launcher aliases (preventing duplicate home-screen icons), and saves it in Instagram's local prefs (`gsf_ig_app_icon`) so it persists across restarts on both LSPosed and non-root LSPatch.
+- **Smali search if changed:**
+  ```bash
+  grep -rn "os_app_shortcut\|AuraAppIconPickerFragment\|new_settings_session\|MAIN_SETTINGS_SCREEN" smali_out/
+  ```
+
+---
+
+## 5. Debugging Live Hooks via LSPosed Logs
 
 On a rooted device with LSPosed / Vector:
 

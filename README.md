@@ -1,21 +1,38 @@
 # Group Sticker Fix
 
-An LSPosed/Xposed module that makes stickers behave like stickers instead of plain images.
+An LSPosed/LSPatch Xposed module for **Facebook**, **Messenger**, **Instagram**, and **Zalo** — unlocking hidden app icons, fixing keyboard/clipboard stickers, adding Instants download/upload/vault, View-Once & Note downloads, and more.
 
 | App | Problem | What the module does |
 |-----|---------|----------------------|
-| **Messenger** (`com.facebook.orca`) | A sticker pasted from the keyboard is sent as a sticker in DMs but as an image in group chats. | Makes groups take the same sticker path as DMs; also adds Instants download/upload/vault and View-Once download. |
-| **Instagram** (`com.instagram.android`) | Instants (QuickSnap) cannot be downloaded, uploaded from the gallery, or kept after expiry/deletion. | Adds Instants download, gallery upload with live camera preview, and a persistent local Instants Vault. |
-| **Zalo** (`com.zing.zalo`) | Keyboard stickers are sent inconsistently, and a sticker pasted from the Android clipboard is sent as a transparent image. | Sends tagged stickers as stickers (keyboard or clipboard); ordinary images stay images. |
+| **Facebook** (`com.facebook.katana`) | Custom app icons are locked behind subscriptions. | Unlocks built-in custom app icons in Settings and prevents subscription rollback. |
+| **Messenger** (`com.facebook.orca`) | A sticker pasted from the keyboard is sent as a sticker in DMs but as an image in group chats; Instants & View-Once cannot be saved; custom app icons are locked. | Makes groups take the same sticker path as DMs; unlocks custom app icons; adds Instants download/upload/vault, View-Once & Note download, and Instant camera filters. |
+| **Instagram** (`com.instagram.android`) | Instants (QuickSnap) cannot be downloaded, uploaded from the gallery, or kept after expiry/deletion; custom app icons are hidden/locked. | Adds Instants download, gallery upload with live camera preview, persistent local Instants Vault, and unlocked custom app icons with real preview dialog (launcher shortcut & root Settings button). |
+| **Zalo** (`com.zing.zalo`) | Keyboard stickers are sent inconsistently, and a sticker pasted from the Android clipboard is sent as a transparent image. | Sends tagged stickers as stickers (keyboard or clipboard); ordinary images stay images; adds Original/HD quality default and custom Unicode emoji reactions. |
 
-Package: `dhp.tpl.groupstickerfix`. Requires Android 9+ (minSdk 28) and LSPosed.
+Package: `dhp.tpl.groupstickerfix`. Requires Android 9+ (minSdk 28) and **LSPosed** (root) or **LSPatch** (non-root).
+
+> **Looking for step-by-step instructions?** See **[TUTORIAL.md](TUTORIAL.md)** for a complete usage guide covering every single patch across Facebook, Messenger, Instagram, and Zalo.
 
 ## How it works
 
-Names in these apps are obfuscated and change every release, so **no class or method name is hardcoded**. [DexKit](https://github.com/LuckyPray/DexKit) finds the target methods at runtime from stable fingerprints (log strings, constants, call structure). Results are cached per APK build, so the search only runs after an app update.
+Names in these apps are obfuscated and change every release, so **no obfuscated class or method name is hardcoded**. [DexKit](https://github.com/LuckyPray/DexKit) finds the target methods at runtime from stable fingerprints (log strings, constants, parameter/return types, and call structure). Results are cached per APK build (`filesDir`/app `dataDir`), so the search only runs once after an app update.
+
+### Unlock App Icons (`AppIconsUnlock.kt` — Facebook, Messenger, Instagram)
+Every app icon hook is resolved dynamically via DexKit (`Resolver.resolve`):
+- **Facebook (`com.facebook.katana`)**:
+  - Finds `SubsBenefitStatusChecker` via `"SubsBenefitStatusChecker"` and forces its `(String) -> boolean` benefit checks to return `true` when queried for `"CUSTOM_APP_ICON"`.
+  - Finds the Settings bookmark gate using a DexKit `StartsWith` prefix match on `"shouldShowChangeAppIconBookmark"` and forces `true`.
+  - Finds `ChangeAppIconFragment`'s `benefitsListener` (`(Set) -> void` referencing `"fb_app_icon_selection_screen"` and `"CUSTOM_APP_ICON"`) and ensures `"CUSTOM_APP_ICON"` is always present so asynchronous subscription updates never revert the unlocked state.
+- **Messenger (`com.facebook.orca`)**:
+  - Finds `AppIconManager` via `"com.facebook.orca.LauncherAliasClassicBlue"` and forces its `"CUSTOM_APP_ICON"` boolean gates to return `true` (unlocking the icon picker and preventing the `onStop` auto-revert observer from resetting your icon).
+- **Instagram (`com.instagram.android`)**:
+  - **Master benefit checks**: From the `"custom_app_icon"` + `"os_app_shortcut"` deep-link router, resolves the invoked static `(Enum, UserSession) -> boolean` benefit check and forces `true` for `CUSTOM_APP_ICON`, alongside `AuraAppIconPickerFragment.onViewCreated`'s invoked static `(UserSession) -> boolean` checks.
+  - **Native shortcut intercept**: From the same router anchor (with `AuraAppIconPickerFragment.<init>` fallback), intercepts the `(Activity, UserSession, String) -> void` launcher to open the module's Material 3 Expressive preview dialog directly instead of the server-gated GraphQL sheet (with a non-destructive `onCreate`/`onNewIntent`/`onResume` fallback).
+  - **Root Settings overlay**: Resolves `SettingsScreenFragment.onCreateView` via `"screen_id"` + `"new_settings_session"` and wraps its Jetpack `ComposeView` with a top-right **App Icon** pill **only** when `getModuleName() == "main_settings_screen"` / `screen_id == MAIN_SETTINGS_SCREEN`.
+  - **Dynamic alias discovery & previews**: Discovers all `MainTabActivity.*` launcher aliases dynamically via `PackageManager.queryIntentActivities(..., MATCH_DISABLED_COMPONENTS)` (excluding smoke-test/unrelated aliases), loads each disabled alias's real icon via `getActivityInfo(..., MATCH_DISABLED_COMPONENTS).loadIcon(pm)`, disables competing aliases to prevent duplicate launcher icons, and persists the selection locally in Instagram so it survives restarts on both LSPosed and non-root LSPatch.
 
 ### Messenger
-The keyboard-content handler only converts the pasted image to a sticker when `ThreadKey.A1H()` is true (DM thread kinds). In groups it returns false and the handler falls back to an image. The module makes the first `A1H()` check inside that handler return true.
+The keyboard-content handler only converts the pasted image to a sticker when `ThreadKey.A1H()` is true (DM thread kinds). In groups it returns false and the handler falls back to an image. The module uses DexKit to locate that handler and makes the first DM-kind check inside it return true.
 
 ### Zalo
 Keyboard commits (source 2) and clipboard pastes (source 1) arrive in one method. Zalo sends a sticker for GIFs, or for PNGs when the source is the keyboard **and** a "sticker-like PNG" test passes (small, transparent edges). The module:
@@ -25,7 +42,9 @@ Keyboard commits (source 2) and clipboard pastes (source 1) arrive in one method
 - leaves other keyboard images (JPEG, ...) exactly as Zalo handles them.
 
 ## Settings and extra tweaks
-Open the module app (or its entry in LSPosed) to switch each tweak on or off independently; changes are committed synchronously and read live by the hooked apps. Features a **Material 3 Expressive + Monet** UI (with fallback for `< Android 12`), **Theme** (`System` / `Light` / `Dark`) and **Language** (`System` / `English` / `Tiếng Việt`) chips, and a **Restart changed apps** button (force-stops via root or non-root hook signal and relaunches only the apps whose settings changed).
+Open the module app (or its entry in LSPosed) to switch each tweak on or off independently; changes are committed synchronously and read live by the hooked apps. Features a **Material 3 Expressive + Monet** UI (with fallback for `< Android 12`), **Theme** (`System` / `Light` / `Dark`), and **Language** (`System` / `English` / `Tiếng Việt`) chips.
+
+- **Facebook: unlock app icons** - unlock hidden/subscription-gated custom app icons in Facebook Settings.
 - **Messenger: stickers in groups** - send keyboard / pasted stickers as stickers in group chats.
 - **Messenger: multi-select Google Photos** - the Photos picker is asked for several items; two or more are sent straight to the chat without the edit screen (one photo still opens the editor). Zalo already supports this.
 - **Messenger / Zalo: Android photo picker** - the chat image button opens Android's own photo picker (photos and videos, single or multiple) instead of the app's gallery. Messenger sends the picks directly; Zalo receives them like dropped images.
@@ -36,24 +55,28 @@ Open the module app (or its entry in LSPosed) to switch each tweak on or off ind
 - **Messenger: Instant camera filters** - unlocks Messenger's swipeable QuickSnap camera filters via DexKit (decoupled from Video Instant gates).
 - **Messenger: download View-Once media** - adds a download button in chat View-Once viewers to save both original View-Once photos and decrypted View-Once videos.
 - **Messenger: download Note photos** - adds a **Save Photo** overlay button when viewing someone else's Note that contains a photo or GIF, saving directly to `Pictures/MessengerNotes`.
+- **Messenger: unlock app icons** - unlock hidden/subscription-gated custom app icons in Messenger Settings and prevent auto-revert.
 - **Instagram: upload Instant from gallery** - adds a gallery button in the Instagram QuickSnap camera supporting **photos** (live squircle preview, tap shutter to send), **videos** (interactive 1:1 square drag-to-crop UI with hardware `MediaCodec`/GLES transcoding preserving audio and 90° rotation, hold shutter to send), and **Live Photos / Motion Photos** (prompts to send as photo or extracted video), plus mismatch guards preventing accidental camera sends.
 - **Instagram: download Instants** - adds a download button in the Instagram QuickSnap viewer to save photos and videos directly to `Pictures/GroupStickerFix` / `Movies/GroupStickerFix`.
 - **Instagram: Instants vault (keep forever)** - automatically archives other people's Instagram Instants in private app storage (`filesDir/gsf_instants_vault/`, photos and videos with sender usernames & avatars, in viewer and background prefetch, skipping your own) and adds a Vault button on the viewer and camera screens, with smooth async thumbnail/avatar loading, person filtering, multi-select Export/Delete, **Backup ZIP** (`Downloads/GroupStickerFix/`), **Restore ZIP** (merge-by-id), and Export All to Gallery. *(Clearing app data or uninstalling Instagram wipes private vault data — use **Backup ZIP** beforehand.)*
+- **Instagram: unlock app icons** - unlocks hidden/subscription-gated custom app icons with real disabled-alias previews via both the launcher long-press **Change icon** shortcut and a top-right **App Icon** pill strictly at the root of **Settings and activity** (works on both root LSPosed and non-root LSPatch).
 - **Zalo: send photos in original quality** - defaults to Original/HD quality when sending photos from Zalo's gallery, camera, paste, and share (ported from [ElectroHeavenVN/ZaloXposed](https://github.com/ElectroHeavenVN/ZaloXposed), AGPL-3.0).
 - **Zalo: always send original photo via photo picker** - forces Original quality and preserves upright JPEG/PNGs without re-encoding when sending from the Android photo picker.
 - **Zalo: custom emoji reactions** - adds an expressive `+ Emoji` button to Zalo's message reaction bar (keeping Zalo's original `+` sticker button intact) with a Material 3 Expressive emoji catalog picker and custom emoji/text input bar, resolved via DexKit (ported from [huanhoahongso3-collab/zalo-patch](https://github.com/huanhoahongso3-collab/zalo-patch/tree/custom-reaction)).
 
-For maintaining or re-finding Messenger hooks in smali after major app rewrites, see [MESSENGER_HOOKS.md](MESSENGER_HOOKS.md).
+### Documentation
+- **[TUTORIAL.md](TUTORIAL.md)** — step-by-step usage guide for every single patch across Facebook, Messenger, Instagram, and Zalo.
+- **[MESSENGER_HOOKS.md](MESSENGER_HOOKS.md)** — maintainer & reverse-engineering reference for all DexKit fingerprints and smali re-discovery commands (including Facebook/Messenger/Instagram App Icons).
 
 ## Install
 1. Download `GroupStickerFix.apk` from [Releases](../../releases) (or the Actions artifact) and install it.
-2. In LSPosed, enable the module and tick **Messenger**, **Instagram**, and/or **Zalo** in its scope.
-3. Force-stop the app, then try it.
+2. In **LSPosed** (root), enable the module and tick **Facebook**, **Messenger**, **Instagram**, and/or **Zalo** in its scope. (For **non-root LSPatch**, embed/load `GroupStickerFix.apk` when patching the target app.)
+3. Force-stop the app, then open it.
 
 ## Troubleshooting
-The module logs lines tagged `GroupStickerFix` to the LSPosed module log. In Zalo every received image logs its source, MIME, label, extras and the decision taken, which shows what tag your keyboard sets. If a sticker still arrives as an image, open an issue with those lines and the app version.
+The module logs lines tagged `GroupStickerFix` to the LSPosed module log. In Zalo every received image logs its source, MIME, label, extras and the decision taken, which shows what tag your keyboard sets. If a patch fails to match after an app update, a `GroupStickerFix: Patch "..." failed to apply` toast is shown automatically by `PatchMonitor`.
 
-Tested against Messenger 587.0.0.54.96 – 591.1.0.72.94, Instagram 458.0.0.58.163 – 459.0.0.47.68, and Zalo 26.10.02 – 26.12.01. Other versions rely on the DexKit fingerprints still matching.
+Tested against **Facebook 591.1.0.61.56**, **Messenger 587.0.0.54.96 – 591.1.0.72.94**, **Instagram 458.0.0.58.163 – 459.0.0.47.68**, and **Zalo 26.10.02 – 26.12.01**. Other versions rely on the DexKit fingerprints still matching.
 
 > **Note:** When sending videos via the Google Photos / Native Photo Picker hook in Messenger, `GalleryMediaItem.Builder`'s `long` fields are ordered alphabetically (`dateAdded`, `durationMs`, `id`, `sizeBytes`). Setting `durationMs` at index `1` prevents videos from showing an inflated duration (billions of seconds).
 
