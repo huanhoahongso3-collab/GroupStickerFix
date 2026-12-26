@@ -79,9 +79,13 @@ object PatchMonitor {
             return
         }
         val items = synchronized(pendingFailures) {
-            if (pendingFailures.isEmpty()) return
+            if (pendingFailures.isEmpty()) {
+                flushScheduled.set(false)
+                return
+            }
             pendingFailures.toList().also { pendingFailures.clear() }
         }
+        flushScheduled.set(false)
         val now = System.currentTimeMillis()
         items.forEach { lastToastByPatch[it] = now }
         Toast.makeText(

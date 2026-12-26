@@ -135,6 +135,9 @@ object ZaloNativePicker {
                     mediaHdField = fieldOrNull(lines[1])
                     mediaOriginalField = fieldOrNull(lines[2])
                     XposedBridge.log("$TAG: [zalo] MediaItem quality fields (cached): hd=${mediaHdField?.name} orig=${mediaOriginalField?.name}")
+                    if (mediaHdField == null && mediaOriginalField == null) {
+                        PatchMonitor.reportFailure("Zalo Picker Original Quality", Prefs.ZALO_PICKER_ORIGINAL)
+                    }
                     return
                 }
             } catch (_: Throwable) {}
@@ -164,8 +167,12 @@ object ZaloNativePicker {
             mediaOriginalField = fieldOrNull(origName)
             try { cache.writeText("$key\n$hdName\n$origName\n") } catch (_: Throwable) {}
             XposedBridge.log("$TAG: [zalo] MediaItem quality fields: hd=${mediaHdField?.name} orig=${mediaOriginalField?.name}")
+            if (mediaHdField == null && mediaOriginalField == null) {
+                PatchMonitor.reportFailure("Zalo Picker Original Quality", Prefs.ZALO_PICKER_ORIGINAL)
+            }
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [zalo] MediaItem quality fields lookup failed: $t")
+            PatchMonitor.reportFailure("Zalo Picker Original Quality", Prefs.ZALO_PICKER_ORIGINAL)
         }
     }
 

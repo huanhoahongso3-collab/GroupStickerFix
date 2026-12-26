@@ -43,20 +43,37 @@ object ZaloOriginalQuality {
 
     fun install(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         try {
-            hookCurrentQuality(lp, modulePath)
-            hookQuickPickerQuality(lp, modulePath)
-            hookShareView(lp, modulePath)
-            hookSendImageFromCamera(lp, modulePath)
-            hookCameraInputParams(lp, modulePath)
-            hookSendPastedImage(lp, modulePath)
-            XposedBridge.log("$TAG: [zalo] original quality hooks installed")
+            val currentQualityOk = hookCurrentQuality(lp, modulePath)
+            val quickPickerOk = hookQuickPickerQuality(lp, modulePath)
+            val shareViewOk = hookShareView(lp, modulePath)
+            val sendCamOk = hookSendImageFromCamera(lp, modulePath)
+            val camParamsOk = hookCameraInputParams(lp, modulePath)
+            val sendPastedOk = hookSendPastedImage(lp, modulePath)
+            val hookedCount = listOf(
+                currentQualityOk,
+                quickPickerOk,
+                shareViewOk,
+                sendCamOk,
+                camParamsOk,
+                sendPastedOk,
+            ).count { it }
+            XposedBridge.log("$TAG: [zalo] original quality hooks installed ($hookedCount/6)")
+            if (hookedCount == 0 || !currentQualityOk) {
+                PatchMonitor.reportFailure("Zalo Original Quality", Prefs.ZALO_ORIGINAL_QUALITY)
+                if (!HookPrefs.enabled(Prefs.ZALO_ORIGINAL_QUALITY)) {
+                    PatchMonitor.reportFailure("Zalo Picker Original Quality", Prefs.ZALO_PICKER_ORIGINAL)
+                }
+            }
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [zalo] original quality install failed: $t")
             PatchMonitor.reportFailure("Zalo Original Quality", Prefs.ZALO_ORIGINAL_QUALITY)
+            if (!HookPrefs.enabled(Prefs.ZALO_ORIGINAL_QUALITY)) {
+                PatchMonitor.reportFailure("Zalo Picker Original Quality", Prefs.ZALO_PICKER_ORIGINAL)
+            }
         }
     }
 
-    private fun hookQuickPickerQuality(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+    private fun hookQuickPickerQuality(lp: XC_LoadPackage.LoadPackageParam, modulePath: String): Boolean {
         val getQuickPickerQuality = Resolver.resolve(lp, modulePath, 1, "zalo-orig-quickpicker") { bridge ->
             bridge.findMethod {
                 matcher {
@@ -72,7 +89,7 @@ object ZaloOriginalQuality {
                         inv.paramTypeNames.isEmpty()
                 }
             }.take(1).ifEmpty { null }
-        }?.singleOrNull() ?: return
+        }?.singleOrNull() ?: return false
 
         XposedBridge.hookMethod(getQuickPickerQuality, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -82,9 +99,10 @@ object ZaloOriginalQuality {
             }
         })
         XposedBridge.log("$TAG: [zalo] hooked QuickPickerView quality (${getQuickPickerQuality.name})")
+        return true
     }
 
-    private fun hookCurrentQuality(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+    private fun hookCurrentQuality(lp: XC_LoadPackage.LoadPackageParam, modulePath: String): Boolean {
         val getCurrentQuality = Resolver.resolve(lp, modulePath, 1, "zalo-orig-quality") { bridge ->
             val inner = bridge.findMethod {
                 matcher {
@@ -103,7 +121,7 @@ object ZaloOriginalQuality {
                     usingNumbers(1, 2, 3, 4, 5)
                 }
             }.filter { md -> md.invokes.any { it.descriptor in inner } }.take(1).ifEmpty { null }
-        }?.singleOrNull() ?: return
+        }?.singleOrNull() ?: return false
 
         XposedBridge.hookMethod(getCurrentQuality, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -112,9 +130,11 @@ object ZaloOriginalQuality {
                 }
             }
         })
+        return true
     }
 
-    private fun hookShareView(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+    private fun hookShareView(lp: XC_LoadPackage.LoadPackageParam, modulePath: String): Boolean {
+        var hooked = false
         val openView = Resolver.resolve(lp, modulePath, 1, "zalo-orig-openview") { bridge ->
             bridge.findMethod {
                 matcher {
@@ -150,6 +170,7 @@ object ZaloOriginalQuality {
                     }
                 }
             })
+            hooked = true
         }
 
         val shareBundles = Resolver.resolve(lp, modulePath, Resolver.ANY, "zalo-orig-share") { bridge ->
@@ -173,10 +194,14 @@ object ZaloOriginalQuality {
                 }
             }
         }
-        shareBundles.forEach { XposedBridge.hookMethod(it, shareHook) }
+        shareBundles.forEach {
+            XposedBridge.hookMethod(it, shareHook)
+            hooked = true
+        }
+        return hooked
     }
 
-    private fun hookSendImageFromCamera(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+    private fun hookSendImageFromCamera(lp: XC_LoadPackage.LoadPackageParam, modulePath: String): Boolean {
         val sendImageFromCamera = Resolver.resolve(lp, modulePath, 1, "zalo-orig-sendcam") { bridge ->
             bridge.findMethod {
                 matcher {
@@ -204,7 +229,7 @@ object ZaloOriginalQuality {
                     p[4] == "java.lang.String" && p[5] == "java.lang.String" &&
                     p[6] == "int" && p[7] == "long"
             }.take(1).ifEmpty { null }
-        }?.singleOrNull() ?: return
+        }?.singleOrNull() ?: return false
 
         XposedBridge.hookMethod(sendImageFromCamera, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -215,9 +240,10 @@ object ZaloOriginalQuality {
                 }
             }
         })
+        return true
     }
 
-    private fun hookCameraInputParams(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+    private fun hookCameraInputParams(lp: XC_LoadPackage.LoadPackageParam, modulePath: String): Boolean {
         val methods = Resolver.resolve(lp, modulePath, 2, "zalo-orig-camview") { bridge ->
             val factory = bridge.findMethod {
                 matcher {
@@ -238,7 +264,7 @@ object ZaloOriginalQuality {
                 }
             }.firstOrNull() ?: return@resolve null
             listOf(factory, load)
-        } ?: return
+        } ?: return false
 
         val (factory, load) = methods
         try {
@@ -257,7 +283,7 @@ object ZaloOriginalQuality {
             XposedBridge.log("$TAG: [zalo] CameraInputParams field probe failed: $t")
         }
 
-        val qualityField = cameraInputQualityField ?: return
+        val qualityField = cameraInputQualityField ?: return false
         XposedBridge.hookMethod(load, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!HookPrefs.enabled(Prefs.ZALO_ORIGINAL_QUALITY)) return
@@ -267,9 +293,10 @@ object ZaloOriginalQuality {
                 } catch (_: Throwable) {}
             }
         })
+        return true
     }
 
-    private fun hookSendPastedImage(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+    private fun hookSendPastedImage(lp: XC_LoadPackage.LoadPackageParam, modulePath: String): Boolean {
         val sendImg = Resolver.resolve(lp, modulePath, 1, "zalo-orig-sendimg") { bridge ->
             bridge.findMethod {
                 matcher {
@@ -288,7 +315,7 @@ object ZaloOriginalQuality {
                     p[2] == "boolean" && p[3] == "boolean" &&
                     p[4] == "java.lang.String" && p[7] == "int"
             }.take(1).ifEmpty { null }
-        }?.singleOrNull() ?: return
+        }?.singleOrNull() ?: return false
 
         XposedBridge.hookMethod(sendImg, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -299,5 +326,6 @@ object ZaloOriginalQuality {
                 }
             }
         })
+        return true
     }
 }

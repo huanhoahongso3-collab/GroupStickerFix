@@ -1543,7 +1543,7 @@ object MessengerInstants {
                 })
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: $fragName hook failed: $t")
-                PatchMonitor.reportFailure("Messenger Instants Viewer", Prefs.MESSENGER_INSTANTS_DOWNLOAD)
+                PatchMonitor.reportFailure("Messenger View-Once Viewer", Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)
             }
         }
 

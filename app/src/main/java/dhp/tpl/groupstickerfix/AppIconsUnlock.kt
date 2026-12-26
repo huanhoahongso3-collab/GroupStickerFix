@@ -39,6 +39,7 @@ import org.luckypray.dexkit.query.matchers.ClassMatcher
 import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Unlocks hidden/subscription-gated custom app icons in Facebook, Messenger, and Instagram.
@@ -73,10 +74,27 @@ object AppIconsUnlock {
             IG_ICON_LABELS.map { (suffix, label) -> label to "$IG_DEFAULT_ALIAS.$suffix" }
 
     private const val CUSTOM_APP_ICON = "CUSTOM_APP_ICON"
+    private const val FB_LAUNCHER = "com.facebook.katana.LoginActivity"
+    private const val MSGR_DEFAULT_LAUNCHER = "com.facebook.orca.auth.StartScreenActivity"
+    private const val MSGR_ALIAS_PREFIX = "com.facebook.orca.LauncherAlias"
+    private const val SUBS_BENEFIT_DATA_PROVIDER = "SUBSBenefitDataProvider"
+    private const val CMP_MANAGER_PERSIST_KEY = "cmp_manager.persist_state"
+    private const val IG_SUBSCRIPTION_ROLLBACK = "subscription_rollback"
     private const val IG_USER_SESSION = "com.instagram.common.session.UserSession"
     private const val IG_MAIN_ACTIVITY = "com.instagram.mainactivity.InstagramMainActivity"
     private const val IG_OVERLAY_TAG = "gsf_ig_icon_overlay"
     private const val IG_LOCAL_PREFS = "gsf_ig_app_icon"
+
+    private val cmpManagerDepth = object : ThreadLocal<Int>() {
+        override fun initialValue(): Int = 0
+    }
+    private val hookedPmClasses = ConcurrentHashMap.newKeySet<Class<*>>()
+
+    @Volatile
+    private var activeCmpGuardPrefKey: String? = null
+
+    @Volatile
+    private var activeCmpGuardMatcher: ((String) -> Boolean)? = null
 
     @Volatile
     private var lastAppliedIgIcon: String? = null
@@ -146,6 +164,8 @@ object AppIconsUnlock {
                     XposedBridge.log("${Resolver.TAG}: FB app icon hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
                     hooked++
                 }
+            } else {
+                PatchMonitor.reportFailure("Facebook App Icons (benefit checker)", Prefs.FACEBOOK_UNLOCK_APP_ICONS)
             }
             if (!listenerMethods.isNullOrEmpty()) {
                 for (m in listenerMethods) {
@@ -165,12 +185,28 @@ object AppIconsUnlock {
                     XposedBridge.log("${Resolver.TAG}: FB app icon listener hook -> ${m.declaringClass.name}.${m.name}")
                     hooked++
                 }
+            } else {
+                PatchMonitor.reportFailure("Facebook App Icons (picker listener)", Prefs.FACEBOOK_UNLOCK_APP_ICONS)
             }
 
-            if (hooked == 0) {
-                PatchMonitor.reportFailure("Facebook: unlock app icons", Prefs.FACEBOOK_UNLOCK_APP_ICONS)
-                return
+            if (installSubsBenefitProviderHook(
+                    lp,
+                    modulePath,
+                    "fb_app_icons_provider_v1",
+                    Prefs.FACEBOOK_UNLOCK_APP_ICONS,
+                    "Facebook App Icons (benefit provider)",
+                )
+            ) {
+                hooked++
             }
+            installComponentManagerIconGuard(
+                lp,
+                modulePath,
+                "fb_cmp_guard_v1",
+                Prefs.FACEBOOK_UNLOCK_APP_ICONS,
+                "Facebook App Icons (update guard)",
+            ) { name -> name == FB_LAUNCHER || name.startsWith("$FB_LAUNCHER.") }
+
             XposedBridge.log("${Resolver.TAG}: Facebook unlock app icons hooked $hooked method(s)")
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: Facebook unlock app icons failed: $t")
@@ -206,17 +242,35 @@ object AppIconsUnlock {
                 out.distinctBy { it.descriptor }
             }
 
+            var hooked = 0
             if (methods.isNullOrEmpty()) {
-                PatchMonitor.reportFailure("Messenger: unlock app icons", Prefs.MESSENGER_UNLOCK_APP_ICONS)
-                return
+                PatchMonitor.reportFailure("Messenger App Icons (icon manager)", Prefs.MESSENGER_UNLOCK_APP_ICONS)
+            } else {
+                for (m in methods) {
+                    hookReturnTrueForIcon(m, Prefs.MESSENGER_UNLOCK_APP_ICONS, matchArg = false)
+                    XposedBridge.log("${Resolver.TAG}: MSGR app icon hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
+                    hooked++
+                }
             }
 
-            var hooked = 0
-            for (m in methods) {
-                hookReturnTrueForIcon(m, Prefs.MESSENGER_UNLOCK_APP_ICONS, matchArg = false)
-                XposedBridge.log("${Resolver.TAG}: MSGR app icon hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
+            if (installSubsBenefitProviderHook(
+                    lp,
+                    modulePath,
+                    "msgr_app_icons_provider_v1",
+                    Prefs.MESSENGER_UNLOCK_APP_ICONS,
+                    "Messenger App Icons (benefit provider)",
+                )
+            ) {
                 hooked++
             }
+            installComponentManagerIconGuard(
+                lp,
+                modulePath,
+                "msgr_cmp_guard_v1",
+                Prefs.MESSENGER_UNLOCK_APP_ICONS,
+                "Messenger App Icons (update guard)",
+            ) { name -> name == MSGR_DEFAULT_LAUNCHER || name.startsWith(MSGR_ALIAS_PREFIX) }
+
             XposedBridge.log("${Resolver.TAG}: Messenger unlock app icons hooked $hooked method(s)")
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: Messenger unlock app icons failed: $t")
@@ -226,8 +280,6 @@ object AppIconsUnlock {
 
     fun installInstagram(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
-
-        var totalHooked = 0
 
         // Hook 1: Master Benefit Checks (LX/05dX.A00(Enum, UserSession) and AuraAppIconPickerFragment checks)
         try {
@@ -306,13 +358,84 @@ object AppIconsUnlock {
                         }
                     }
                 }
-                totalHooked += benefitHooked
                 XposedBridge.log("${Resolver.TAG}: Instagram benefit checks hooked $benefitHooked method(s)")
+                if (benefitHooked == 0) {
+                    PatchMonitor.reportFailure("Instagram App Icons (benefit check)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+                }
             } else {
                 XposedBridge.log("${Resolver.TAG}: Instagram benefit checks not found")
+                PatchMonitor.reportFailure("Instagram App Icons (benefit check)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
             }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: Instagram benefit check hook failed: $t")
+            PatchMonitor.reportFailure("Instagram App Icons (benefit check)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+        }
+
+        // Hook 1b: SUBSBenefitDataProvider (String) -> boolean for CUSTOM_APP_ICON
+        installSubsBenefitProviderHook(
+            lp,
+            modulePath,
+            "ig_app_icons_provider_v1",
+            Prefs.INSTAGRAM_UNLOCK_APP_ICONS,
+            "Instagram App Icons (benefit provider)",
+        )
+
+        // Hook 1c: Block AuraAppIconSwitchManager rollback calls with entryPoint == "subscription_rollback"
+        try {
+            val rollbackMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "ig_app_icons_rollback_v1") { bridge ->
+                val out = mutableListOf<org.luckypray.dexkit.result.MethodData>()
+                val switchManagerClasses = bridge.findClass(
+                    FindClass.create().matcher(
+                        ClassMatcher.create().usingStrings("AuraAppIconSwitchManager")
+                    )
+                )
+                for (cls in switchManagerClasses) {
+                    val candidates = bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .declaredClass(cls.name)
+                                .returnType(Void.TYPE)
+                                .paramCount(5)
+                        )
+                    ).filter { md ->
+                        md.paramTypeNames.getOrNull(0) == "android.content.Context" &&
+                            md.paramTypeNames.getOrNull(2) == IG_USER_SESSION &&
+                            md.paramTypeNames.getOrNull(3) == "java.lang.String" &&
+                            md.paramTypeNames.getOrNull(4) == "boolean"
+                    }
+                    out.addAll(candidates)
+                }
+                out.distinctBy { it.descriptor }.ifEmpty { null }
+            }
+
+            if (!rollbackMethods.isNullOrEmpty()) {
+                var rollbackHooked = 0
+                for (m in rollbackMethods) {
+                    XposedBridge.hookMethod(
+                        m,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
+                                if (param.args.getOrNull(3) == IG_SUBSCRIPTION_ROLLBACK) {
+                                    param.result = null
+                                    XposedBridge.log("${Resolver.TAG}: skipped IG subscription_rollback via ${m.declaringClass.name}.${m.name}")
+                                }
+                            }
+                        },
+                    )
+                    XposedBridge.log("${Resolver.TAG}: IG rollback guard hook -> ${m.declaringClass.name}.${m.name}")
+                    rollbackHooked++
+                }
+                if (rollbackHooked == 0) {
+                    PatchMonitor.reportFailure("Instagram App Icons (rollback guard)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+                }
+            } else {
+                XposedBridge.log("${Resolver.TAG}: Instagram rollback guard not found")
+                PatchMonitor.reportFailure("Instagram App Icons (rollback guard)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: Instagram rollback guard hook failed: $t")
+            PatchMonitor.reportFailure("Instagram App Icons (rollback guard)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
         }
 
         // Hook 2: Intercept Launcher "Change icon" Shortcut (LX/0ffZ.A00(Activity, UserSession, String))
@@ -383,13 +506,17 @@ object AppIconsUnlock {
                     XposedBridge.log("${Resolver.TAG}: IG shortcut launcher hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
                     launcherHooked++
                 }
-                totalHooked += launcherHooked
                 XposedBridge.log("${Resolver.TAG}: Instagram launcher intercept hooked $launcherHooked method(s)")
+                if (launcherHooked == 0) {
+                    PatchMonitor.reportFailure("Instagram App Icons (launcher shortcut)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+                }
             } else {
                 XposedBridge.log("${Resolver.TAG}: Instagram launcher intercept not found")
+                PatchMonitor.reportFailure("Instagram App Icons (launcher shortcut)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
             }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: Instagram launcher intercept hook failed: $t")
+            PatchMonitor.reportFailure("Instagram App Icons (launcher shortcut)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
         }
 
         // Belt-and-suspenders fallback on Activity lifecycle (never clears intent.data!) + saved icon re-apply
@@ -582,17 +709,143 @@ object AppIconsUnlock {
                     XposedBridge.log("${Resolver.TAG}: IG Settings root overlay hook -> ${m.declaringClass.name}.${m.name}")
                     overlayHooked++
                 }
-                totalHooked += overlayHooked
                 XposedBridge.log("${Resolver.TAG}: Instagram Settings root overlay hooked $overlayHooked method(s)")
+                if (overlayHooked == 0) {
+                    PatchMonitor.reportFailure("Instagram App Icons (Settings overlay)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+                }
             } else {
                 XposedBridge.log("${Resolver.TAG}: Instagram Settings root overlay not found")
+                PatchMonitor.reportFailure("Instagram App Icons (Settings overlay)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
             }
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: Instagram Settings root overlay hook failed: $t")
+            PatchMonitor.reportFailure("Instagram App Icons (Settings overlay)", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
         }
 
-        if (totalHooked == 0) {
-            PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+        // Hook 4: Guard AppComponentManager from resetting MainTabActivity aliases on app updates
+        installComponentManagerIconGuard(
+            lp,
+            modulePath,
+            "ig_cmp_guard_v1",
+            Prefs.INSTAGRAM_UNLOCK_APP_ICONS,
+            "Instagram App Icons (update guard)",
+        ) { name -> name == IG_DEFAULT_ALIAS || name.startsWith("$IG_DEFAULT_ALIAS.") }
+    }
+
+    private fun installSubsBenefitProviderHook(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        cacheName: String,
+        prefKey: String,
+        label: String,
+    ): Boolean {
+        return try {
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, cacheName) { bridge ->
+                bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .paramTypes(String::class.java)
+                            .returnType(Boolean::class.javaPrimitiveType!!)
+                            .usingStrings(SUBS_BENEFIT_DATA_PROVIDER)
+                    )
+                ).distinctBy { it.descriptor }.ifEmpty { null }
+            }
+            if (methods.isNullOrEmpty()) {
+                XposedBridge.log("${Resolver.TAG}: $label not found")
+                PatchMonitor.reportFailure(label, prefKey)
+                return false
+            }
+            for (m in methods) {
+                hookReturnTrueForIcon(m, prefKey, matchArg = true)
+                XposedBridge.log("${Resolver.TAG}: $label hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
+            }
+            true
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: $label hook failed: $t")
+            PatchMonitor.reportFailure(label, prefKey)
+            false
+        }
+    }
+
+    private fun ensurePackageManagerGuarded(pmClass: Class<*>) {
+        if (!hookedPmClasses.add(pmClass)) return
+        try {
+            XposedHelpers.findAndHookMethod(
+                pmClass,
+                "setComponentEnabledSetting",
+                ComponentName::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if ((cmpManagerDepth.get() ?: 0) <= 0) return
+                        val prefKey = activeCmpGuardPrefKey ?: return
+                        if (!HookPrefs.enabled(prefKey)) return
+                        val matcher = activeCmpGuardMatcher ?: return
+                        val cn = param.args.getOrNull(0) as? ComponentName ?: return
+                        if (matcher(cn.className)) {
+                            param.result = null
+                            XposedBridge.log("${Resolver.TAG}: skipped AppComponentManager reset for ${cn.className}")
+                        }
+                    }
+                },
+            )
+            XposedBridge.log("${Resolver.TAG}: AppComponentManager PM guard hooked on ${pmClass.name}")
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: AppComponentManager PM guard failed on ${pmClass.name}: $t")
+        }
+    }
+
+    private fun installComponentManagerIconGuard(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        cacheName: String,
+        prefKey: String,
+        label: String,
+        isProtectedComponent: (String) -> Boolean,
+    ) {
+        activeCmpGuardPrefKey = prefKey
+        activeCmpGuardMatcher = isProtectedComponent
+        runCatching {
+            Class.forName("android.app.ApplicationPackageManager", false, lp.classLoader)
+        }.getOrNull()?.let(::ensurePackageManagerGuarded)
+        try {
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, cacheName) { bridge ->
+                bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create().usingStrings(CMP_MANAGER_PERSIST_KEY)
+                    )
+                ).distinctBy { it.descriptor }.ifEmpty { null }
+            }
+            if (methods.isNullOrEmpty()) {
+                XposedBridge.log("${Resolver.TAG}: $label not found")
+                PatchMonitor.reportFailure(label, prefKey)
+                return
+            }
+            for (m in methods) {
+                XposedBridge.hookMethod(
+                    m,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            for (arg in param.args) {
+                                if (arg is PackageManager) {
+                                    ensurePackageManagerGuarded(arg.javaClass)
+                                }
+                            }
+                            cmpManagerDepth.set((cmpManagerDepth.get() ?: 0) + 1)
+                        }
+
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            val next = (cmpManagerDepth.get() ?: 0) - 1
+                            cmpManagerDepth.set(if (next > 0) next else 0)
+                        }
+                    },
+                )
+                XposedBridge.log("${Resolver.TAG}: $label hook -> ${m.declaringClass.name}.${m.name}")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: $label hook failed: $t")
+            PatchMonitor.reportFailure(label, prefKey)
         }
     }
 
