@@ -305,6 +305,24 @@ object AppIconsUnlock {
             )
             XposedHelpers.findAndHookMethod(
                 Activity::class.java,
+                "onNewIntent",
+                Intent::class.java,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val act = param.thisObject as? Activity ?: return
+                        val intent = param.args.getOrNull(0) as? Intent ?: return
+                        if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
+                        if (intent.getBooleanExtra(IG_EXTRA_OPEN_PICKER, false)) {
+                            intent.removeExtra(IG_EXTRA_OPEN_PICKER)
+                            mainHandler.postDelayed({
+                                if (!act.isFinishing && !act.isDestroyed) showIgIconPickerDialog(act)
+                            }, 200L)
+                        }
+                    }
+                },
+            )
+            XposedHelpers.findAndHookMethod(
+                Activity::class.java,
                 "onPause",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
@@ -324,8 +342,8 @@ object AppIconsUnlock {
         try {
             val sm = act.getSystemService(ShortcutManager::class.java) ?: return
             val vi = Strings.isVietnamese(act)
-            val intent = Intent(Intent.ACTION_MAIN).apply {
-                setClassName(act.packageName, IG_MAIN_ACTIVITY)
+            val launchIntent = act.packageManager.getLaunchIntentForPackage(act.packageName) ?: return
+            val intent = Intent(launchIntent).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra(IG_EXTRA_OPEN_PICKER, true)
             }
@@ -337,6 +355,7 @@ object AppIconsUnlock {
                 .setIntent(intent)
                 .build()
             sm.addDynamicShortcuts(listOf(shortcut))
+            XposedBridge.log("${Resolver.TAG}: registered IG launcher shortcut via ${launchIntent.component}")
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: registerIgLauncherShortcut failed: $t")
         }
