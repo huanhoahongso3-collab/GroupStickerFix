@@ -4,19 +4,23 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.pm.ShortcutInfo
-import android.content.pm.ShortcutManager
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.Icon
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.Window
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -24,7 +28,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.lang.ref.WeakReference
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -64,25 +67,20 @@ object AppIconsUnlock {
     )
 
     private const val CUSTOM_APP_ICON = "CUSTOM_APP_ICON"
+    private const val IG_USER_SESSION = "com.instagram.common.session.UserSession"
     private const val IG_MAIN_ACTIVITY = "com.instagram.mainactivity.InstagramMainActivity"
     private const val IG_OVERLAY_TAG = "gsf_ig_icon_overlay"
     private const val IG_LOCAL_PREFS = "gsf_ig_app_icon"
-    private const val IG_SHORTCUT_ID = "gsf_change_app_icon"
-    private const val IG_EXTRA_OPEN_PICKER = "gsf_open_icon_picker"
-
-    private val SETTINGS_TITLES = setOf(
-        "settings and activity",
-        "cài đặt và hoạt động",
-    )
 
     @Volatile
     private var lastAppliedIgIcon: String? = null
 
     @Volatile
+    private var igDialogShownAt = 0L
+
+    @Volatile
     private var openPickerPendingAt = 0L
 
-    private var monitoredActivityRef: WeakReference<Activity>? = null
-    private var overlayCheckRunnable: Runnable? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun installFacebook(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
@@ -222,11 +220,32 @@ object AppIconsUnlock {
 
     fun installInstagram(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
+
+        var totalHooked = 0
+
+        // Hook 1: Master Benefit Checks (LX/05dX.A00(Enum, UserSession) and AuraAppIconPickerFragment checks)
         try {
-            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "ig_app_icons_v2") { bridge ->
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "ig_app_icons_v3") { bridge ->
                 val out = mutableListOf<org.luckypray.dexkit.result.MethodData>()
 
-                // Find AuraAppIconPickerFragment and its benefit-check callees
+                // A) From "custom_app_icon" + "os_app_shortcut" anchor (LX/00Ox.A00)
+                val routerMethods = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create().usingStrings("custom_app_icon", "os_app_shortcut")
+                    )
+                )
+                for (rm in routerMethods) {
+                    for (invoke in rm.invokes) {
+                        if (invoke.returnTypeName == "boolean" &&
+                            invoke.paramCount == 2 &&
+                            invoke.paramTypeNames.getOrNull(1) == IG_USER_SESSION
+                        ) {
+                            out.add(invoke)
+                        }
+                    }
+                }
+
+                // B) From AuraAppIconPickerFragment.onViewCreated
                 val pickerClasses = bridge.findClass(
                     FindClass.create().matcher(
                         ClassMatcher.create().usingStrings("AuraAppIconPickerFragment")
@@ -244,7 +263,7 @@ object AppIconsUnlock {
                     for (invoke in onViewCreated.invokes) {
                         if (invoke.returnTypeName == "boolean" &&
                             invoke.paramCount == 1 &&
-                            invoke.paramTypeNames.firstOrNull() == "com.instagram.common.session.UserSession"
+                            invoke.paramTypeNames.firstOrNull() == IG_USER_SESSION
                         ) {
                             out.add(invoke)
                         }
@@ -254,66 +273,132 @@ object AppIconsUnlock {
                 out.distinctBy { it.descriptor }
             }
 
-            if (methods.isNullOrEmpty()) {
-                PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
-                return
+            if (!methods.isNullOrEmpty()) {
+                var benefitHooked = 0
+                for (m in methods) {
+                    if (!Modifier.isStatic(m.modifiers)) continue
+                    when (m.parameterCount) {
+                        2 -> {
+                            XposedBridge.hookMethod(
+                                m,
+                                object : XC_MethodHook() {
+                                    override fun beforeHookedMethod(param: MethodHookParam) {
+                                        if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
+                                        if (isCustomAppIconEnum(param.args.getOrNull(0))) {
+                                            param.result = true
+                                        }
+                                    }
+                                },
+                            )
+                            XposedBridge.log("${Resolver.TAG}: IG benefit hook (2-arg) -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
+                            benefitHooked++
+                        }
+                        1 -> {
+                            hookReturnTrueForIcon(m, Prefs.INSTAGRAM_UNLOCK_APP_ICONS, matchArg = false)
+                            XposedBridge.log("${Resolver.TAG}: IG benefit hook (1-arg) -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
+                            benefitHooked++
+                        }
+                    }
+                }
+                totalHooked += benefitHooked
+                XposedBridge.log("${Resolver.TAG}: Instagram benefit checks hooked $benefitHooked method(s)")
+            } else {
+                XposedBridge.log("${Resolver.TAG}: Instagram benefit checks not found")
             }
-
-            var hooked = 0
-            for (m in methods) {
-                if (!Modifier.isStatic(m.modifiers)) continue
-                hookReturnTrueForIcon(m, Prefs.INSTAGRAM_UNLOCK_APP_ICONS, matchArg = false)
-                XposedBridge.log("${Resolver.TAG}: IG app icon hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
-                hooked++
-            }
-            if (hooked == 0) {
-                PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
-                return
-            }
-            XposedBridge.log("${Resolver.TAG}: Instagram unlock app icons hooked $hooked method(s)")
         } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: Instagram unlock app icons failed: $t")
-            PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+            XposedBridge.log("${Resolver.TAG}: Instagram benefit check hook failed: $t")
         }
 
-        // Apply remembered icon + show top-right overlay button only at root of "Settings and activity"
+        // Hook 2: Intercept Launcher "Change icon" Shortcut (LX/0ffZ.A00(Activity, UserSession, String))
+        try {
+            val launcherMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "ig_app_icons_launcher_v3") { bridge ->
+                val out = mutableListOf<org.luckypray.dexkit.result.MethodData>()
+
+                val routerMethods = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create().usingStrings("custom_app_icon", "os_app_shortcut")
+                    )
+                )
+                for (rm in routerMethods) {
+                    for (invoke in rm.invokes) {
+                        if (invoke.returnTypeName == "void" &&
+                            invoke.paramCount == 3 &&
+                            invoke.paramTypeNames == listOf("android.app.Activity", IG_USER_SESSION, "java.lang.String")
+                        ) {
+                            out.add(invoke)
+                        }
+                    }
+                }
+
+                if (out.isEmpty()) {
+                    val pickerCls = bridge.findClass(
+                        FindClass.create().matcher(
+                            ClassMatcher.create().usingStrings("AuraAppIconPickerFragment")
+                        )
+                    ).firstOrNull()
+                    if (pickerCls != null) {
+                        val fallback = bridge.findMethod(
+                            FindMethod.create().matcher(
+                                MethodMatcher.create()
+                                    .paramTypes(Activity::class.java.name, IG_USER_SESSION, String::class.java.name)
+                                    .returnType(Void.TYPE)
+                                    .addInvoke {
+                                        declaredClass(pickerCls.name)
+                                        name("<init>")
+                                    }
+                            )
+                        )
+                        out.addAll(fallback)
+                    }
+                }
+
+                out.distinctBy { it.descriptor }
+            }
+
+            if (!launcherMethods.isNullOrEmpty()) {
+                var launcherHooked = 0
+                for (m in launcherMethods) {
+                    XposedBridge.hookMethod(
+                        m,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
+                                val act = param.args.getOrNull(0) as? Activity ?: return
+                                openPickerPendingAt = 0L
+                                param.result = null
+                                mainHandler.post {
+                                    if (!act.isFinishing && !act.isDestroyed) {
+                                        showIgIconPickerDialog(act)
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    XposedBridge.log("${Resolver.TAG}: IG shortcut launcher hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
+                    launcherHooked++
+                }
+                totalHooked += launcherHooked
+                XposedBridge.log("${Resolver.TAG}: Instagram launcher intercept hooked $launcherHooked method(s)")
+            } else {
+                XposedBridge.log("${Resolver.TAG}: Instagram launcher intercept not found")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: Instagram launcher intercept hook failed: $t")
+        }
+
+        // Belt-and-suspenders fallback on Activity lifecycle (never clears intent.data!) + saved icon re-apply
         try {
             XposedHelpers.findAndHookMethod(
                 Activity::class.java,
-                "onResume",
+                "onCreate",
+                Bundle::class.java,
                 object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val act = param.thisObject as? Activity ?: return
+                    override fun beforeHookedMethod(param: MethodHookParam) {
                         if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
-
-                        // Capture shortcut tap even on transient URL handler activities
-                        val isCustomIconIntent = act.intent?.getBooleanExtra(IG_EXTRA_OPEN_PICKER, false) == true ||
-                            act.intent?.data?.host == "custom_app_icon"
-                        if (isCustomIconIntent) {
-                            act.intent?.removeExtra(IG_EXTRA_OPEN_PICKER)
-                            act.intent?.data = null
+                        val act = param.thisObject as? Activity ?: return
+                        if (act.intent?.data?.host == "custom_app_icon") {
                             openPickerPendingAt = System.currentTimeMillis()
                         }
-
-                        // Open dialog on the real main activity once the URL handler finishes
-                        if (openPickerPendingAt > 0L && System.currentTimeMillis() - openPickerPendingAt < 10_000L && !act.isFinishing && !act.isDestroyed && act.javaClass.name == IG_MAIN_ACTIVITY) {
-                            openPickerPendingAt = 0L
-                            mainHandler.postDelayed({
-                                if (!act.isFinishing && !act.isDestroyed) showIgIconPickerDialog(act)
-                            }, 250L)
-                        }
-
-                        // Re-apply saved icon + register launcher shortcut
-                        if (act.javaClass.name == IG_MAIN_ACTIVITY) {
-                            registerIgLauncherShortcut(act)
-                            val saved = act.getSharedPreferences(IG_LOCAL_PREFS, Context.MODE_PRIVATE)
-                                .getString(PREF_IG_SELECTED_ICON, "") ?: ""
-                            if (saved.isNotEmpty() && saved != lastAppliedIgIcon && IG_ICON_CHOICES.any { it.second == saved }) {
-                                applyIgIcon(act, saved)
-                            }
-                        }
-
-                        startOverlayMonitor(act)
                     }
                 },
             )
@@ -322,169 +407,285 @@ object AppIconsUnlock {
                 "onNewIntent",
                 Intent::class.java,
                 object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val act = param.thisObject as? Activity ?: return
-                        val intent = param.args.getOrNull(0) as? Intent ?: return
+                    override fun beforeHookedMethod(param: MethodHookParam) {
                         if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
-                        if (intent.getBooleanExtra(IG_EXTRA_OPEN_PICKER, false)) {
-                            intent.removeExtra(IG_EXTRA_OPEN_PICKER)
-                            mainHandler.postDelayed({
-                                if (!act.isFinishing && !act.isDestroyed) showIgIconPickerDialog(act)
-                            }, 200L)
+                        val intent = param.args.getOrNull(0) as? Intent ?: return
+                        if (intent.data?.host == "custom_app_icon") {
+                            openPickerPendingAt = System.currentTimeMillis()
                         }
                     }
                 },
             )
             XposedHelpers.findAndHookMethod(
                 Activity::class.java,
-                "onPause",
+                "onResume",
                 object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
+                    override fun afterHookedMethod(param: MethodHookParam) {
                         val act = param.thisObject as? Activity ?: return
-                        if (monitoredActivityRef?.get() === act) {
-                            stopOverlayMonitor()
+                        if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
+                        if (act.javaClass.name != IG_MAIN_ACTIVITY) return
+
+                        // Re-apply saved icon once per process if needed
+                        val saved = act.getSharedPreferences(IG_LOCAL_PREFS, Context.MODE_PRIVATE)
+                            .getString(PREF_IG_SELECTED_ICON, "") ?: ""
+                        if (saved.isNotEmpty() && saved != lastAppliedIgIcon && getActiveIgIcon(act) != saved &&
+                            IG_ICON_CHOICES.any { it.second == saved }
+                        ) {
+                            applyIgIcon(act, saved)
+                        }
+
+                        // Fallback if launcher method wasn't hooked
+                        val pending = openPickerPendingAt
+                        if (pending > 0L && System.currentTimeMillis() - pending < 8_000L) {
+                            mainHandler.postDelayed({
+                                if (act.isFinishing || act.isDestroyed) return@postDelayed
+                                if (System.currentTimeMillis() - igDialogShownAt > 1_500L) {
+                                    openPickerPendingAt = 0L
+                                    showIgIconPickerDialog(act)
+                                }
+                            }, 500L)
                         }
                     }
                 },
             )
         } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: Instagram icon overlay hook failed: $t")
+            XposedBridge.log("${Resolver.TAG}: Instagram fallback lifecycle hook failed: $t")
         }
-    }
 
-    private fun registerIgLauncherShortcut(act: Activity) {
+        // Hook 3: Top-Right "App Icon" Overlay ONLY at Root of "Settings and activity" (SettingsScreenFragment / LX/0UXt)
         try {
-            val sm = act.getSystemService(ShortcutManager::class.java) ?: return
-            val vi = Strings.isVietnamese(act)
-            val launchIntent = act.packageManager.getLaunchIntentForPackage(act.packageName) ?: return
-            val intent = Intent(launchIntent).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                putExtra(IG_EXTRA_OPEN_PICKER, true)
+            val settingsMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "ig_settings_root_v3") { bridge ->
+                val out = mutableListOf<org.luckypray.dexkit.result.MethodData>()
+                val settingsClasses = bridge.findClass(
+                    FindClass.create().matcher(
+                        ClassMatcher.create().usingStrings("screen_id", "new_settings_session")
+                    )
+                )
+                for (cls in settingsClasses) {
+                    val onCreateViews = bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .declaredClass(cls.name)
+                                .name("onCreateView")
+                                .paramTypes(
+                                    LayoutInflater::class.java,
+                                    ViewGroup::class.java,
+                                    Bundle::class.java,
+                                )
+                                .returnType(View::class.java)
+                        )
+                    )
+                    out.addAll(onCreateViews)
+                }
+                out.distinctBy { it.descriptor }
             }
-            val iconRes = act.applicationInfo.icon
-            val shortcut = ShortcutInfo.Builder(act, IG_SHORTCUT_ID)
-                .setShortLabel(Strings.pick(vi, "App Icon", "Đổi biểu tượng"))
-                .setLongLabel(Strings.pick(vi, "Change App Icon", "Đổi biểu tượng Instagram"))
-                .setIcon(if (iconRes != 0) Icon.createWithResource(act, iconRes) else Icon.createWithResource(act, android.R.drawable.ic_menu_gallery))
-                .setIntent(intent)
-                .build()
-            sm.addDynamicShortcuts(listOf(shortcut))
-            XposedBridge.log("${Resolver.TAG}: registered IG launcher shortcut via ${launchIntent.component}")
+
+            if (!settingsMethods.isNullOrEmpty()) {
+                var overlayHooked = 0
+                for (m in settingsMethods) {
+                    XposedBridge.hookMethod(
+                        m,
+                        object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
+                                val frag = param.thisObject ?: return
+                                val modName = runCatching {
+                                    XposedHelpers.callMethod(frag, "getModuleName") as? String
+                                }.getOrNull()
+                                val screenIdName = runCatching {
+                                    val args = XposedHelpers.callMethod(frag, "getArguments") as? Bundle
+                                    @Suppress("DEPRECATION")
+                                    (args?.getSerializable("screen_id") as? Enum<*>)?.name
+                                }.getOrNull()
+                                val isRoot = modName.equals("main_settings_screen", ignoreCase = true) ||
+                                    screenIdName == "MAIN_SETTINGS_SCREEN"
+                                if (!isRoot) return
+
+                                val origView = param.result as? View ?: return
+                                if (origView.findViewWithTag<View>(IG_OVERLAY_TAG) != null) return
+
+                                val ctx = origView.context ?: return
+                                val vi = Strings.isVietnamese(ctx)
+                                val dark = M3Ui.isDark(ctx, "system")
+                                val pal = M3Ui.palette(ctx, dark)
+                                fun px(v: Int) = M3Ui.px(ctx, v)
+
+                                val wrapper = FrameLayout(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    )
+                                }
+                                if (origView.parent != null) {
+                                    (origView.parent as? ViewGroup)?.removeView(origView)
+                                }
+                                wrapper.addView(
+                                    origView,
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ),
+                                )
+
+                                val statusBarH = ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
+                                    .takeIf { it > 0 }?.let { ctx.resources.getDimensionPixelSize(it) } ?: px(24)
+
+                                val btn = TextView(ctx).apply {
+                                    tag = IG_OVERLAY_TAG
+                                    text = Strings.pick(vi, "App Icon", "Biểu tượng")
+                                    textSize = 12.5f
+                                    setTypeface(typeface, Typeface.BOLD)
+                                    setPadding(px(14), px(7), px(14), px(7))
+                                    M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
+                                    elevation = px(10).toFloat()
+                                    setOnClickListener { v ->
+                                        val act = resolveActivity(frag, v) ?: return@setOnClickListener
+                                        showIgIconPickerDialog(act)
+                                    }
+                                    addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                                        override fun onViewAttachedToWindow(v: View) {
+                                            @Suppress("DEPRECATION")
+                                            val insetTop = v.rootWindowInsets?.systemWindowInsetTop ?: 0
+                                            if (insetTop > 0) {
+                                                val lp = v.layoutParams as? FrameLayout.LayoutParams ?: return
+                                                val targetTop = insetTop + px(8)
+                                                if (lp.topMargin != targetTop) {
+                                                    lp.topMargin = targetTop
+                                                    v.layoutParams = lp
+                                                }
+                                            }
+                                        }
+
+                                        override fun onViewDetachedFromWindow(v: View) {}
+                                    })
+                                }
+
+                                val lp = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    Gravity.TOP or Gravity.END,
+                                ).apply {
+                                    topMargin = statusBarH + px(8)
+                                    marginEnd = px(14)
+                                }
+                                wrapper.addView(btn, lp)
+                                param.result = wrapper
+                            }
+                        },
+                    )
+                    XposedBridge.log("${Resolver.TAG}: IG Settings root overlay hook -> ${m.declaringClass.name}.${m.name}")
+                    overlayHooked++
+                }
+                totalHooked += overlayHooked
+                XposedBridge.log("${Resolver.TAG}: Instagram Settings root overlay hooked $overlayHooked method(s)")
+            } else {
+                XposedBridge.log("${Resolver.TAG}: Instagram Settings root overlay not found")
+            }
         } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: registerIgLauncherShortcut failed: $t")
+            XposedBridge.log("${Resolver.TAG}: Instagram Settings root overlay hook failed: $t")
+        }
+
+        if (totalHooked == 0) {
+            PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
         }
     }
 
-    private fun startOverlayMonitor(act: Activity) {
-        stopOverlayMonitor()
-        monitoredActivityRef = WeakReference(act)
-        val runnable = object : Runnable {
-            override fun run() {
-                val target = monitoredActivityRef?.get() ?: return
-                if (target.isFinishing || target.isDestroyed) return
-                try {
-                    updateSettingsOverlay(target)
-                } catch (_: Throwable) {}
-                mainHandler.postDelayed(this, 500L)
+    private fun isCustomAppIconEnum(arg: Any?): Boolean {
+        if (arg == null) return false
+        if ((arg as? Enum<*>)?.name == CUSTOM_APP_ICON) return true
+        if (arg.toString() == CUSTOM_APP_ICON) return true
+        var cls: Class<*>? = arg.javaClass
+        while (cls != null && cls != Any::class.java && cls != Enum::class.java) {
+            for (f in cls.declaredFields) {
+                if (f.type == String::class.java) {
+                    val v = runCatching {
+                        f.isAccessible = true
+                        f.get(arg) as? String
+                    }.getOrNull()
+                    if (v == CUSTOM_APP_ICON) return true
+                }
             }
-        }
-        overlayCheckRunnable = runnable
-        mainHandler.postDelayed(runnable, 200L)
-    }
-
-    private fun stopOverlayMonitor() {
-        overlayCheckRunnable?.let { mainHandler.removeCallbacks(it) }
-        overlayCheckRunnable = null
-        monitoredActivityRef = null
-    }
-
-    private fun updateSettingsOverlay(act: Activity) {
-        val content = act.findViewById<ViewGroup>(android.R.id.content) ?: return
-        val enabled = HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
-        val atSettingsRoot = enabled && hasVisibleSettingsTitle(content)
-        val existing = content.findViewWithTag<View>(IG_OVERLAY_TAG)
-
-        if (!atSettingsRoot) {
-            if (existing != null) existing.visibility = View.GONE
-            return
-        }
-
-        if (existing != null) {
-            existing.visibility = View.VISIBLE
-            existing.bringToFront()
-            return
-        }
-
-        val vi = Strings.isVietnamese(act)
-        val dark = M3Ui.isDark(act, "system")
-        val pal = M3Ui.palette(act, dark)
-        fun px(v: Int) = M3Ui.px(act, v)
-
-        val btn = TextView(act).apply {
-            tag = IG_OVERLAY_TAG
-            text = Strings.pick(vi, "App Icon", "Biểu tượng")
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(px(14), px(7), px(14), px(7))
-            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
-            elevation = px(6).toFloat()
-            setOnClickListener { showIgIconPickerDialog(act) }
-        }
-        val statusBarH = act.resources.getIdentifier("status_bar_height", "dimen", "android")
-            .takeIf { it > 0 }?.let { act.resources.getDimensionPixelSize(it) } ?: px(24)
-        val lp = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END,
-        ).apply {
-            topMargin = statusBarH + px(8)
-            marginEnd = px(14)
-        }
-        content.addView(btn, lp)
-    }
-
-    private fun hasVisibleSettingsTitle(view: View): Boolean {
-        if (view.visibility != View.VISIBLE || view.alpha < 0.1f) return false
-        if (view.tag == IG_OVERLAY_TAG) return false
-        val maxY = view.resources.displayMetrics.heightPixels / 3
-        val cd = view.contentDescription?.toString()?.trim()?.lowercase()
-        if (cd != null && cd in SETTINGS_TITLES) {
-            val loc = IntArray(2)
-            view.getLocationOnScreen(loc)
-            if (loc[1] in 0..maxY) return true
-        }
-        if (view is TextView) {
-            val txt = view.text?.toString()?.trim()?.lowercase()
-            if (txt != null && txt in SETTINGS_TITLES) {
-                val loc = IntArray(2)
-                view.getLocationOnScreen(loc)
-                if (loc[1] in 0..maxY) return true
-            }
-        }
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                if (hasVisibleSettingsTitle(view.getChildAt(i))) return true
-            }
+            cls = cls.superclass
         }
         return false
+    }
+
+    private fun resolveActivity(frag: Any, view: View): Activity? {
+        runCatching { XposedHelpers.callMethod(frag, "getActivity") as? Activity }.getOrNull()?.let { return it }
+        var ctx: Context? = view.context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) return ctx
+            ctx = ctx.baseContext
+        }
+        return null
+    }
+
+    private fun loadAliasIconDrawable(act: Activity, alias: String): Drawable? {
+        val pm = act.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            PackageManager.MATCH_DISABLED_COMPONENTS
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_DISABLED_COMPONENTS
+        }
+        return runCatching {
+            val ai = pm.getActivityInfo(ComponentName(act.packageName, alias), flags)
+            ai.loadIcon(pm)
+        }.getOrElse {
+            runCatching { pm.getApplicationIcon(act.packageName) }.getOrNull()
+        }
+    }
+
+    private fun getActiveIgIcon(act: Activity): String {
+        val pm = act.packageManager
+        val pkg = act.packageName
+        for (i in 1 until IG_ICON_CHOICES.size) {
+            val alias = IG_ICON_CHOICES[i].second
+            val state = runCatching {
+                pm.getComponentEnabledSetting(ComponentName(pkg, alias))
+            }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+            if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return alias
+        }
+        return IG_ICON_CHOICES[0].second
     }
 
     private fun applyIgIcon(act: Activity, desired: String) {
         try {
             val pm = act.packageManager
             val pkg = act.packageName
-            pm.setComponentEnabledSetting(
-                ComponentName(pkg, desired),
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP,
-            )
+            val targetComp = ComponentName(pkg, desired)
+            if (pm.getComponentEnabledSetting(targetComp) != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                pm.setComponentEnabledSetting(
+                    targetComp,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
             for ((_, alias) in IG_ICON_CHOICES) {
                 if (alias != desired) {
-                    pm.setComponentEnabledSetting(
-                        ComponentName(pkg, alias),
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                        PackageManager.DONT_KILL_APP,
-                    )
+                    val comp = ComponentName(pkg, alias)
+                    if (pm.getComponentEnabledSetting(comp) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                        pm.setComponentEnabledSetting(
+                            comp,
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP,
+                        )
+                    }
+                }
+            }
+            // Disable any other MainTabActivity.* launcher aliases to prevent duplicate home screen icons
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+            val resolved = runCatching { pm.queryIntentActivities(launcherIntent, 0) }.getOrNull().orEmpty()
+            for (ri in resolved) {
+                val name = ri.activityInfo?.name ?: continue
+                if (name != desired && name.startsWith("com.instagram.android.activity.MainTabActivity.")) {
+                    runCatching {
+                        pm.setComponentEnabledSetting(
+                            ComponentName(pkg, name),
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP,
+                        )
+                    }
                 }
             }
             lastAppliedIgIcon = desired
@@ -499,14 +700,17 @@ object AppIconsUnlock {
     }
 
     private fun showIgIconPickerDialog(act: Activity) {
+        val now = System.currentTimeMillis()
+        if (now - igDialogShownAt < 800L) return
+        igDialogShownAt = now
+
         val vi = Strings.isVietnamese(act)
         val dark = M3Ui.isDark(act, "system")
         val pal = M3Ui.palette(act, dark)
         fun px(v: Int) = M3Ui.px(act, v)
         fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
 
-        val selectedAlias = act.getSharedPreferences(IG_LOCAL_PREFS, Context.MODE_PRIVATE)
-            .getString(PREF_IG_SELECTED_ICON, IG_ICON_CHOICES[0].second)
+        val selectedAlias = getActiveIgIcon(act)
 
         val dialog = Dialog(act)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -526,6 +730,7 @@ object AppIconsUnlock {
             setPadding(px(6), 0, px(6), px(12))
         })
 
+        val cornerRadiusPx = px(11).toFloat()
         val listCol = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         for ((idx, pair) in IG_ICON_CHOICES.withIndex()) {
             val (label, alias) = pair
@@ -554,13 +759,14 @@ object AppIconsUnlock {
 
             val iconView = ImageView(act).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                val drawable = runCatching {
-                    act.packageManager.getActivityIcon(ComponentName(act.packageName, alias))
-                }.getOrElse {
-                    runCatching { act.packageManager.getApplicationIcon(act.packageName) }.getOrNull()
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
+                    }
                 }
-                if (drawable != null) setImageDrawable(drawable)
-                layoutParams = LinearLayout.LayoutParams(px(40), px(40)).apply { marginEnd = px(14) }
+                clipToOutline = true
+                loadAliasIconDrawable(act, alias)?.let { setImageDrawable(it) }
+                layoutParams = LinearLayout.LayoutParams(px(44), px(44)).apply { marginEnd = px(14) }
             }
             row.addView(iconView)
 
