@@ -198,6 +198,43 @@ class SettingsActivity : Activity() {
                     setTextColor(pal.onSurfaceVariant)
                     setPadding(0, px(3), 0, 0)
                 })
+                val iconPickerLink = when (t.key) {
+                    Prefs.FACEBOOK_UNLOCK_APP_ICONS -> "fb://change_app_icon?entry_point=settings_bookmark"
+                    Prefs.MESSENGER_UNLOCK_APP_ICONS -> "fb-messenger://change_app_icon"
+                    Prefs.INSTAGRAM_UNLOCK_APP_ICONS -> "instagram://custom_app_icon"
+                    else -> null
+                }
+                if (iconPickerLink != null) {
+                    val openBtn = TextView(this).apply {
+                        text = tr("Open icon picker", "Mở bộ chọn biểu tượng")
+                        textSize = 12f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setPadding(px(12), px(6), px(12), px(6))
+                        M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply {
+                            topMargin = px(8)
+                        }
+                        setOnClickListener {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(iconPickerLink)).apply {
+                                    setPackage(t.targetPkg)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                            } catch (e: Throwable) {
+                                Toast.makeText(
+                                    this@SettingsActivity,
+                                    tr("Could not open icon picker: ${e.message}", "Không thể mở bộ chọn: ${e.message}"),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }
+                    texts.addView(openBtn)
+                }
                 val sw = M3Ui.createExpressiveSwitch(
                     ctx = this,
                     pal = pal,

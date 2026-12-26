@@ -58,15 +58,50 @@ object AppIconsUnlock {
                 out.distinctBy { it.descriptor }
             }
 
-            if (methods.isNullOrEmpty()) {
-                PatchMonitor.reportFailure("Facebook: unlock app icons", Prefs.FACEBOOK_UNLOCK_APP_ICONS)
-                return
+            // 3) Also hook ChangeAppIconFragment's benefitsListener (Set<String> -> void) so it never flips unlocked back to false
+            val listenerMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "fb_app_icons_listener") { bridge ->
+                bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .paramTypes(Set::class.java)
+                            .returnType(Void.TYPE)
+                            .usingStrings("fb_app_icon_selection_screen", CUSTOM_APP_ICON)
+                    )
+                )
             }
 
             var hooked = 0
-            for (m in methods) {
-                hookReturnTrueForIcon(m, Prefs.FACEBOOK_UNLOCK_APP_ICONS, matchArg = m.parameterCount == 1 && m.parameterTypes[0] == String::class.java)
-                hooked++
+            if (!methods.isNullOrEmpty()) {
+                for (m in methods) {
+                    val matchArg = m.parameterCount == 1 && m.parameterTypes[0] == String::class.java
+                    hookReturnTrueForIcon(m, Prefs.FACEBOOK_UNLOCK_APP_ICONS, matchArg = matchArg)
+                    XposedBridge.log("${Resolver.TAG}: FB app icon hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
+                    hooked++
+                }
+            }
+            if (!listenerMethods.isNullOrEmpty()) {
+                for (m in listenerMethods) {
+                    XposedBridge.hookMethod(
+                        m,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!HookPrefs.enabled(Prefs.FACEBOOK_UNLOCK_APP_ICONS)) return
+                                @Suppress("UNCHECKED_CAST")
+                                val orig = param.args.getOrNull(0) as? Set<String> ?: return
+                                if (!orig.contains(CUSTOM_APP_ICON)) {
+                                    param.args[0] = LinkedHashSet(orig).apply { add(CUSTOM_APP_ICON) }
+                                }
+                            }
+                        },
+                    )
+                    XposedBridge.log("${Resolver.TAG}: FB app icon listener hook -> ${m.declaringClass.name}.${m.name}")
+                    hooked++
+                }
+            }
+
+            if (hooked == 0) {
+                PatchMonitor.reportFailure("Facebook: unlock app icons", Prefs.FACEBOOK_UNLOCK_APP_ICONS)
+                return
             }
             XposedBridge.log("${Resolver.TAG}: Facebook unlock app icons hooked $hooked method(s)")
         } catch (t: Throwable) {
@@ -111,6 +146,7 @@ object AppIconsUnlock {
             var hooked = 0
             for (m in methods) {
                 hookReturnTrueForIcon(m, Prefs.MESSENGER_UNLOCK_APP_ICONS, matchArg = false)
+                XposedBridge.log("${Resolver.TAG}: MSGR app icon hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
                 hooked++
             }
             XposedBridge.log("${Resolver.TAG}: Messenger unlock app icons hooked $hooked method(s)")
@@ -163,6 +199,7 @@ object AppIconsUnlock {
             var hooked = 0
             for (m in methods) {
                 hookReturnTrueForIcon(m, Prefs.INSTAGRAM_UNLOCK_APP_ICONS, matchArg = false)
+                XposedBridge.log("${Resolver.TAG}: IG app icon hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
                 hooked++
             }
             XposedBridge.log("${Resolver.TAG}: Instagram unlock app icons hooked $hooked method(s)")
