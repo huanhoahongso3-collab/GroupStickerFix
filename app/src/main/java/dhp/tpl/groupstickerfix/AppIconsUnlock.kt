@@ -1,7 +1,12 @@
 package dhp.tpl.groupstickerfix
 
+import android.app.Activity
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import org.luckypray.dexkit.query.FindClass
 import org.luckypray.dexkit.query.FindMethod
@@ -18,8 +23,17 @@ import java.lang.reflect.Modifier
  */
 object AppIconsUnlock {
     const val PKG_FACEBOOK = "com.facebook.katana"
+    const val PREF_OPEN_IG_PICKER_AT = "open_ig_icon_picker_at"
 
     private const val CUSTOM_APP_ICON = "CUSTOM_APP_ICON"
+    private const val IG_USER_SESSION = "com.instagram.common.session.UserSession"
+    private const val IG_MAIN_ACTIVITY = "com.instagram.mainactivity.InstagramMainActivity"
+
+    @Volatile
+    private var lastHandledIgPickerAt = 0L
+
+    @Volatile
+    private var igLauncherMethod: Method? = null
 
     fun installFacebook(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (!HookPrefs.enabled(Prefs.FACEBOOK_UNLOCK_APP_ICONS)) return
@@ -207,10 +221,107 @@ object AppIconsUnlock {
                 return
             }
             XposedBridge.log("${Resolver.TAG}: Instagram unlock app icons hooked $hooked method(s)")
+
+            // Resolve the AuraAppIconPickerFragment launcher (Activity, UserSession, String) -> void
+            igLauncherMethod = Resolver.resolve(lp, modulePath, 1, "ig_app_icons_launcher") { bridge ->
+                val pickerCls = bridge.findClass(
+                    FindClass.create().matcher(
+                        ClassMatcher.create().usingStrings("AuraAppIconPickerFragment")
+                    )
+                ).firstOrNull() ?: return@resolve null
+
+                bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .paramTypes(Activity::class.java.name, IG_USER_SESSION, String::class.java.name)
+                            .returnType(Void.TYPE)
+                            .addInvoke {
+                                declaredClass(pickerCls.name)
+                                name("<init>")
+                            }
+                    )
+                )
+            }?.firstOrNull()
+
+            if (igLauncherMethod != null) {
+                XposedBridge.log("${Resolver.TAG}: IG icon picker launcher -> ${igLauncherMethod!!.declaringClass.name}.${igLauncherMethod!!.name}")
+            } else {
+                XposedBridge.log("${Resolver.TAG}: IG icon picker launcher not found")
+            }
+
+            // Listen for the "Open icon picker" signal from GroupStickerFix SettingsActivity
+            XposedHelpers.findAndHookMethod(
+                Activity::class.java,
+                "onResume",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val act = param.thisObject as? Activity ?: return
+                        if (act.javaClass.name != IG_MAIN_ACTIVITY) return
+                        val requestedAt = HookPrefs.long(PREF_OPEN_IG_PICKER_AT, 0L)
+                        if (requestedAt <= 0L || requestedAt <= lastHandledIgPickerAt) return
+                        if (System.currentTimeMillis() - requestedAt > 60_000L) return
+                        lastHandledIgPickerAt = requestedAt
+
+                        val launcher = igLauncherMethod ?: run {
+                            Toast.makeText(act, "GroupStickerFix: icon picker launcher not found", Toast.LENGTH_SHORT).show()
+                            return
+                        }
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            if (act.isFinishing || act.isDestroyed) return@postDelayed
+                            try {
+                                val session = findUserSession(act)
+                                if (session == null) {
+                                    XposedBridge.log("${Resolver.TAG}: could not resolve UserSession from ${act.javaClass.name}")
+                                    Toast.makeText(act, "GroupStickerFix: UserSession not ready", Toast.LENGTH_SHORT).show()
+                                    return@postDelayed
+                                }
+                                val target = if (Modifier.isStatic(launcher.modifiers)) {
+                                    null
+                                } else {
+                                    val singleton = launcher.declaringClass.declaredFields.firstOrNull {
+                                        Modifier.isStatic(it.modifiers) && it.type == launcher.declaringClass
+                                    }?.apply { isAccessible = true }?.get(null)
+                                    singleton ?: launcher.declaringClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+                                }
+                                launcher.isAccessible = true
+                                launcher.invoke(target, act, session, "settings")
+                                XposedBridge.log("${Resolver.TAG}: opened AuraAppIconPickerFragment")
+                            } catch (t: Throwable) {
+                                XposedBridge.log("${Resolver.TAG}: open AuraAppIconPickerFragment failed: $t")
+                                Toast.makeText(act, "GroupStickerFix: ${t.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        }, 450L)
+                    }
+                },
+            )
         } catch (t: Throwable) {
             XposedBridge.log("${Resolver.TAG}: Instagram unlock app icons failed: $t")
             PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
         }
+    }
+
+    private fun findUserSession(activity: Activity): Any? {
+        var cls: Class<*>? = activity.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (f in cls.declaredFields) {
+                if (f.type.name == IG_USER_SESSION) {
+                    return runCatching {
+                        f.isAccessible = true
+                        f.get(activity)
+                    }.getOrNull()
+                }
+            }
+            for (m in cls.declaredMethods) {
+                if (m.parameterCount == 0 && m.returnType.name == IG_USER_SESSION) {
+                    return runCatching {
+                        m.isAccessible = true
+                        m.invoke(activity)
+                    }.getOrNull()
+                }
+            }
+            cls = cls.superclass
+        }
+        return null
     }
 
     private fun hookReturnTrueForIcon(method: Method, prefKey: String, matchArg: Boolean) {

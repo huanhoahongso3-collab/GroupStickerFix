@@ -198,13 +198,7 @@ class SettingsActivity : Activity() {
                     setTextColor(pal.onSurfaceVariant)
                     setPadding(0, px(3), 0, 0)
                 })
-                val iconPickerLink = when (t.key) {
-                    Prefs.FACEBOOK_UNLOCK_APP_ICONS -> "fb://change_app_icon?entry_point=settings_bookmark"
-                    Prefs.MESSENGER_UNLOCK_APP_ICONS -> "fb-messenger://change_app_icon"
-                    Prefs.INSTAGRAM_UNLOCK_APP_ICONS -> "instagram://custom_app_icon"
-                    else -> null
-                }
-                if (iconPickerLink != null) {
+                if (t.key == Prefs.INSTAGRAM_UNLOCK_APP_ICONS) {
                     val openBtn = TextView(this).apply {
                         text = tr("Open icon picker", "Mở bộ chọn biểu tượng")
                         textSize = 12f
@@ -218,16 +212,19 @@ class SettingsActivity : Activity() {
                             topMargin = px(8)
                         }
                         setOnClickListener {
+                            prefs.edit().putLong(AppIconsUnlock.PREF_OPEN_IG_PICKER_AT, System.currentTimeMillis()).commit()
                             try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(iconPickerLink)).apply {
-                                    setPackage(t.targetPkg)
+                                val intent = packageManager.getLaunchIntentForPackage(Prefs.PKG_INSTAGRAM)?.apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                } ?: Intent(Intent.ACTION_VIEW, Uri.parse("instagram://custom_app_icon")).apply {
+                                    setPackage(Prefs.PKG_INSTAGRAM)
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 }
                                 startActivity(intent)
                             } catch (e: Throwable) {
                                 Toast.makeText(
                                     this@SettingsActivity,
-                                    tr("Could not open icon picker: ${e.message}", "Không thể mở bộ chọn: ${e.message}"),
+                                    tr("Could not open Instagram: ${e.message}", "Không thể mở Instagram: ${e.message}"),
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
