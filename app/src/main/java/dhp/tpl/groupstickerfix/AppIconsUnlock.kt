@@ -1,8 +1,26 @@
 package dhp.tpl.groupstickerfix
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.ComponentName
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.lang.ref.WeakReference
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -43,9 +61,20 @@ object AppIconsUnlock {
 
     private const val CUSTOM_APP_ICON = "CUSTOM_APP_ICON"
     private const val IG_MAIN_ACTIVITY = "com.instagram.mainactivity.InstagramMainActivity"
+    private const val IG_OVERLAY_TAG = "gsf_ig_icon_overlay"
+    private const val IG_LOCAL_PREFS = "gsf_ig_app_icon"
+
+    private val SETTINGS_TITLES = setOf(
+        "settings and activity",
+        "cài đặt và hoạt động",
+    )
 
     @Volatile
     private var lastAppliedIgIcon: String? = null
+
+    private var monitoredActivityRef: WeakReference<Activity>? = null
+    private var overlayCheckRunnable: Runnable? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun installFacebook(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (!HookPrefs.enabled(Prefs.FACEBOOK_UNLOCK_APP_ICONS)) return
@@ -238,7 +267,7 @@ object AppIconsUnlock {
             PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
         }
 
-        // Apply user-selected Instagram app icon from SettingsActivity dialog inside Instagram itself
+        // Apply remembered icon + show top-right overlay button only at root of "Settings and activity"
         try {
             XposedHelpers.findAndHookMethod(
                 Activity::class.java,
@@ -246,41 +275,269 @@ object AppIconsUnlock {
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val act = param.thisObject as? Activity ?: return
-                        if (act.javaClass.name != IG_MAIN_ACTIVITY) return
                         if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
-                        val desired = HookPrefs.string(PREF_IG_SELECTED_ICON, "")
-                        if (desired.isEmpty() || desired == lastAppliedIgIcon) return
-                        if (IG_ICON_CHOICES.none { it.second == desired }) return
 
-                        try {
-                            val pm = act.packageManager
-                            val pkg = act.packageName
-                            val targetComp = ComponentName(pkg, desired)
-                            pm.setComponentEnabledSetting(
-                                targetComp,
-                                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                                PackageManager.DONT_KILL_APP,
-                            )
-                            for ((_, alias) in IG_ICON_CHOICES) {
-                                if (alias != desired) {
-                                    pm.setComponentEnabledSetting(
-                                        ComponentName(pkg, alias),
-                                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                                        PackageManager.DONT_KILL_APP,
-                                    )
-                                }
+                        // Re-apply saved icon if chosen inside Instagram
+                        if (act.javaClass.name == IG_MAIN_ACTIVITY) {
+                            val saved = act.getSharedPreferences(IG_LOCAL_PREFS, Context.MODE_PRIVATE)
+                                .getString(PREF_IG_SELECTED_ICON, "") ?: ""
+                            if (saved.isNotEmpty() && saved != lastAppliedIgIcon && IG_ICON_CHOICES.any { it.second == saved }) {
+                                applyIgIcon(act, saved)
                             }
-                            lastAppliedIgIcon = desired
-                            XposedBridge.log("${Resolver.TAG}: applied Instagram icon -> $desired")
-                        } catch (t: Throwable) {
-                            XposedBridge.log("${Resolver.TAG}: apply Instagram icon failed: $t")
+                        }
+
+                        startOverlayMonitor(act)
+                    }
+                },
+            )
+            XposedHelpers.findAndHookMethod(
+                Activity::class.java,
+                "onPause",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val act = param.thisObject as? Activity ?: return
+                        if (monitoredActivityRef?.get() === act) {
+                            stopOverlayMonitor()
                         }
                     }
                 },
             )
         } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: Instagram icon apply hook failed: $t")
+            XposedBridge.log("${Resolver.TAG}: Instagram icon overlay hook failed: $t")
         }
+    }
+
+    private fun startOverlayMonitor(act: Activity) {
+        stopOverlayMonitor()
+        monitoredActivityRef = WeakReference(act)
+        val runnable = object : Runnable {
+            override fun run() {
+                val target = monitoredActivityRef?.get() ?: return
+                if (target.isFinishing || target.isDestroyed) return
+                try {
+                    updateSettingsOverlay(target)
+                } catch (_: Throwable) {}
+                mainHandler.postDelayed(this, 600L)
+            }
+        }
+        overlayCheckRunnable = runnable
+        mainHandler.postDelayed(runnable, 350L)
+    }
+
+    private fun stopOverlayMonitor() {
+        overlayCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        overlayCheckRunnable = null
+        monitoredActivityRef = null
+    }
+
+    private fun updateSettingsOverlay(act: Activity) {
+        val content = act.findViewById<ViewGroup>(android.R.id.content) ?: return
+        val enabled = HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+        val atSettingsRoot = enabled && hasVisibleSettingsTitle(content)
+        val existing = content.findViewWithTag<View>(IG_OVERLAY_TAG)
+
+        if (!atSettingsRoot) {
+            if (existing != null) existing.visibility = View.GONE
+            return
+        }
+
+        if (existing != null) {
+            existing.visibility = View.VISIBLE
+            existing.bringToFront()
+            return
+        }
+
+        val vi = Strings.isVietnamese(act)
+        val dark = M3Ui.isDark(act, "system")
+        val pal = M3Ui.palette(act, dark)
+        fun px(v: Int) = M3Ui.px(act, v)
+
+        val btn = TextView(act).apply {
+            tag = IG_OVERLAY_TAG
+            text = Strings.pick(vi, "App Icon", "Biểu tượng")
+            textSize = 12.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(px(14), px(7), px(14), px(7))
+            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
+            elevation = px(6).toFloat()
+            setOnClickListener { showIgIconPickerDialog(act) }
+        }
+        val statusBarH = act.resources.getIdentifier("status_bar_height", "dimen", "android")
+            .takeIf { it > 0 }?.let { act.resources.getDimensionPixelSize(it) } ?: px(24)
+        val lp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END,
+        ).apply {
+            topMargin = statusBarH + px(8)
+            marginEnd = px(14)
+        }
+        content.addView(btn, lp)
+    }
+
+    private fun hasVisibleSettingsTitle(view: View): Boolean {
+        if (view.visibility != View.VISIBLE || view.alpha < 0.1f) return false
+        if (view.tag == IG_OVERLAY_TAG) return false
+        if (view is TextView) {
+            val txt = view.text?.toString()?.trim()?.lowercase()
+            if (txt != null && txt in SETTINGS_TITLES) {
+                val loc = IntArray(2)
+                view.getLocationOnScreen(loc)
+                // Only match top action bar title
+                if (loc[1] in 0..(view.resources.displayMetrics.heightPixels / 5)) return true
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                if (hasVisibleSettingsTitle(view.getChildAt(i))) return true
+            }
+        }
+        return false
+    }
+
+    private fun applyIgIcon(act: Activity, desired: String) {
+        try {
+            val pm = act.packageManager
+            val pkg = act.packageName
+            pm.setComponentEnabledSetting(
+                ComponentName(pkg, desired),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+            for ((_, alias) in IG_ICON_CHOICES) {
+                if (alias != desired) {
+                    pm.setComponentEnabledSetting(
+                        ComponentName(pkg, alias),
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP,
+                    )
+                }
+            }
+            lastAppliedIgIcon = desired
+            act.getSharedPreferences(IG_LOCAL_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_IG_SELECTED_ICON, desired)
+                .apply()
+            XposedBridge.log("${Resolver.TAG}: applied Instagram icon -> $desired")
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: apply Instagram icon failed: $t")
+        }
+    }
+
+    private fun showIgIconPickerDialog(act: Activity) {
+        val vi = Strings.isVietnamese(act)
+        val dark = M3Ui.isDark(act, "system")
+        val pal = M3Ui.palette(act, dark)
+        fun px(v: Int) = M3Ui.px(act, v)
+        fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
+
+        val selectedAlias = act.getSharedPreferences(IG_LOCAL_PREFS, Context.MODE_PRIVATE)
+            .getString(PREF_IG_SELECTED_ICON, IG_ICON_CHOICES[0].second)
+
+        val dialog = Dialog(act)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val card = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(28).toFloat())
+            setPadding(px(18), px(20), px(18), px(14))
+        }
+
+        card.addView(TextView(act).apply {
+            text = tr("Instagram app icon", "Biểu tượng Instagram")
+            textSize = 20f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            setPadding(px(6), 0, px(6), px(12))
+        })
+
+        val listCol = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        for ((idx, pair) in IG_ICON_CHOICES.withIndex()) {
+            val (label, alias) = pair
+            val isSelected = alias == selectedAlias
+            val row = LinearLayout(act).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(12), px(10), px(14), px(10))
+                background = M3Ui.segmentedItemBg(
+                    act,
+                    idx,
+                    IG_ICON_CHOICES.size,
+                    if (isSelected) pal.primaryContainer else pal.surfaceContainer,
+                    pal.ripple,
+                )
+                setOnClickListener {
+                    dialog.dismiss()
+                    applyIgIcon(act, alias)
+                    Toast.makeText(
+                        act,
+                        tr("App icon set to $label", "Đã đổi biểu tượng thành $label"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+
+            val iconView = ImageView(act).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                val drawable = runCatching {
+                    act.packageManager.getActivityIcon(ComponentName(act.packageName, alias))
+                }.getOrElse {
+                    runCatching { act.packageManager.getApplicationIcon(act.packageName) }.getOrNull()
+                }
+                if (drawable != null) setImageDrawable(drawable)
+                layoutParams = LinearLayout.LayoutParams(px(40), px(40)).apply { marginEnd = px(14) }
+            }
+            row.addView(iconView)
+
+            row.addView(TextView(act).apply {
+                text = label
+                textSize = 15.5f
+                setTypeface(typeface, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (isSelected) pal.onPrimaryContainer else pal.onSurface)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+
+            if (isSelected) {
+                row.addView(TextView(act).apply {
+                    text = "✓"
+                    textSize = 16f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(pal.onPrimaryContainer)
+                })
+            }
+
+            listCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (idx < IG_ICON_CHOICES.lastIndex) bottomMargin = px(3)
+            })
+        }
+
+        card.addView(ScrollView(act).apply {
+            isVerticalScrollBarEnabled = false
+            addView(listCol)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (act.resources.displayMetrics.heightPixels * 0.55f).toInt(),
+            )
+        })
+
+        card.addView(TextView(act).apply {
+            text = tr("Close", "Đóng")
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(pal.primary)
+            setPadding(px(16), px(12), px(16), px(6))
+            gravity = Gravity.END
+            setOnClickListener { dialog.dismiss() }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        })
+
+        dialog.setContentView(card)
+        dialog.show()
+        dialog.window?.setLayout(
+            (act.resources.displayMetrics.widthPixels * 0.9f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
     }
 
     private fun hookReturnTrueForIcon(method: Method, prefKey: String, matchArg: Boolean) {
