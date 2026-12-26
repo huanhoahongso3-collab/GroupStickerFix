@@ -4,10 +4,14 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Icon
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -63,6 +67,8 @@ object AppIconsUnlock {
     private const val IG_MAIN_ACTIVITY = "com.instagram.mainactivity.InstagramMainActivity"
     private const val IG_OVERLAY_TAG = "gsf_ig_icon_overlay"
     private const val IG_LOCAL_PREFS = "gsf_ig_app_icon"
+    private const val IG_SHORTCUT_ID = "gsf_change_app_icon"
+    private const val IG_EXTRA_OPEN_PICKER = "gsf_open_icon_picker"
 
     private val SETTINGS_TITLES = setOf(
         "settings and activity",
@@ -277,12 +283,19 @@ object AppIconsUnlock {
                         val act = param.thisObject as? Activity ?: return
                         if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
 
-                        // Re-apply saved icon if chosen inside Instagram
+                        // Re-apply saved icon + register launcher shortcut + handle shortcut tap
                         if (act.javaClass.name == IG_MAIN_ACTIVITY) {
+                            registerIgLauncherShortcut(act)
                             val saved = act.getSharedPreferences(IG_LOCAL_PREFS, Context.MODE_PRIVATE)
                                 .getString(PREF_IG_SELECTED_ICON, "") ?: ""
                             if (saved.isNotEmpty() && saved != lastAppliedIgIcon && IG_ICON_CHOICES.any { it.second == saved }) {
                                 applyIgIcon(act, saved)
+                            }
+                            if (act.intent?.getBooleanExtra(IG_EXTRA_OPEN_PICKER, false) == true) {
+                                act.intent?.removeExtra(IG_EXTRA_OPEN_PICKER)
+                                mainHandler.postDelayed({
+                                    if (!act.isFinishing && !act.isDestroyed) showIgIconPickerDialog(act)
+                                }, 250L)
                             }
                         }
 
@@ -307,6 +320,28 @@ object AppIconsUnlock {
         }
     }
 
+    private fun registerIgLauncherShortcut(act: Activity) {
+        try {
+            val sm = act.getSystemService(ShortcutManager::class.java) ?: return
+            val vi = Strings.isVietnamese(act)
+            val intent = Intent(Intent.ACTION_MAIN).apply {
+                setClassName(act.packageName, IG_MAIN_ACTIVITY)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(IG_EXTRA_OPEN_PICKER, true)
+            }
+            val iconRes = act.applicationInfo.icon
+            val shortcut = ShortcutInfo.Builder(act, IG_SHORTCUT_ID)
+                .setShortLabel(Strings.pick(vi, "App Icon", "Đổi biểu tượng"))
+                .setLongLabel(Strings.pick(vi, "Change App Icon", "Đổi biểu tượng Instagram"))
+                .setIcon(if (iconRes != 0) Icon.createWithResource(act, iconRes) else Icon.createWithResource(act, android.R.drawable.ic_menu_gallery))
+                .setIntent(intent)
+                .build()
+            sm.addDynamicShortcuts(listOf(shortcut))
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: registerIgLauncherShortcut failed: $t")
+        }
+    }
+
     private fun startOverlayMonitor(act: Activity) {
         stopOverlayMonitor()
         monitoredActivityRef = WeakReference(act)
@@ -317,11 +352,11 @@ object AppIconsUnlock {
                 try {
                     updateSettingsOverlay(target)
                 } catch (_: Throwable) {}
-                mainHandler.postDelayed(this, 600L)
+                mainHandler.postDelayed(this, 500L)
             }
         }
         overlayCheckRunnable = runnable
-        mainHandler.postDelayed(runnable, 350L)
+        mainHandler.postDelayed(runnable, 200L)
     }
 
     private fun stopOverlayMonitor() {
@@ -378,13 +413,19 @@ object AppIconsUnlock {
     private fun hasVisibleSettingsTitle(view: View): Boolean {
         if (view.visibility != View.VISIBLE || view.alpha < 0.1f) return false
         if (view.tag == IG_OVERLAY_TAG) return false
+        val maxY = view.resources.displayMetrics.heightPixels / 3
+        val cd = view.contentDescription?.toString()?.trim()?.lowercase()
+        if (cd != null && cd in SETTINGS_TITLES) {
+            val loc = IntArray(2)
+            view.getLocationOnScreen(loc)
+            if (loc[1] in 0..maxY) return true
+        }
         if (view is TextView) {
             val txt = view.text?.toString()?.trim()?.lowercase()
             if (txt != null && txt in SETTINGS_TITLES) {
                 val loc = IntArray(2)
                 view.getLocationOnScreen(loc)
-                // Only match top action bar title
-                if (loc[1] in 0..(view.resources.displayMetrics.heightPixels / 5)) return true
+                if (loc[1] in 0..maxY) return true
             }
         }
         if (view is ViewGroup) {
