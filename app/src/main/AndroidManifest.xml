@@ -23,7 +23,7 @@
         </activity>
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription"
-            android:value="Stickers in groups, all images in the gallery, and multi-select Google Photos for Messenger and Zalo" />
+            android:value="Unlock app icons, Instants download/upload/vault, View-Once &amp; Notes download, group stickers, native photo picker, and Zalo tweaks for Facebook, Messenger, Instagram, and Zalo" />
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposedsharedprefs" android:value="true" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
