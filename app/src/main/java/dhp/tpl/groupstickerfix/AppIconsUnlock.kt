@@ -159,7 +159,7 @@ object AppIconsUnlock {
     fun installInstagram(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
         try {
-            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "ig_app_icons") { bridge ->
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "ig_app_icons_v2") { bridge ->
                 val out = mutableListOf<org.luckypray.dexkit.result.MethodData>()
 
                 // Find AuraAppIconPickerFragment and its benefit-check callees
@@ -178,11 +178,10 @@ object AppIconsUnlock {
                     ).firstOrNull() ?: continue
 
                     for (invoke in onViewCreated.invokes) {
-                        val isStaticBool = Modifier.isStatic(invoke.modifiers) &&
-                            invoke.returnTypeName == "boolean" &&
+                        if (invoke.returnTypeName == "boolean" &&
                             invoke.paramCount == 1 &&
                             invoke.paramTypeNames.firstOrNull() == "com.instagram.common.session.UserSession"
-                        if (isStaticBool) {
+                        ) {
                             out.add(invoke)
                         }
                     }
@@ -198,9 +197,14 @@ object AppIconsUnlock {
 
             var hooked = 0
             for (m in methods) {
+                if (!Modifier.isStatic(m.modifiers)) continue
                 hookReturnTrueForIcon(m, Prefs.INSTAGRAM_UNLOCK_APP_ICONS, matchArg = false)
                 XposedBridge.log("${Resolver.TAG}: IG app icon hook -> ${m.declaringClass.name}.${m.name}(${m.parameterTypes.joinToString { it.simpleName }})")
                 hooked++
+            }
+            if (hooked == 0) {
+                PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+                return
             }
             XposedBridge.log("${Resolver.TAG}: Instagram unlock app icons hooked $hooked method(s)")
         } catch (t: Throwable) {
