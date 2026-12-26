@@ -78,6 +78,9 @@ object AppIconsUnlock {
     @Volatile
     private var lastAppliedIgIcon: String? = null
 
+    @Volatile
+    private var openPickerPendingAt = 0L
+
     private var monitoredActivityRef: WeakReference<Activity>? = null
     private var overlayCheckRunnable: Runnable? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -283,15 +286,21 @@ object AppIconsUnlock {
                         val act = param.thisObject as? Activity ?: return
                         if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
 
-                        // Handle shortcut tap (either our extra or Instagram's built-in "Change icon" shortcut)
+                        // Capture shortcut tap even on transient URL handler activities
                         val isCustomIconIntent = act.intent?.getBooleanExtra(IG_EXTRA_OPEN_PICKER, false) == true ||
                             act.intent?.data?.host == "custom_app_icon"
                         if (isCustomIconIntent) {
                             act.intent?.removeExtra(IG_EXTRA_OPEN_PICKER)
                             act.intent?.data = null
+                            openPickerPendingAt = System.currentTimeMillis()
+                        }
+
+                        // Open dialog on the real main activity once the URL handler finishes
+                        if (openPickerPendingAt > 0L && System.currentTimeMillis() - openPickerPendingAt < 10_000L && !act.isFinishing && !act.isDestroyed && act.javaClass.name == IG_MAIN_ACTIVITY) {
+                            openPickerPendingAt = 0L
                             mainHandler.postDelayed({
                                 if (!act.isFinishing && !act.isDestroyed) showIgIconPickerDialog(act)
-                            }, 200L)
+                            }, 250L)
                         }
 
                         // Re-apply saved icon + register launcher shortcut
