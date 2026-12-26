@@ -1,9 +1,8 @@
 package dhp.tpl.groupstickerfix
 
 import android.app.Activity
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -23,17 +22,30 @@ import java.lang.reflect.Modifier
  */
 object AppIconsUnlock {
     const val PKG_FACEBOOK = "com.facebook.katana"
-    const val PREF_OPEN_IG_PICKER_AT = "open_ig_icon_picker_at"
+    const val PREF_IG_SELECTED_ICON = "ig_selected_app_icon"
+
+    val IG_ICON_CHOICES: List<Pair<String, String>> = listOf(
+        "Default" to "com.instagram.android.activity.MainTabActivity",
+        "K-Pop" to "com.instagram.android.activity.MainTabActivity.kpop",
+        "Floral" to "com.instagram.android.activity.MainTabActivity.floral",
+        "Fire" to "com.instagram.android.activity.MainTabActivity.flame",
+        "Slime" to "com.instagram.android.activity.MainTabActivity.slime",
+        "Neon" to "com.instagram.android.activity.MainTabActivity.neon",
+        "Metal" to "com.instagram.android.activity.MainTabActivity.metal",
+        "Haruko" to "com.instagram.android.activity.MainTabActivity.haruko",
+        "Felipe" to "com.instagram.android.activity.MainTabActivity.felipe",
+        "Humberto" to "com.instagram.android.activity.MainTabActivity.humberto",
+        "Zipeng" to "com.instagram.android.activity.MainTabActivity.zipeng",
+        "Uzo" to "com.instagram.android.activity.MainTabActivity.uzo",
+        "Ricky" to "com.instagram.android.activity.MainTabActivity.ricky",
+        "Throwback" to "com.instagram.android.activity.MainTabActivity.throwback",
+    )
 
     private const val CUSTOM_APP_ICON = "CUSTOM_APP_ICON"
-    private const val IG_USER_SESSION = "com.instagram.common.session.UserSession"
     private const val IG_MAIN_ACTIVITY = "com.instagram.mainactivity.InstagramMainActivity"
 
     @Volatile
-    private var lastHandledIgPickerAt = 0L
-
-    @Volatile
-    private var igLauncherMethod: Method? = null
+    private var lastAppliedIgIcon: String? = null
 
     fun installFacebook(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (!HookPrefs.enabled(Prefs.FACEBOOK_UNLOCK_APP_ICONS)) return
@@ -221,35 +233,13 @@ object AppIconsUnlock {
                 return
             }
             XposedBridge.log("${Resolver.TAG}: Instagram unlock app icons hooked $hooked method(s)")
+        } catch (t: Throwable) {
+            XposedBridge.log("${Resolver.TAG}: Instagram unlock app icons failed: $t")
+            PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+        }
 
-            // Resolve the AuraAppIconPickerFragment launcher (Activity, UserSession, String) -> void
-            igLauncherMethod = Resolver.resolve(lp, modulePath, 1, "ig_app_icons_launcher") { bridge ->
-                val pickerCls = bridge.findClass(
-                    FindClass.create().matcher(
-                        ClassMatcher.create().usingStrings("AuraAppIconPickerFragment")
-                    )
-                ).firstOrNull() ?: return@resolve null
-
-                bridge.findMethod(
-                    FindMethod.create().matcher(
-                        MethodMatcher.create()
-                            .paramTypes(Activity::class.java.name, IG_USER_SESSION, String::class.java.name)
-                            .returnType(Void.TYPE)
-                            .addInvoke {
-                                declaredClass(pickerCls.name)
-                                name("<init>")
-                            }
-                    )
-                )
-            }?.firstOrNull()
-
-            if (igLauncherMethod != null) {
-                XposedBridge.log("${Resolver.TAG}: IG icon picker launcher -> ${igLauncherMethod!!.declaringClass.name}.${igLauncherMethod!!.name}")
-            } else {
-                XposedBridge.log("${Resolver.TAG}: IG icon picker launcher not found")
-            }
-
-            // Listen for the "Open icon picker" signal from GroupStickerFix SettingsActivity
+        // Apply user-selected Instagram app icon from SettingsActivity dialog inside Instagram itself
+        try {
             XposedHelpers.findAndHookMethod(
                 Activity::class.java,
                 "onResume",
@@ -257,71 +247,40 @@ object AppIconsUnlock {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val act = param.thisObject as? Activity ?: return
                         if (act.javaClass.name != IG_MAIN_ACTIVITY) return
-                        val requestedAt = HookPrefs.long(PREF_OPEN_IG_PICKER_AT, 0L)
-                        if (requestedAt <= 0L || requestedAt <= lastHandledIgPickerAt) return
-                        if (System.currentTimeMillis() - requestedAt > 60_000L) return
-                        lastHandledIgPickerAt = requestedAt
+                        if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
+                        val desired = HookPrefs.string(PREF_IG_SELECTED_ICON, "")
+                        if (desired.isEmpty() || desired == lastAppliedIgIcon) return
+                        if (IG_ICON_CHOICES.none { it.second == desired }) return
 
-                        val launcher = igLauncherMethod ?: run {
-                            Toast.makeText(act, "GroupStickerFix: icon picker launcher not found", Toast.LENGTH_SHORT).show()
-                            return
-                        }
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            if (act.isFinishing || act.isDestroyed) return@postDelayed
-                            try {
-                                val session = findUserSession(act)
-                                if (session == null) {
-                                    XposedBridge.log("${Resolver.TAG}: could not resolve UserSession from ${act.javaClass.name}")
-                                    Toast.makeText(act, "GroupStickerFix: UserSession not ready", Toast.LENGTH_SHORT).show()
-                                    return@postDelayed
+                        try {
+                            val pm = act.packageManager
+                            val pkg = act.packageName
+                            val targetComp = ComponentName(pkg, desired)
+                            pm.setComponentEnabledSetting(
+                                targetComp,
+                                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                                PackageManager.DONT_KILL_APP,
+                            )
+                            for ((_, alias) in IG_ICON_CHOICES) {
+                                if (alias != desired) {
+                                    pm.setComponentEnabledSetting(
+                                        ComponentName(pkg, alias),
+                                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                                        PackageManager.DONT_KILL_APP,
+                                    )
                                 }
-                                val target = if (Modifier.isStatic(launcher.modifiers)) {
-                                    null
-                                } else {
-                                    val singleton = launcher.declaringClass.declaredFields.firstOrNull {
-                                        Modifier.isStatic(it.modifiers) && it.type == launcher.declaringClass
-                                    }?.apply { isAccessible = true }?.get(null)
-                                    singleton ?: launcher.declaringClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
-                                }
-                                launcher.isAccessible = true
-                                launcher.invoke(target, act, session, "settings")
-                                XposedBridge.log("${Resolver.TAG}: opened AuraAppIconPickerFragment")
-                            } catch (t: Throwable) {
-                                XposedBridge.log("${Resolver.TAG}: open AuraAppIconPickerFragment failed: $t")
-                                Toast.makeText(act, "GroupStickerFix: ${t.message}", Toast.LENGTH_SHORT).show()
                             }
-                        }, 450L)
+                            lastAppliedIgIcon = desired
+                            XposedBridge.log("${Resolver.TAG}: applied Instagram icon -> $desired")
+                        } catch (t: Throwable) {
+                            XposedBridge.log("${Resolver.TAG}: apply Instagram icon failed: $t")
+                        }
                     }
                 },
             )
         } catch (t: Throwable) {
-            XposedBridge.log("${Resolver.TAG}: Instagram unlock app icons failed: $t")
-            PatchMonitor.reportFailure("Instagram: unlock app icons", Prefs.INSTAGRAM_UNLOCK_APP_ICONS)
+            XposedBridge.log("${Resolver.TAG}: Instagram icon apply hook failed: $t")
         }
-    }
-
-    private fun findUserSession(activity: Activity): Any? {
-        var cls: Class<*>? = activity.javaClass
-        while (cls != null && cls != Any::class.java) {
-            for (f in cls.declaredFields) {
-                if (f.type.name == IG_USER_SESSION) {
-                    return runCatching {
-                        f.isAccessible = true
-                        f.get(activity)
-                    }.getOrNull()
-                }
-            }
-            for (m in cls.declaredMethods) {
-                if (m.parameterCount == 0 && m.returnType.name == IG_USER_SESSION) {
-                    return runCatching {
-                        m.isAccessible = true
-                        m.invoke(activity)
-                    }.getOrNull()
-                }
-            }
-            cls = cls.superclass
-        }
-        return null
     }
 
     private fun hookReturnTrueForIcon(method: Method, prefKey: String, matchArg: Boolean) {

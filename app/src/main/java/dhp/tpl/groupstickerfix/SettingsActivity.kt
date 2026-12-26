@@ -199,8 +199,11 @@ class SettingsActivity : Activity() {
                     setPadding(0, px(3), 0, 0)
                 })
                 if (t.key == Prefs.INSTAGRAM_UNLOCK_APP_ICONS) {
+                    val choices = AppIconsUnlock.IG_ICON_CHOICES
+                    val currentAlias = prefs.getString(AppIconsUnlock.PREF_IG_SELECTED_ICON, choices[0].second)
+                    val currentLabel = choices.firstOrNull { it.second == currentAlias }?.first ?: choices[0].first
                     val openBtn = TextView(this).apply {
-                        text = tr("Open icon picker", "Mở bộ chọn biểu tượng")
+                        text = "${tr("App icon", "Biểu tượng")}: $currentLabel ▾"
                         textSize = 12f
                         setTypeface(typeface, Typeface.BOLD)
                         setPadding(px(12), px(6), px(12), px(6))
@@ -212,22 +215,25 @@ class SettingsActivity : Activity() {
                             topMargin = px(8)
                         }
                         setOnClickListener {
-                            prefs.edit().putLong(AppIconsUnlock.PREF_OPEN_IG_PICKER_AT, System.currentTimeMillis()).commit()
-                            try {
-                                val intent = packageManager.getLaunchIntentForPackage(Prefs.PKG_INSTAGRAM)?.apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                } ?: Intent(Intent.ACTION_VIEW, Uri.parse("instagram://custom_app_icon")).apply {
-                                    setPackage(Prefs.PKG_INSTAGRAM)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                startActivity(intent)
-                            } catch (e: Throwable) {
-                                Toast.makeText(
-                                    this@SettingsActivity,
-                                    tr("Could not open Instagram: ${e.message}", "Không thể mở Instagram: ${e.message}"),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
+                            val selectedAlias = prefs.getString(AppIconsUnlock.PREF_IG_SELECTED_ICON, choices[0].second)
+                            val idx = choices.indexOfFirst { it.second == selectedAlias }.coerceAtLeast(0)
+                            M3Ui.showExpressiveChoiceDialog(
+                                ctx = this@SettingsActivity,
+                                title = tr("Instagram app icon", "Biểu tượng Instagram"),
+                                items = choices.map { it.first },
+                                selectedIndex = idx,
+                                onSelect = { which ->
+                                    val (label, alias) = choices[which]
+                                    prefs.edit().putString(AppIconsUnlock.PREF_IG_SELECTED_ICON, alias).commit()
+                                    text = "${tr("App icon", "Biểu tượng")}: $label ▾"
+                                    Toast.makeText(
+                                        this@SettingsActivity,
+                                        tr("Saved! Reopen Instagram to apply $label icon.", "Đã lưu! Mở lại Instagram để áp dụng biểu tượng $label."),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                dark = dark,
+                            )
                         }
                     }
                     texts.addView(openBtn)
