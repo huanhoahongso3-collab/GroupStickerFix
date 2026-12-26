@@ -283,19 +283,24 @@ object AppIconsUnlock {
                         val act = param.thisObject as? Activity ?: return
                         if (!HookPrefs.enabled(Prefs.INSTAGRAM_UNLOCK_APP_ICONS)) return
 
-                        // Re-apply saved icon + register launcher shortcut + handle shortcut tap
+                        // Handle shortcut tap (either our extra or Instagram's built-in "Change icon" shortcut)
+                        val isCustomIconIntent = act.intent?.getBooleanExtra(IG_EXTRA_OPEN_PICKER, false) == true ||
+                            act.intent?.data?.host == "custom_app_icon"
+                        if (isCustomIconIntent) {
+                            act.intent?.removeExtra(IG_EXTRA_OPEN_PICKER)
+                            act.intent?.data = null
+                            mainHandler.postDelayed({
+                                if (!act.isFinishing && !act.isDestroyed) showIgIconPickerDialog(act)
+                            }, 200L)
+                        }
+
+                        // Re-apply saved icon + register launcher shortcut
                         if (act.javaClass.name == IG_MAIN_ACTIVITY) {
                             registerIgLauncherShortcut(act)
                             val saved = act.getSharedPreferences(IG_LOCAL_PREFS, Context.MODE_PRIVATE)
                                 .getString(PREF_IG_SELECTED_ICON, "") ?: ""
                             if (saved.isNotEmpty() && saved != lastAppliedIgIcon && IG_ICON_CHOICES.any { it.second == saved }) {
                                 applyIgIcon(act, saved)
-                            }
-                            if (act.intent?.getBooleanExtra(IG_EXTRA_OPEN_PICKER, false) == true) {
-                                act.intent?.removeExtra(IG_EXTRA_OPEN_PICKER)
-                                mainHandler.postDelayed({
-                                    if (!act.isFinishing && !act.isDestroyed) showIgIconPickerDialog(act)
-                                }, 250L)
                             }
                         }
 
