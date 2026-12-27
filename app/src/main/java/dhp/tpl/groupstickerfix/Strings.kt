@@ -76,7 +76,7 @@ object Strings {
             Prefs.MESSENGER_NOTES_DOWNLOAD -> "Thêm nút lưu ảnh khi xem Ghi chú (Note) có ảnh của người khác"
             Prefs.MESSENGER_UNLOCK_APP_ICONS -> "Mở khóa các biểu tượng ứng dụng bị ẩn/khóa và ngăn tự động quay về mặc định"
             Prefs.MESSENGER_ANTI_RECALL -> "Tắt ẩn tin nhắn đã thu hồi trên Messenger để vẫn xem được văn bản, ảnh, video, ghi âm, tệp, nhãn dán, emoji và liên kết trong đoạn chat thường & E2EE"
-            Prefs.MESSENGER_ANTI_RECALL_BORDER -> "Hiển thị viền bo tròn quanh tin nhắn/media đã thu hồi và viền nét đứt riêng cho emoji đã thu hồi"
+            Prefs.MESSENGER_ANTI_RECALL_BORDER -> "Hiển thị viền bo tròn quanh tin nhắn, media, nhãn dán, emoji và nút like đã thu hồi"
             Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> "Thêm nút tải xuống khi đang xem Instant trên Instagram"
             Prefs.INSTAGRAM_INSTANTS_UPLOAD -> "Thêm nút thư viện trong camera Instant của Instagram để chọn và đăng ảnh/video"
             Prefs.INSTAGRAM_INSTANTS_VAULT -> "Tự động lưu cục bộ Instant của người khác trên Instagram và thêm nút Kho lưu trữ"

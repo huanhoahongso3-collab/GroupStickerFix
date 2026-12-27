@@ -128,9 +128,8 @@ Prevents recalled/unsent messages from disappearing in both Open Chats and E2EE 
 ### Highlight Recalled Messages with Border (`messenger_anti_recall_border`)
 Separate toggle to visually distinguish recalled messages from normal messages.
 1. Enable **Messenger: highlight recalled messages with border** (requires **keep recalled messages** to be enabled).
-2. Regular messages, photos, videos, voice notes, and files get a **rounded red border** (pixel-exact corner radii).
-3. Standalone emojis and hotlike 👍 stickers get a distinct **dashed amber-orange pill border** with a subtle translucent tint.
-4. Turn this toggle **off** if you want to keep recalled messages visible without any border overlay.
+2. Regular messages, photos, videos, voice notes, files, stickers, emojis, and hotlike 👍 stickers all get a **rounded red border** (pixel-exact corner radii).
+3. Turn this toggle **off** if you want to keep recalled messages visible without any border overlay.
 
 ---
 

@@ -3537,15 +3537,8 @@ object MessengerAntiRecall {
             val sa7 = getMsg.invoke(vcI) ?: return@runCatching content
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return@runCatching content
             val ctx = extractContextFromLitho(args[1]) ?: resolveAppContext()
-            val emoji = isCurrentFrameEmoji(sa7)
-            val radii = if (emoji) {
-                val density = ctx?.resources?.displayMetrics?.density ?: 3f
-                val r = RECALLED_EMOJI_FALLBACK_RADIUS_DP * density
-                floatArrayOf(r, r, r, r, r, r, r, r)
-            } else {
-                computeBubbleRadii(vcI, sa7, ctx)
-            }
-            val color = if (emoji) recalledEmojiBorderColor(ctx) else recalledBorderColor(ctx)
+            val radii = computeBubbleRadii(vcI, sa7, ctx)
+            val color = recalledBorderColor(ctx)
             val widthBits = java.lang.Double.doubleToRawLongBits(RECALLED_BORDER_WIDTH_DP.toDouble())
             val wrapped = ctor.newInstance(content, radii, color, widthBits)
             if (wrapped != null) {
@@ -3563,8 +3556,7 @@ object MessengerAntiRecall {
             val sa7 = param.args.getOrNull(1) ?: return
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return
             val ctx = param.args.getOrNull(0) as? Context
-            val cfg = if (isCurrentFrameEmoji(sa7)) recalledEmojiBorderConfig(ctx) else recalledBorderConfig(ctx)
-            if (cfg == null) return
+            val cfg = recalledBorderConfig(ctx) ?: return
             markBorderAppliedInFrame(sa7)
             param.result = cfg
         }

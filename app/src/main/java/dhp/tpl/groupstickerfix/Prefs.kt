@@ -70,7 +70,7 @@ object Prefs {
         Tweak(MESSENGER_NOTES_DOWNLOAD, "Messenger: download Note photos", "Add a download button when viewing someone else's Note with a photo", PKG_MESSENGER),
         Tweak(MESSENGER_UNLOCK_APP_ICONS, "Messenger: unlock app icons", "Unlock hidden/subscription-gated custom app icons and prevent auto-revert", PKG_MESSENGER),
         Tweak(MESSENGER_ANTI_RECALL, "Messenger: keep recalled messages", "Disable recalled/unsent message hiding so unsent texts, photos, videos, voice notes, files, stickers, emojis, and links stay visible in Open & E2EE chats", PKG_MESSENGER),
-        Tweak(MESSENGER_ANTI_RECALL_BORDER, "Messenger: highlight recalled messages with border", "Draw a rounded border around recalled messages & media and a dashed pill border for recalled emojis", PKG_MESSENGER),
+        Tweak(MESSENGER_ANTI_RECALL_BORDER, "Messenger: highlight recalled messages with border", "Draw a rounded border around recalled messages, media, stickers, emojis, and likes", PKG_MESSENGER),
         Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, "Instagram: download Instants", "Add a download button when viewing someone's Instant on Instagram", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_UPLOAD, "Instagram: upload Instant from gallery", "Add a gallery button in Instagram's Instant camera to pick and upload a photo", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_VAULT, "Instagram: Instants vault (keep forever)", "Automatically archive other people's Instagram Instants locally and add a Vault button", PKG_INSTAGRAM),
