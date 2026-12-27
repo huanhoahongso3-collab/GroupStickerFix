@@ -405,6 +405,57 @@ object MessengerAntiRecall {
                 },
             )
         }
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                android.app.NotificationManager::class.java,
+                "notify",
+                String::class.java,
+                Int::class.javaPrimitiveType,
+                android.app.Notification::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                        val tag = param.args.getOrNull(0) as? String
+                        val notif = param.args.getOrNull(2) as? android.app.Notification
+                        val tid = extractThreadIdFromAndroidNotification(tag, notif)
+                        if (tid != null && tid > 0L) {
+                            pumpThread(tid)
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    private fun extractThreadIdFromAndroidNotification(
+        tag: String?,
+        notif: android.app.Notification?,
+    ): Long? {
+        fun parseDigits(raw: String?): Long? {
+            if (raw.isNullOrEmpty()) return null
+            val m = Regex("(\\d{8,})").find(raw) ?: return null
+            return m.groupValues[1].toLongOrNull()
+        }
+        parseDigits(tag)?.let { return it }
+        if (notif == null) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { notif.shortcutId }.getOrNull()?.let { parseDigits(it) }?.let { return it }
+            runCatching { notif.channelId }.getOrNull()?.let { parseDigits(it) }?.let { return it }
+        }
+        notif.extras?.let { extras ->
+            for (k in arrayOf("thread_id", "thread_key", "android.shortcutId")) {
+                val v = runCatching {
+                    @Suppress("DEPRECATION")
+                    extras.get(k)
+                }.getOrNull() ?: continue
+                when (v) {
+                    is Long -> if (v > 0L) return v
+                    is String -> parseDigits(v)?.let { return it }
+                    else -> parseDigits(v.toString())?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     private fun resolveAppContext(): Context? {
@@ -1205,8 +1256,11 @@ object MessengerAntiRecall {
                                     if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
                                     val notif = param.args.getOrNull(1)
                                     captureFromNewMessageNotification(notif)
-                                    extractThreadIdFromNotification(notif)?.let { tid ->
+                                    val tid = extractThreadIdFromNotification(notif)
+                                    if (tid != null) {
                                         pumpThread(tid)
+                                    } else {
+                                        XposedBridge.log("$TAG: [msgr-ar] notif had no threadId (${notif?.javaClass?.simpleName})")
                                     }
                                 }
                             },
@@ -1394,16 +1448,9 @@ object MessengerAntiRecall {
 
     private fun extractThreadIdFromNotification(notif: Any?): Long? {
         if (notif == null) return null
-        return runCatching {
-            val msgObj = notif.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == MSG_MODEL }
-                ?.apply { isAccessible = true }
-                ?.get(notif) ?: return@runCatching null
-            val tkObj = msgObj.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == THREAD_KEY }
-                ?.apply { isAccessible = true }
-                ?.get(msgObj) ?: return@runCatching null
-            val longs = tkObj.javaClass.declaredFields
+        fun threadKeyLong(tkObj: Any?): Long? {
+            if (tkObj == null) return null
+            return tkObj.javaClass.declaredFields
                 .filter { !Modifier.isStatic(it.modifiers) && it.type == Long::class.javaPrimitiveType }
                 .mapNotNull { f ->
                     runCatching {
@@ -1412,7 +1459,24 @@ object MessengerAntiRecall {
                     }.getOrNull()
                 }
                 .filter { it > 0L }
-            longs.maxOrNull()
+                .maxOrNull()
+        }
+        return runCatching {
+            val directTk = notif.javaClass.declaredFields
+                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == THREAD_KEY }
+                ?.apply { isAccessible = true }
+                ?.get(notif)
+            threadKeyLong(directTk)?.let { return@runCatching it }
+
+            val msgObj = notif.javaClass.declaredFields
+                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == MSG_MODEL }
+                ?.apply { isAccessible = true }
+                ?.get(notif) ?: return@runCatching null
+            val tkObj = msgObj.javaClass.declaredFields
+                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == THREAD_KEY }
+                ?.apply { isAccessible = true }
+                ?.get(msgObj)
+            threadKeyLong(tkObj)
         }.getOrNull()
     }
 
