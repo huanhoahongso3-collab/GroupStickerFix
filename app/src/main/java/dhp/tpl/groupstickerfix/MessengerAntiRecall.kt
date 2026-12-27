@@ -136,10 +136,7 @@ object MessengerAntiRecall {
     private val contextHookInstalled = AtomicBoolean(false)
     private val pruneScheduled = AtomicBoolean(false)
     private val recalledKeys = ConcurrentHashMap.newKeySet<String>()
-    private val recalledMsgObjects: MutableMap<Any, Boolean> =
-        Collections.synchronizedMap(WeakHashMap())
-    private val renderedWithBorderKeys = ConcurrentHashMap.newKeySet<String>()
-    private val renderedWithBorderObjects: MutableMap<Any, Boolean> =
+    private val recalledMsgInstances: MutableMap<Any, Boolean> =
         Collections.synchronizedMap(WeakHashMap())
     private val diffEventFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val diffCallbackListFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
@@ -178,6 +175,9 @@ object MessengerAntiRecall {
     @Volatile private var id1Method: Method? = null
     @Volatile private var id2Method: Method? = null
     @Volatile private var timestampMethod: Method? = null
+    @Volatile private var isUnsentIfaceMethod: Method? = null
+    @Volatile private var deletedBool1Method: Method? = null
+    @Volatile private var deletedBool2Method: Method? = null
 
     // Resolved ThreadView message model metadata
     private class ModelInfo(
@@ -206,6 +206,7 @@ object MessengerAntiRecall {
     @Volatile private var offlineIdMethod: Method? = null
     @Volatile private var baseBuilderFields: List<Field> = emptyList()
     @Volatile private var baseBuilderMapFields: List<Field> = emptyList()
+    @Volatile private var baseMsgMapField: Field? = null
     @Volatile private var unsentMetaKey: Any? = null
     @Volatile private var deletedMetaKey: Any? = null
     @Volatile private var immutableListCopyOf: Method? = null
@@ -309,6 +310,7 @@ object MessengerAntiRecall {
         resolveIdGetters(lp, modulePath)
         resolveTimestampGetter(lp, modulePath)
         resolvePoisonMetadataKeys(lp, modulePath, isUnsentMethods?.firstOrNull()?.name)
+        resolveDeletedFlagGetters(lp, modulePath, isUnsentMethods?.firstOrNull()?.name)
 
         // 3) Resolve ThreadView message models & structural payload fields
         resolveMessageModels(lp, modulePath, cl)
@@ -897,6 +899,7 @@ object MessengerAntiRecall {
             val actualBase = textModel?.msgCls?.superclass ?: tombstoneCls?.superclass ?: bMsg
             baseMsgCls = actualBase
             if (actualBase != null) {
+                baseMsgMapField = firstField(actualBase) { Map::class.java.isAssignableFrom(it.type) }
                 getIdMethod = actualBase.declaredMethods.firstOrNull { m ->
                     m.name == "getId" && m.parameterCount == 0 && m.returnType == String::class.java
                 }?.apply { runCatching { isAccessible = true } }
@@ -1305,7 +1308,15 @@ object MessengerAntiRecall {
                 val cType = runCatching { contentTypeMethod?.invoke(msgList, row) as? Int }.getOrNull()
                 val cSubType = runCatching { contentSubtypeMethod?.invoke(msgList, row) as? Int }.getOrNull()
                 val isE2eeUnsend = (cType == 5 && cSubType == 1)
-                val wasRecalled = isTombstone || isE2eeUnsend || keys.any { it in recalledKeys }
+                val hasPoison = hasPoisonMetadata(msg)
+                val rawUnsent = runCatching { isUnsentIfaceMethod?.invoke(msgList, row) as? Boolean }.getOrNull() == true
+                val senderId = runCatching { senderIdMethod?.invoke(msgList, row) as? Long }.getOrNull() ?: 0L
+                val rawDeleted1 = senderId != 0L &&
+                    runCatching { deletedBool1Method?.invoke(msgList, row) as? Boolean }.getOrNull() == true
+                val rawDeleted2 = senderId != 0L &&
+                    runCatching { deletedBool2Method?.invoke(msgList, row) as? Boolean }.getOrNull() == true
+                val keyHit = keys.any { it in recalledKeys }
+                val wasRecalled = isTombstone || isE2eeUnsend || hasPoison || rawUnsent || rawDeleted1 || rawDeleted2 || keyHit
 
                 if (!isTombstone && !isE2eeUnsend) {
                     // Normal message (or Open Chat recalled message rendered natively after isUnsent=false)
@@ -1318,9 +1329,15 @@ object MessengerAntiRecall {
                         resolveAppContext()?.let { ctx ->
                             archiveMessageAsync(ctx, msg, keys)
                         }
-                        val finalMsg = prepareRecalledMessage(msg, forceClone = false)
+                        val finalMsg = prepareRecalledMessage(msg, forceClone = true)
                         param.result = finalMsg
-                        markRecalled(keys, finalMsg)
+                        markRecalled(keys, finalMsg, markInstance = true)
+                        if (audioModel?.msgCls?.isInstance(finalMsg) == true || docModel?.msgCls?.isInstance(finalMsg) == true) {
+                            XposedBridge.log(
+                                "$TAG: [msgr-ar] recalled(A) ${finalMsg.javaClass.simpleName} " +
+                                    "poison=$hasPoison unsent=$rawUnsent del=$rawDeleted1/$rawDeleted2 key=$keyHit cloned=${finalMsg !== msg}"
+                            )
+                        }
                     }
                     return
                 }
@@ -1332,7 +1349,13 @@ object MessengerAntiRecall {
                     restoreMirroredMediaIfNeeded(keys)
                     val finalMsg = prepareRecalledMessage(cached, forceClone = true)
                     param.result = finalMsg
-                    markRecalled(keys, finalMsg)
+                    markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
+                    if (audioModel?.msgCls?.isInstance(finalMsg) == true || docModel?.msgCls?.isInstance(finalMsg) == true) {
+                        XposedBridge.log(
+                            "$TAG: [msgr-ar] recalled(B-cache) ${finalMsg.javaClass.simpleName} " +
+                                "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== cached}"
+                        )
+                    }
                     return
                 }
 
@@ -1341,9 +1364,15 @@ object MessengerAntiRecall {
                     val restored = restoreFromDiskVault(ctx, msg, keys)
                     if (restored != null) {
                         cacheLive(keys, restored)
-                        val finalMsg = prepareRecalledMessage(restored, forceClone = false)
+                        val finalMsg = prepareRecalledMessage(restored, forceClone = true)
                         param.result = finalMsg
-                        markRecalled(keys, finalMsg)
+                        markRecalled(keys, finalMsg, markInstance = (finalMsg !== restored))
+                        if (audioModel?.msgCls?.isInstance(finalMsg) == true || docModel?.msgCls?.isInstance(finalMsg) == true) {
+                            XposedBridge.log(
+                                "$TAG: [msgr-ar] recalled(B-disk) ${finalMsg.javaClass.simpleName} " +
+                                    "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== restored}"
+                            )
+                        }
                         return
                     }
                 }
@@ -1441,7 +1470,7 @@ object MessengerAntiRecall {
         if (textModel?.msgCls?.isInstance(msg) == true && !isEmojiOnlyText(msg)) {
             return withRecalledPrefix(msg)
         }
-        return if (forceClone || !wasRenderedWithBorder(msg)) {
+        return if (forceClone || !isRecalledInstance(msg)) {
             cloneRecalledMessage(msg)
         } else {
             msg
@@ -2063,37 +2092,50 @@ object MessengerAntiRecall {
         return out
     }
 
-    private fun markRecalled(keys: List<String>, msg: Any?) {
+    private fun markRecalled(keys: List<String>, msg: Any?, markInstance: Boolean = true) {
         recalledKeys.addAll(keys)
         if (msg == null) return
         recalledKeys.addAll(extractSa7Keys(msg))
-        synchronized(recalledMsgObjects) {
-            recalledMsgObjects[msg] = true
+        if (markInstance) {
+            synchronized(recalledMsgInstances) {
+                recalledMsgInstances[msg] = true
+            }
         }
     }
+
+    private fun isRecalledInstance(sa7: Any?): Boolean =
+        sa7 != null && synchronized(recalledMsgInstances) { recalledMsgInstances.containsKey(sa7) }
 
     private fun isRecalledMsg(sa7: Any?): Boolean {
         if (sa7 == null) return false
         if (tombstoneCls?.isInstance(sa7) == true) return false
-        val keys = extractSa7Keys(sa7)
-        if (keys.any { it in recalledKeys }) return true
-        return synchronized(recalledMsgObjects) { recalledMsgObjects.containsKey(sa7) }
+        if (isRecalledInstance(sa7)) return true
+        return extractSa7Keys(sa7).any { it in recalledKeys }
     }
 
-    private fun markRenderedWithBorder(sa7: Any?) {
-        if (sa7 == null) return
-        val keys = extractSa7Keys(sa7)
-        if (keys.isNotEmpty()) renderedWithBorderKeys.addAll(keys)
-        synchronized(renderedWithBorderObjects) {
-            renderedWithBorderObjects[sa7] = true
+    private fun shouldForceRerenderPair(sa7A: Any?, sa7B: Any?): Boolean {
+        if (sa7A == null || sa7B == null) return false
+        val recA = isRecalledInstance(sa7A)
+        val recB = isRecalledInstance(sa7B)
+        if (recA != recB) return true
+        if (sa7A === sa7B && !recA && isRecalledMsg(sa7A)) return true
+        return false
+    }
+
+    private fun hasPoisonMetadata(msg: Any?): Boolean {
+        if (msg == null) return false
+        val mapField = baseMsgMapField ?: return false
+        val uKey = unsentMetaKey
+        val dKey = deletedMetaKey
+        if (uKey == null && dKey == null) return false
+        val raw = runCatching { mapField.get(msg) as? Map<*, *> }.getOrNull() ?: return false
+        if (raw.isEmpty()) return false
+        for (k in raw.keys) {
+            if (k == null) continue
+            if (uKey != null && (k === uKey || k == uKey)) return true
+            if (dKey != null && (k === dKey || k == dKey)) return true
         }
-    }
-
-    private fun wasRenderedWithBorder(sa7: Any?): Boolean {
-        if (sa7 == null) return false
-        val keys = extractSa7Keys(sa7)
-        if (keys.any { it in renderedWithBorderKeys }) return true
-        return synchronized(renderedWithBorderObjects) { renderedWithBorderObjects.containsKey(sa7) }
+        return false
     }
 
     private fun isSameMessage(frame: BorderRenderFrame, sa7: Any?): Boolean {
@@ -2308,6 +2350,114 @@ object MessengerAntiRecall {
             }
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [msgr-ar] resolvePoisonMetadataKeys failed: $t")
+        }
+    }
+
+    private fun resolveDeletedFlagGetters(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        isUnsentNameHint: String?,
+    ) {
+        try {
+            val cSubName = contentSubtypeMethod?.name
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_deleted_flags_v1") { bridge ->
+                val fallback = findFallbackBuilder(bridge) ?: return@resolve null
+                val attachmentListIface = fallback.paramTypeNames[0]
+                val messageListIface = fallback.paramTypeNames[1]
+                val msgBuilderBase = fallback.returnTypeName
+                val isUnsentName = isUnsentNameHint ?: run {
+                    val dispatcher = findAttachmentDispatcher(bridge, attachmentListIface, messageListIface, msgBuilderBase)
+                        ?: return@run null
+                    val fallbackBools = fallback.invokes
+                        .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "boolean" }
+                        .map { it.name }.toSet()
+                    val dispatchBools = dispatcher.invokes
+                        .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "boolean" }
+                        .map { it.name }.toSet()
+                    (fallbackBools intersect dispatchBools).singleOrNull()
+                }
+
+                fun ifaceBoolMethod(name: String): MethodData? = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(messageListIface)
+                            .name(name)
+                            .paramTypes(Int::class.javaPrimitiveType!!)
+                            .returnType(Boolean::class.javaPrimitiveType!!)
+                    )
+                ).firstOrNull()
+
+                val out = mutableListOf<MethodData>()
+                var unsentMeta: MethodData? = null
+                if (isUnsentName != null) {
+                    ifaceBoolMethod(isUnsentName)?.let(out::add)
+                    unsentMeta = bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .paramCount(8)
+                                .addInvoke {
+                                    declaredClass(messageListIface)
+                                    name(isUnsentName)
+                                }
+                        )
+                    ).firstOrNull { md ->
+                        md.returnTypeName != msgBuilderBase &&
+                            md.paramTypeNames.getOrNull(1) == messageListIface &&
+                            md.paramTypeNames.getOrNull(6) != "int" &&
+                            md.paramTypeNames.getOrNull(7) == "int" &&
+                            md.invokes.count { it.declaredClassName == messageListIface } == 1
+                    }
+                }
+                if (cSubName != null) {
+                    val uMeta = unsentMeta
+                    val deletedMeta = bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .paramCount(8)
+                                .addInvoke {
+                                    declaredClass(messageListIface)
+                                    name(cSubName)
+                                }
+                        )
+                    ).firstOrNull { md ->
+                        md.returnTypeName != msgBuilderBase &&
+                            md.paramTypeNames.getOrNull(1) == messageListIface &&
+                            md.paramTypeNames.getOrNull(6) != "int" &&
+                            md.paramTypeNames.getOrNull(7) == "int" &&
+                            (uMeta == null || (md.returnTypeName == uMeta.returnTypeName && md.name == uMeta.name)) &&
+                            md.invokes.count {
+                                it.declaredClassName == messageListIface &&
+                                    it.paramTypeNames == listOf("int") &&
+                                    it.returnTypeName == "boolean"
+                            } == 2
+                    }
+                    if (deletedMeta != null) {
+                        val boolNames = deletedMeta.invokes
+                            .filter {
+                                it.declaredClassName == messageListIface &&
+                                    it.paramTypeNames == listOf("int") &&
+                                    it.returnTypeName == "boolean"
+                            }
+                            .map { it.name }
+                            .distinct()
+                        for (name in boolNames) {
+                            ifaceBoolMethod(name)?.let(out::add)
+                        }
+                    }
+                }
+                out.distinctBy { it.descriptor }.ifEmpty { null }
+            }
+
+            if (!methods.isNullOrEmpty()) {
+                isUnsentIfaceMethod = methods.getOrNull(0)?.apply { runCatching { isAccessible = true } }
+                deletedBool1Method = methods.getOrNull(1)?.apply { runCatching { isAccessible = true } }
+                deletedBool2Method = methods.getOrNull(2)?.apply { runCatching { isAccessible = true } }
+                XposedBridge.log("$TAG: [msgr-ar] recall flag getters resolved (${methods.joinToString { it.name }})")
+            } else {
+                XposedBridge.log("$TAG: [msgr-ar] recall flag getters not found")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolveDeletedFlagGetters failed: $t")
         }
     }
 
@@ -3033,7 +3183,6 @@ object MessengerAntiRecall {
             val wrapped = ctor.newInstance(content, radii, color, widthBits)
             if (wrapped != null) {
                 markBorderAppliedInFrame(sa7)
-                markRenderedWithBorder(sa7)
                 wrapped
             } else {
                 content
@@ -3050,7 +3199,6 @@ object MessengerAntiRecall {
             val cfg = if (isCurrentFrameEmoji(sa7)) recalledEmojiBorderConfig(ctx) else recalledBorderConfig(ctx)
             if (cfg == null) return
             markBorderAppliedInFrame(sa7)
-            markRenderedWithBorder(sa7)
             param.result = cfg
         }
     }
@@ -3084,7 +3232,6 @@ object MessengerAntiRecall {
             val widthBits = java.lang.Double.doubleToRawLongBits(RECALLED_BORDER_WIDTH_DP.toDouble())
             val wrapped = runCatching { ctor.newInstance(outComp, radii, color, widthBits) }.getOrNull() ?: return
             markBorderAppliedInFrame(sa7)
-            markRenderedWithBorder(sa7)
             param.result = wrapped
         }
     }
@@ -3163,14 +3310,13 @@ object MessengerAntiRecall {
                 }
             }
             if (fields.isEmpty()) return
-            for (f in fields) {
-                val v = runCatching { f.get(ev) }.getOrNull() ?: continue
-                if (!rowIface.isInstance(v)) continue
-                val sa7 = runCatching { getMsg.invoke(v) }.getOrNull() ?: continue
-                if (isRecalledMsg(sa7) && !wasRenderedWithBorder(sa7)) {
-                    param.result = false
-                    return
-                }
+            val vA = runCatching { fields[0].get(ev) }.getOrNull() ?: return
+            val vB = runCatching { fields[1].get(ev) }.getOrNull() ?: return
+            if (!rowIface.isInstance(vA) || !rowIface.isInstance(vB)) return
+            val sa7A = runCatching { getMsg.invoke(vA) }.getOrNull() ?: return
+            val sa7B = runCatching { getMsg.invoke(vB) }.getOrNull() ?: return
+            if (shouldForceRerenderPair(sa7A, sa7B)) {
+                param.result = false
             }
         }
     }
@@ -3184,11 +3330,13 @@ object MessengerAntiRecall {
             if (self.javaClass != rowCompCls) return
             val vcIField = messageRowVcIField ?: return
             val getMsg = rowGetMessageMethod ?: return
-            val other = param.args.getOrNull(0)
-            if (other != null && other.javaClass != rowCompCls) return
-            val vcI = runCatching { vcIField.get(other ?: self) }.getOrNull() ?: return
-            val sa7 = runCatching { getMsg.invoke(vcI) }.getOrNull() ?: return
-            if (isRecalledMsg(sa7) && !wasRenderedWithBorder(sa7)) {
+            val other = param.args.getOrNull(0) ?: return
+            if (other.javaClass != rowCompCls) return
+            val vcISelf = runCatching { vcIField.get(self) }.getOrNull() ?: return
+            val vcIOther = runCatching { vcIField.get(other) }.getOrNull() ?: return
+            val sa7Self = runCatching { getMsg.invoke(vcISelf) }.getOrNull() ?: return
+            val sa7Other = runCatching { getMsg.invoke(vcIOther) }.getOrNull() ?: return
+            if (shouldForceRerenderPair(sa7Self, sa7Other)) {
                 param.result = false
             }
         }
@@ -3200,10 +3348,7 @@ object MessengerAntiRecall {
             if (param.result != true) return
             val self = param.thisObject ?: return
             val other = param.args.getOrNull(0) ?: return
-            if (self === other) return
-            if ((isRecalledMsg(self) && !wasRenderedWithBorder(self)) ||
-                (isRecalledMsg(other) && !wasRenderedWithBorder(other))
-            ) {
+            if (shouldForceRerenderPair(self, other)) {
                 param.result = false
             }
         }
@@ -3224,17 +3369,26 @@ object MessengerAntiRecall {
                     .onEach { runCatching { it.isAccessible = true } }
             }
             if (listFields.size < 2) return
-            for (f in listFields) {
-                val list = runCatching { f.get(self) as? List<*> }.getOrNull() ?: continue
-                for (idx in intArrayOf(oldPos, newPos)) {
-                    if (idx !in 0 until list.size) continue
-                    val item = list[idx] ?: continue
-                    if (!rowIface.isInstance(item)) continue
-                    val sa7 = runCatching { getMsg.invoke(item) }.getOrNull() ?: continue
-                    if (isRecalledMsg(sa7) && !wasRenderedWithBorder(sa7)) {
-                        param.result = false
-                        return
-                    }
+            val list0 = runCatching { listFields[0].get(self) as? List<*> }.getOrNull() ?: return
+            val list1 = runCatching { listFields[1].get(self) as? List<*> }.getOrNull() ?: return
+            val pairs = arrayOf(
+                Pair(list0, list1),
+                Pair(list1, list0),
+            )
+            for ((aList, bList) in pairs) {
+                if (oldPos !in 0 until aList.size || newPos !in 0 until bList.size) continue
+                val itemA = aList[oldPos] ?: continue
+                val itemB = bList[newPos] ?: continue
+                if (!rowIface.isInstance(itemA) || !rowIface.isInstance(itemB)) continue
+                val sa7A = runCatching { getMsg.invoke(itemA) }.getOrNull() ?: continue
+                val sa7B = runCatching { getMsg.invoke(itemB) }.getOrNull() ?: continue
+                val sameMsg = sa7A === sa7B || run {
+                    val keysA = extractSa7Keys(sa7A)
+                    keysA.isNotEmpty() && extractSa7Keys(sa7B).any { it in keysA }
+                }
+                if (sameMsg && shouldForceRerenderPair(sa7A, sa7B)) {
+                    param.result = false
+                    return
                 }
             }
         }
