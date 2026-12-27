@@ -4,6 +4,13 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.Parcel
@@ -90,13 +97,31 @@ object MessengerAntiRecall {
     private const val RECALLED_MULTI_PHOTO_RADIUS_DP = 12f
     private const val RECALLED_BORDER_COLOR_LIGHT = 0xFFE53935.toInt()
     private const val RECALLED_BORDER_COLOR_DARK = 0xFFFF5252.toInt()
+    private const val RECALLED_EMOJI_BORDER_COLOR_LIGHT = 0xFFFF6D00.toInt()
+    private const val RECALLED_EMOJI_BORDER_COLOR_DARK = 0xFFFF9E40.toInt()
+    private const val RECALLED_EMOJI_FALLBACK_RADIUS_DP = 16f
+    private val HOTLIKE_STICKER_IDS = setOf("369239263222822", "369239343222814", "369239383222810")
 
     private class BorderRenderFrame(
         val sa7: Any?,
         val keys: Set<String>,
         val recalled: Boolean,
+        var isEmoji: Boolean = false,
         var borderApplied: Boolean = false,
     )
+
+    private class EmojiBorderDrawer {
+        val rect = RectF()
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        var lastDensity = -1f
+    }
 
     private val inHook = object : ThreadLocal<Boolean>() {
         override fun initialValue(): Boolean = false
@@ -117,7 +142,13 @@ object MessengerAntiRecall {
     private val renderedWithBorderObjects: MutableMap<Any, Boolean> =
         Collections.synchronizedMap(WeakHashMap())
     private val diffEventFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
+    private val diffCallbackListFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val spannableClassCache = ConcurrentHashMap<Class<*>, Boolean>()
+    private val slqEmojiColorMap: MutableMap<Any, Int> =
+        Collections.synchronizedMap(WeakHashMap())
+    private val emojiDrawer = object : ThreadLocal<EmojiBorderDrawer>() {
+        override fun initialValue(): EmojiBorderDrawer = EmojiBorderDrawer()
+    }
     private val notifTextFallback = Collections.synchronizedMap(
         object : LinkedHashMap<String, String>(256, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
@@ -170,6 +201,7 @@ object MessengerAntiRecall {
     @Volatile private var baseMsgCls: Class<*>? = null
     @Volatile private var baseBuilderCls: Class<*>? = null
     @Volatile private var toBuilderMethod: Method? = null
+    @Volatile private var baseBuilderBuildMethod: Method? = null
     @Volatile private var getIdMethod: Method? = null
     @Volatile private var offlineIdMethod: Method? = null
     @Volatile private var baseBuilderFields: List<Field> = emptyList()
@@ -218,7 +250,12 @@ object MessengerAntiRecall {
     @Volatile private var borderConfigCtor: Constructor<*>? = null
     @Volatile private var borderConfigLight: Any? = null
     @Volatile private var borderConfigDark: Any? = null
+    @Volatile private var borderConfigEmojiLight: Any? = null
+    @Volatile private var borderConfigEmojiDark: Any? = null
     @Volatile private var borderComponentCtor: Constructor<*>? = null
+    @Volatile private var rendererGetTypeMethod: Method? = null
+    @Volatile private var borderDrawableCls: Class<*>? = null
+    @Volatile private var borderDrawablePaintField: Field? = null
     @Volatile private var rowGetMessageMethod: Method? = null
     @Volatile private var rowGetStateMethod: Method? = null
     @Volatile private var stateGetCornerMaskMethod: Method? = null
@@ -879,6 +916,14 @@ object MessengerAntiRecall {
             toBuilderMethod = baseMsgCls!!.declaredMethods.firstOrNull { m ->
                 m.parameterCount == 0 && m.returnType == bBuilder && !Modifier.isStatic(m.modifiers)
             }
+            baseBuilderBuildMethod = bBuilder.declaredMethods.firstOrNull { m ->
+                !Modifier.isStatic(m.modifiers) &&
+                    m.parameterCount == 0 &&
+                    !m.returnType.isPrimitive &&
+                    m.returnType != Void.TYPE &&
+                    m.returnType != Any::class.java &&
+                    m.returnType.isAssignableFrom(baseMsgCls!!)
+            }?.apply { runCatching { isAccessible = true } }
             baseBuilderFields = bBuilder.declaredFields
                 .filter { !Modifier.isStatic(it.modifiers) && !Modifier.isFinal(it.modifiers) }
                 .onEach { runCatching { it.isAccessible = true } }
@@ -1273,11 +1318,7 @@ object MessengerAntiRecall {
                         resolveAppContext()?.let { ctx ->
                             archiveMessageAsync(ctx, msg, keys)
                         }
-                        val finalMsg = if (textModel?.msgCls?.isInstance(msg) == true) {
-                            withRecalledPrefix(msg)
-                        } else {
-                            msg
-                        }
+                        val finalMsg = prepareRecalledMessage(msg, forceClone = false)
                         param.result = finalMsg
                         markRecalled(keys, finalMsg)
                     }
@@ -1289,11 +1330,7 @@ object MessengerAntiRecall {
                 val cached = keys.firstNotNullOfOrNull { liveCache[it] }
                 if (cached != null) {
                     restoreMirroredMediaIfNeeded(keys)
-                    val finalMsg = if (textModel?.msgCls?.isInstance(cached) == true) {
-                        withRecalledPrefix(cached)
-                    } else {
-                        cached
-                    }
+                    val finalMsg = prepareRecalledMessage(cached, forceClone = true)
                     param.result = finalMsg
                     markRecalled(keys, finalMsg)
                     return
@@ -1304,11 +1341,7 @@ object MessengerAntiRecall {
                     val restored = restoreFromDiskVault(ctx, msg, keys)
                     if (restored != null) {
                         cacheLive(keys, restored)
-                        val finalMsg = if (textModel?.msgCls?.isInstance(restored) == true) {
-                            withRecalledPrefix(restored)
-                        } else {
-                            restored
-                        }
+                        val finalMsg = prepareRecalledMessage(restored, forceClone = false)
                         param.result = finalMsg
                         markRecalled(keys, finalMsg)
                         return
@@ -1377,6 +1410,42 @@ object MessengerAntiRecall {
             val buildM = textModel?.buildMethod ?: return textMsg
             buildM.invoke(builder) ?: textMsg
         }.getOrDefault(textMsg)
+    }
+
+    private fun cloneRecalledMessage(msg: Any): Any {
+        return runCatching {
+            val builder = toBuilderMethod?.invoke(msg) ?: return msg
+            sanitizeBuilderMetadataMaps(builder, stripSpannable = true)
+            val buildM = baseBuilderBuildMethod
+                ?: listOfNotNull(
+                    textModel,
+                    photoModel,
+                    videoModel,
+                    audioModel,
+                    docModel,
+                    stickerModel,
+                    stickerAssetModel,
+                    xmaModel,
+                ).firstOrNull { it.msgCls.isInstance(msg) }?.buildMethod
+                ?: return msg
+            buildM.invoke(builder) ?: msg
+        }.getOrDefault(msg)
+    }
+
+    private fun isEmojiOnlyText(msg: Any?): Boolean {
+        if (msg == null || textModel?.msgCls?.isInstance(msg) != true) return false
+        return runCatching { textMsgBoolField?.getBoolean(msg) == true }.getOrDefault(false)
+    }
+
+    private fun prepareRecalledMessage(msg: Any, forceClone: Boolean): Any {
+        if (textModel?.msgCls?.isInstance(msg) == true && !isEmojiOnlyText(msg)) {
+            return withRecalledPrefix(msg)
+        }
+        return if (forceClone || !wasRenderedWithBorder(msg)) {
+            cloneRecalledMessage(msg)
+        } else {
+            msg
+        }
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1708,7 +1777,8 @@ object MessengerAntiRecall {
         val bChar = textBuilderCharField ?: return null
         val buildM = model.buildMethod ?: return null
         return runCatching {
-            bChar.set(builder, applyPrefix(text))
+            val isEmojiOnly = json?.optBoolean("flagBool", false) == true
+            bChar.set(builder, if (isEmojiOnly) text else applyPrefix(text))
             if (json != null && json.has("styleInt") && !json.isNull("styleInt")) {
                 textBuilderIntField?.setInt(builder, json.optInt("styleInt"))
             }
@@ -2050,11 +2120,67 @@ object MessengerAntiRecall {
         return (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
 
+    private fun isHotlikeSticker(sa7: Any?): Boolean {
+        if (sa7 == null || stickerModel?.msgCls?.isInstance(sa7) != true) return false
+        for (f in stickerMsgStrFields) {
+            val s = runCatching { f.get(sa7) as? String }.getOrNull()
+            if (s != null && s in HOTLIKE_STICKER_IDS) return true
+        }
+        return false
+    }
+
+    private fun isEmojiMessage(sa7: Any?, rendererName: String? = null): Boolean {
+        if (rendererName == "EMOJI_MESSAGE" || rendererName == "LOCAL_HOTLIKE_MESSAGE") return true
+        if (isEmojiOnlyText(sa7)) return true
+        if (isHotlikeSticker(sa7)) return true
+        return false
+    }
+
+    private fun isCurrentFrameEmoji(sa7: Any?): Boolean {
+        val frame = borderRenderStack.get()?.peekLast()
+        if (frame != null && isSameMessage(frame, sa7) && frame.isEmoji) return true
+        return isEmojiMessage(sa7, null)
+    }
+
+    private fun getRendererTypeName(renderer: Any?): String? {
+        if (renderer == null) return null
+        val cached = rendererGetTypeMethod
+        if (cached != null && cached.declaringClass.isInstance(renderer)) {
+            return runCatching {
+                val v = cached.invoke(renderer)
+                (v as? Enum<*>)?.name ?: v?.toString()
+            }.getOrNull()
+        }
+        var cls: Class<*>? = renderer.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (m in cls.declaredMethods) {
+                if (Modifier.isStatic(m.modifiers) || m.parameterCount != 0) continue
+                val rt = m.returnType
+                if (rt.isPrimitive || rt == Void.TYPE || rt == Any::class.java || rt == String::class.java) continue
+                val v = runCatching {
+                    m.isAccessible = true
+                    m.invoke(renderer)
+                }.getOrNull()
+                if (v is Enum<*>) {
+                    return v.name
+                }
+            }
+            cls = cls.superclass
+        }
+        return null
+    }
+
     private fun recalledBorderColor(ctx: Context?): Int =
         if (isDarkTheme(ctx)) RECALLED_BORDER_COLOR_DARK else RECALLED_BORDER_COLOR_LIGHT
 
     private fun recalledBorderConfig(ctx: Context?): Any? =
         if (isDarkTheme(ctx)) borderConfigDark else borderConfigLight
+
+    private fun recalledEmojiBorderColor(ctx: Context?): Int =
+        if (isDarkTheme(ctx)) RECALLED_EMOJI_BORDER_COLOR_DARK else RECALLED_EMOJI_BORDER_COLOR_LIGHT
+
+    private fun recalledEmojiBorderConfig(ctx: Context?): Any? =
+        if (isDarkTheme(ctx)) borderConfigEmojiDark else borderConfigEmojiLight
 
     private fun extractContextFromLitho(lithoCtx: Any?): Context? {
         if (lithoCtx == null) return null
@@ -2260,6 +2386,8 @@ object MessengerAntiRecall {
                 borderConfigCtor = ctor
                 borderConfigLight = ctor.newInstance(RECALLED_BORDER_WIDTH_DP, RECALLED_BORDER_COLOR_LIGHT)
                 borderConfigDark = ctor.newInstance(RECALLED_BORDER_WIDTH_DP, RECALLED_BORDER_COLOR_DARK)
+                borderConfigEmojiLight = ctor.newInstance(RECALLED_BORDER_WIDTH_DP, RECALLED_EMOJI_BORDER_COLOR_LIGHT)
+                borderConfigEmojiDark = ctor.newInstance(RECALLED_BORDER_WIDTH_DP, RECALLED_EMOJI_BORDER_COLOR_DARK)
 
                 for (m in cvhMethods) {
                     if (Modifier.isAbstract(m.modifiers) || Modifier.isInterface(m.declaringClass.modifiers)) continue
@@ -2545,6 +2673,17 @@ object MessengerAntiRecall {
                 }
 
                 if (!decoRegMethods.isNullOrEmpty()) {
+                    val rendererIface = decoRegMethods[0].parameterTypes.firstOrNull()
+                    if (rendererIface != null && rendererGetTypeMethod == null) {
+                        rendererGetTypeMethod = rendererIface.declaredMethods.firstOrNull { m ->
+                            !Modifier.isStatic(m.modifiers) &&
+                                m.parameterCount == 0 &&
+                                !m.returnType.isPrimitive &&
+                                m.returnType != Void.TYPE &&
+                                m.returnType != Any::class.java &&
+                                m.returnType != String::class.java
+                        }?.apply { runCatching { isAccessible = true } }
+                    }
                     var regHooked = 0
                     for (m in decoRegMethods) {
                         if (Modifier.isAbstract(m.modifiers) || Modifier.isInterface(m.declaringClass.modifiers)) continue
@@ -2620,6 +2759,173 @@ object MessengerAntiRecall {
             }
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [msgr-ar] section diff resolve failed: $t")
+        }
+
+        // 5b) Hook baseMsg.equals(Object) and DataDiffSection DiffUtil.Callback.areContentsTheSame(int, int)
+        // so live recalls of equals()-identical or same-ref items (voice, files, etc.) re-render immediately.
+        baseMsgCls?.let { bCls ->
+            runCatching {
+                val eqMethod = bCls.getDeclaredMethod("equals", Any::class.java)
+                XposedBridge.hookMethod(eqMethod, baseMsgEqualsHook)
+                XposedBridge.log("$TAG: [msgr-ar] hooked baseMsg equals -> ${bCls.name}.${eqMethod.name}")
+            }.onFailure { t ->
+                XposedBridge.log("$TAG: [msgr-ar] failed to hook baseMsg equals: $t")
+            }
+        }
+
+        try {
+            val diffCbMethods = Resolver.resolve(lp, modulePath, 1, "msgr_ar_diff_cb_v1") { bridge ->
+                val dataDiffCls = bridge.findClass(
+                    FindClass.create().matcher(
+                        ClassMatcher.create().usingStrings("DataDiffSection", "DataDiffSection:RenderInfoNull")
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val ddMethods = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create().declaredClass(dataDiffCls.name)
+                    )
+                )
+                var cbClsName: String? = null
+                for (dm in ddMethods) {
+                    val initInv = dm.invokes.firstOrNull { inv ->
+                        val p = inv.paramTypeNames
+                        inv.name == "<init>" &&
+                            p.size == 3 &&
+                            p[1] == "java.util.List" &&
+                            p[2] == "java.util.List"
+                    }
+                    if (initInv != null) {
+                        cbClsName = initInv.declaredClassName
+                        break
+                    }
+                }
+                val resolvedCbName = cbClsName ?: return@resolve null
+                val cbCls = bridge.findClass(
+                    FindClass.create().matcher(ClassMatcher.create().className(resolvedCbName))
+                ).firstOrNull() ?: return@resolve null
+                val superClsName = cbCls.superClass?.name ?: return@resolve null
+                val areContentsSame = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(superClsName)
+                            .paramTypes(Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!)
+                            .returnType(Boolean::class.javaPrimitiveType!!)
+                    )
+                ).firstOrNull { md ->
+                    md.invokes.any { inv -> inv.declaredClassName == "java.lang.Object" && inv.name == "equals" }
+                } ?: return@resolve null
+                listOf(areContentsSame)
+            }
+            diffCbMethods?.firstOrNull()?.let { m ->
+                XposedBridge.hookMethod(m, diffCallbackContentsHook)
+                XposedBridge.log("$TAG: [msgr-ar] hooked diff callback -> ${m.declaringClass.name}.${m.name}")
+            } ?: run {
+                XposedBridge.log("$TAG: [msgr-ar] diff callback method not found")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] diff callback resolve failed: $t")
+        }
+
+        // 6) Resolve and hook native border Drawable for distinct dashed pill emoji border
+        try {
+            val drawableMethods = Resolver.resolve(lp, modulePath, 1, "msgr_ar_border_drawable_v1") { bridge ->
+                val repliedDeco = findRepliedToDecoratorMethod(bridge) ?: return@resolve null
+                val componentClsName = repliedDeco.returnTypeName
+                val borderCompCtorInv = repliedDeco.invokes.firstOrNull { inv ->
+                    val p = inv.paramTypeNames
+                    inv.name == "<init>" &&
+                        p.size == 4 &&
+                        p[0] == componentClsName &&
+                        (p[1] == "float[]" || p[1] == "[F") &&
+                        p[2] == "int" &&
+                        p[3] == "long"
+                } ?: return@resolve null
+                val borderCompRender = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(borderCompCtorInv.declaredClassName)
+                            .paramCount(1)
+                            .returnType(componentClsName)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val skcCtorInv = borderCompRender.invokes.firstOrNull { inv ->
+                    val p = inv.paramTypeNames
+                    inv.name == "<init>" &&
+                        p.size == 4 &&
+                        (p[1] == "float[]" || p[1] == "[F") &&
+                        p[2] == "float" &&
+                        p[3] == "int"
+                } ?: return@resolve null
+                val skcMethods = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create().declaredClass(skcCtorInv.declaredClassName)
+                    )
+                )
+                var targetDrawableClsName: String? = null
+                for (sm in skcMethods) {
+                    if (sm.name == "<init>") continue
+                    for (uf in sm.usingFields) {
+                        val f = uf.field
+                        if (f.declaredClassName == skcCtorInv.declaredClassName) continue
+                        if (f.typeName != f.declaredClassName) continue
+                        val allocMethods = bridge.findMethod(
+                            FindMethod.create().matcher(
+                                MethodMatcher.create()
+                                    .declaredClass(f.declaredClassName)
+                                    .paramTypes("android.content.Context")
+                            )
+                        )
+                        for (am in allocMethods) {
+                            val ctorInv = am.invokes.firstOrNull { it.name == "<init>" && it.paramTypeNames.isEmpty() }
+                                ?: continue
+                            val candCls = bridge.findClass(
+                                FindClass.create().matcher(ClassMatcher.create().className(ctorInv.declaredClassName))
+                            ).firstOrNull()
+                            if (candCls?.superClass?.name == "android.graphics.drawable.Drawable") {
+                                targetDrawableClsName = candCls.name
+                                break
+                            }
+                        }
+                        if (targetDrawableClsName != null) break
+                    }
+                    if (targetDrawableClsName != null) break
+                }
+                val drawClsName = targetDrawableClsName ?: return@resolve null
+                val drawM = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(drawClsName)
+                            .name("draw")
+                            .paramTypes("android.graphics.Canvas")
+                            .returnType("void")
+                    )
+                ).firstOrNull() ?: return@resolve null
+                listOf(drawM)
+            }
+
+            drawableMethods?.firstOrNull()?.let { drawMethod ->
+                val slqCls = drawMethod.declaringClass
+                borderDrawableCls = slqCls
+                borderDrawablePaintField = firstField(slqCls) { it.type == Paint::class.java }
+                runCatching {
+                    val setColorInt = Drawable::class.java.getDeclaredMethod(
+                        "setColorFilter",
+                        Int::class.javaPrimitiveType!!,
+                        PorterDuff.Mode::class.java,
+                    )
+                    XposedBridge.hookMethod(setColorInt, borderDrawableSetColorIntHook)
+                }
+                runCatching {
+                    val setColorFilter = slqCls.getDeclaredMethod("setColorFilter", ColorFilter::class.java)
+                    XposedBridge.hookMethod(setColorFilter, borderDrawableSetColorFilterHook)
+                }
+                XposedBridge.hookMethod(drawMethod, borderDrawableDrawHook)
+                XposedBridge.log("$TAG: [msgr-ar] hooked emoji border drawable -> ${slqCls.name}.${drawMethod.name}")
+            } ?: run {
+                XposedBridge.log("$TAG: [msgr-ar] emoji border drawable not found")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] emoji border drawable resolve failed: $t")
         }
     }
 
@@ -2714,8 +3020,15 @@ object MessengerAntiRecall {
             val sa7 = getMsg.invoke(vcI) ?: return@runCatching content
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return@runCatching content
             val ctx = extractContextFromLitho(args[1]) ?: resolveAppContext()
-            val radii = computeBubbleRadii(vcI, sa7, ctx)
-            val color = recalledBorderColor(ctx)
+            val emoji = isCurrentFrameEmoji(sa7)
+            val radii = if (emoji) {
+                val density = ctx?.resources?.displayMetrics?.density ?: 3f
+                val r = RECALLED_EMOJI_FALLBACK_RADIUS_DP * density
+                floatArrayOf(r, r, r, r, r, r, r, r)
+            } else {
+                computeBubbleRadii(vcI, sa7, ctx)
+            }
+            val color = if (emoji) recalledEmojiBorderColor(ctx) else recalledBorderColor(ctx)
             val widthBits = java.lang.Double.doubleToRawLongBits(RECALLED_BORDER_WIDTH_DP.toDouble())
             val wrapped = ctor.newInstance(content, radii, color, widthBits)
             if (wrapped != null) {
@@ -2733,7 +3046,9 @@ object MessengerAntiRecall {
             if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
             val sa7 = param.args.getOrNull(1) ?: return
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return
-            val cfg = recalledBorderConfig(param.args.getOrNull(0) as? Context) ?: return
+            val ctx = param.args.getOrNull(0) as? Context
+            val cfg = if (isCurrentFrameEmoji(sa7)) recalledEmojiBorderConfig(ctx) else recalledBorderConfig(ctx)
+            if (cfg == null) return
             markBorderAppliedInFrame(sa7)
             markRenderedWithBorder(sa7)
             param.result = cfg
@@ -2787,6 +3102,7 @@ object MessengerAntiRecall {
                     sa7 = sa7,
                     keys = extractSa7Keys(sa7),
                     recalled = isRecalledMsg(sa7),
+                    isEmoji = isEmojiMessage(sa7, null),
                 )
             )
         }
@@ -2801,6 +3117,10 @@ object MessengerAntiRecall {
             if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
             val frame = borderRenderStack.get()?.peekLast() ?: return
             if (!frame.recalled) return
+            val rName = getRendererTypeName(param.args.getOrNull(0))
+            if (rName == "EMOJI_MESSAGE" || rName == "LOCAL_HOTLIKE_MESSAGE") {
+                frame.isEmoji = true
+            }
             val fallback = fallbackBorderDecorator ?: return
             val orig = param.result as? Iterable<*> ?: return
             val cKey = cornersOutlineKey
@@ -2871,6 +3191,122 @@ object MessengerAntiRecall {
             if (isRecalledMsg(sa7) && !wasRenderedWithBorder(sa7)) {
                 param.result = false
             }
+        }
+    }
+
+    private val baseMsgEqualsHook = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (param.result != true) return
+            val self = param.thisObject ?: return
+            val other = param.args.getOrNull(0) ?: return
+            if (self === other) return
+            if ((isRecalledMsg(self) && !wasRenderedWithBorder(self)) ||
+                (isRecalledMsg(other) && !wasRenderedWithBorder(other))
+            ) {
+                param.result = false
+            }
+        }
+    }
+
+    private val diffCallbackContentsHook = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (param.result != true) return
+            val self = param.thisObject ?: return
+            val oldPos = param.args.getOrNull(0) as? Int ?: return
+            val newPos = param.args.getOrNull(1) as? Int ?: return
+            val rowIface = rowItemIfaceCls ?: return
+            val getMsg = rowGetMessageMethod ?: return
+            val listFields = diffCallbackListFieldsCache.getOrPut(self.javaClass) {
+                self.javaClass.declaredFields
+                    .filter { !Modifier.isStatic(it.modifiers) && List::class.java.isAssignableFrom(it.type) }
+                    .onEach { runCatching { it.isAccessible = true } }
+            }
+            if (listFields.size < 2) return
+            for (f in listFields) {
+                val list = runCatching { f.get(self) as? List<*> }.getOrNull() ?: continue
+                for (idx in intArrayOf(oldPos, newPos)) {
+                    if (idx !in 0 until list.size) continue
+                    val item = list[idx] ?: continue
+                    if (!rowIface.isInstance(item)) continue
+                    val sa7 = runCatching { getMsg.invoke(item) }.getOrNull() ?: continue
+                    if (isRecalledMsg(sa7) && !wasRenderedWithBorder(sa7)) {
+                        param.result = false
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    private val borderDrawableSetColorIntHook = object : XC_MethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) {
+            val self = param.thisObject ?: return
+            val targetCls = borderDrawableCls ?: return
+            if (self.javaClass !== targetCls) return
+            val color = param.args.getOrNull(0) as? Int ?: return
+            if (color == RECALLED_EMOJI_BORDER_COLOR_LIGHT || color == RECALLED_EMOJI_BORDER_COLOR_DARK) {
+                slqEmojiColorMap[self] = color
+            } else {
+                slqEmojiColorMap.remove(self)
+            }
+        }
+    }
+
+    private val borderDrawableSetColorFilterHook = object : XC_MethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) {
+            val self = param.thisObject ?: return
+            if (param.args.getOrNull(0) == null) {
+                slqEmojiColorMap.remove(self)
+            }
+        }
+    }
+
+    private val borderDrawableDrawHook = object : XC_MethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) {
+            val drawable = param.thisObject as? Drawable ?: return
+            val emojiColor = synchronized(slqEmojiColorMap) { slqEmojiColorMap[drawable] } ?: return
+            val canvas = param.args.getOrNull(0) as? Canvas ?: return
+            val bounds = drawable.bounds
+            if (bounds.isEmpty) {
+                param.result = null
+                return
+            }
+            val density = resolveAppContext()?.resources?.displayMetrics?.density ?: 3f
+            val paint = runCatching { borderDrawablePaintField?.get(drawable) as? Paint }.getOrNull()
+            val strokePx = paint?.strokeWidth?.takeIf { it > 0f } ?: (RECALLED_BORDER_WIDTH_DP * density)
+            val alpha = paint?.alpha ?: 255
+            val drawer = emojiDrawer.get() ?: EmojiBorderDrawer()
+            val rect = drawer.rect
+            rect.set(bounds)
+            val inset = strokePx / 2f
+            rect.inset(inset, inset)
+            if (rect.width() <= 0f || rect.height() <= 0f) {
+                param.result = null
+                return
+            }
+            val radius = minOf(rect.width(), rect.height()) / 2f
+
+            val fillPaint = drawer.fillPaint
+            fillPaint.color = (emojiColor and 0x00FFFFFF) or 0x1A000000
+            if (alpha < 255) {
+                fillPaint.alpha = (alpha * 0x1A) / 255
+            }
+            canvas.drawRoundRect(rect, radius, radius, fillPaint)
+
+            val strokePaint = drawer.strokePaint
+            strokePaint.color = emojiColor
+            if (alpha < 255) {
+                strokePaint.alpha = alpha
+            }
+            strokePaint.strokeWidth = strokePx
+            if (drawer.lastDensity != density) {
+                strokePaint.pathEffect = DashPathEffect(floatArrayOf(5f * density, 4f * density), 0f)
+                drawer.lastDensity = density
+            }
+            canvas.drawRoundRect(rect, radius, radius, strokePaint)
+            param.result = null
         }
     }
 }
