@@ -35,12 +35,16 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -133,8 +137,31 @@ object MessengerAntiRecall {
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gsf-anti-recall-io").apply { isDaemon = true }
     }
+    private val pumpExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "gsf-anti-recall-pump").apply { isDaemon = true }
+    }
     private val contextHookInstalled = AtomicBoolean(false)
     private val pruneScheduled = AtomicBoolean(false)
+
+    // Headless MailboxThreadDataSource pump state (archives messages even while chat is closed)
+    private const val PUMP_DEBOUNCE_MS = 3_000L
+    private const val PUMP_TTL_SECONDS = 45L
+    private const val MAX_CONCURRENT_PUMPS = 8
+
+    @Volatile private var threadSourceCtor: Constructor<*>? = null
+    @Volatile private var threadSourceAddObserver: Method? = null
+    @Volatile private var threadSourceRemoveObserver: Method? = null
+    @Volatile private var threadSourceRequestFetch: Method? = null
+    @Volatile private var threadSourceObserverIface: Class<*>? = null
+    @Volatile private var threadSourceTemplateArgs: Array<Any?>? = null
+    private val activePumps = ConcurrentHashMap<Long, Pair<Any, Any>>()
+    private val lastPumpMs = ConcurrentHashMap<Long, Long>()
+    private val recentThreadIds: MutableMap<Long, Long> = Collections.synchronizedMap(
+        object : LinkedHashMap<Long, Long>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Long>?): Boolean =
+                size > 64
+        }
+    )
     private val recalledKeys = ConcurrentHashMap.newKeySet<String>()
     private val recalledMsgInstances: MutableMap<Any, Boolean> =
         Collections.synchronizedMap(WeakHashMap())
@@ -339,6 +366,9 @@ object MessengerAntiRecall {
         // 5) Resolve and hook notification capture & anti-retraction
         installNotificationHooks(lp, modulePath, cl)
 
+        // 5b) Resolve and hook MailboxThreadDataSource for headless background archiving
+        installThreadSourcePumpHooks(lp, modulePath, cl)
+
         // 6) Resolve and hook native Litho border overlay around recalled messages & media
         installBorderHooks(lp, modulePath, cl)
     }
@@ -367,6 +397,9 @@ object MessengerAntiRecall {
                         val act = param.thisObject as? Activity ?: return
                         if (appContextRef == null) {
                             setAppContext(act.applicationContext ?: act)
+                        }
+                        if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) {
+                            pumpRecentThreads()
                         }
                     }
                 },
@@ -1170,7 +1203,11 @@ object MessengerAntiRecall {
                             object : XC_MethodHook() {
                                 override fun beforeHookedMethod(param: MethodHookParam) {
                                     if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
-                                    captureFromNewMessageNotification(param.args.getOrNull(1))
+                                    val notif = param.args.getOrNull(1)
+                                    captureFromNewMessageNotification(notif)
+                                    extractThreadIdFromNotification(notif)?.let { tid ->
+                                        pumpThread(tid)
+                                    }
                                 }
                             },
                         )
@@ -1260,6 +1297,189 @@ object MessengerAntiRecall {
                 ?.apply { isAccessible = true }
             f?.get(obj) as? String
         }.getOrNull()
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Headless MailboxThreadDataSource Pump (archives messages even while chat/app is closed)
+    // ------------------------------------------------------------------------------------------
+
+    private fun installThreadSourcePumpHooks(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        cl: ClassLoader,
+    ) {
+        try {
+            val methods = Resolver.resolve(lp, modulePath, 3, "msgr_ar_thread_source_v1") { bridge ->
+                val srcCls = bridge.findClass(
+                    FindClass.create().matcher(
+                        ClassMatcher.create().usingStrings("MailboxThreadDataSource", "addObserver: ")
+                    )
+                ).firstOrNull() ?: return@resolve null
+
+                val addObs = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(srcCls.name)
+                            .paramCount(1)
+                            .usingStrings("addObserver: ")
+                    )
+                ).firstOrNull() ?: return@resolve null
+
+                val removeObs = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(srcCls.name)
+                            .paramCount(1)
+                            .usingStrings("removeObserver: ")
+                    )
+                ).firstOrNull() ?: return@resolve null
+
+                val reqFetch = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(srcCls.name)
+                            .paramTypes(Int::class.javaPrimitiveType!!)
+                            .returnType(Void.TYPE)
+                    )
+                ).firstOrNull() ?: return@resolve null
+
+                listOf(addObs, removeObs, reqFetch)
+            }
+
+            if (methods == null || methods.size != 3) {
+                XposedBridge.log("$TAG: [msgr-ar] thread source not found")
+                return
+            }
+
+            val addObs = methods[0].apply { runCatching { isAccessible = true } }
+            val removeObs = methods[1].apply { runCatching { isAccessible = true } }
+            val reqFetch = methods[2].apply { runCatching { isAccessible = true } }
+            val srcCls = addObs.declaringClass
+            val ctor = srcCls.declaredConstructors.firstOrNull { c ->
+                val p = c.parameterTypes
+                p.size == 10 && p[4] == Long::class.javaPrimitiveType
+            }?.apply { runCatching { isAccessible = true } }
+
+            if (ctor == null) {
+                XposedBridge.log("$TAG: [msgr-ar] thread source ctor not found on ${srcCls.name}")
+                return
+            }
+
+            threadSourceCtor = ctor
+            threadSourceAddObserver = addObs
+            threadSourceRemoveObserver = removeObs
+            threadSourceRequestFetch = reqFetch
+            threadSourceObserverIface = addObs.parameterTypes.firstOrNull()
+
+            XposedBridge.hookMethod(
+                ctor,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (threadSourceTemplateArgs != null) return
+                        val args = param.args ?: return
+                        if (args.size == 10 && args[0] != null && args[1] != null && args[2] != null && args[3] != null) {
+                            threadSourceTemplateArgs = args.clone()
+                            XposedBridge.log("$TAG: [msgr-ar] captured thread source template from ${srcCls.name}")
+                        }
+                    }
+                },
+            )
+            XposedBridge.log(
+                "$TAG: [msgr-ar] thread source resolved (${srcCls.name}, add=${addObs.name}, rm=${removeObs.name}, fetch=${reqFetch.name})"
+            )
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] installThreadSourcePumpHooks failed: $t")
+        }
+    }
+
+    private fun extractThreadIdFromNotification(notif: Any?): Long? {
+        if (notif == null) return null
+        return runCatching {
+            val msgObj = notif.javaClass.declaredFields
+                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == MSG_MODEL }
+                ?.apply { isAccessible = true }
+                ?.get(notif) ?: return@runCatching null
+            val tkObj = msgObj.javaClass.declaredFields
+                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == THREAD_KEY }
+                ?.apply { isAccessible = true }
+                ?.get(msgObj) ?: return@runCatching null
+            val longs = tkObj.javaClass.declaredFields
+                .filter { !Modifier.isStatic(it.modifiers) && it.type == Long::class.javaPrimitiveType }
+                .mapNotNull { f ->
+                    runCatching {
+                        f.isAccessible = true
+                        f.getLong(tkObj)
+                    }.getOrNull()
+                }
+                .filter { it > 0L }
+            longs.maxOrNull()
+        }.getOrNull()
+    }
+
+    private fun pumpRecentThreads() {
+        val ids = synchronized(recentThreadIds) { recentThreadIds.keys.toList() }
+        for (tid in ids.takeLast(3)) {
+            pumpThread(tid)
+        }
+    }
+
+    private fun pumpThread(threadId: Long) {
+        if (threadId <= 0L) return
+        recentThreadIds[threadId] = System.currentTimeMillis()
+        val ctor = threadSourceCtor ?: return
+        val addObs = threadSourceAddObserver ?: return
+        val rmObs = threadSourceRemoveObserver ?: return
+        val reqFetch = threadSourceRequestFetch ?: return
+        val obsIface = threadSourceObserverIface ?: return
+        val tmpl = threadSourceTemplateArgs ?: run {
+            XposedBridge.log("$TAG: [msgr-ar] pump skipped for $threadId (no template yet)")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val prev = lastPumpMs[threadId] ?: 0L
+        if (now - prev < PUMP_DEBOUNCE_MS) return
+        if (activePumps.size >= MAX_CONCURRENT_PUMPS && !activePumps.containsKey(threadId)) return
+        lastPumpMs[threadId] = now
+
+        pumpExecutor.execute {
+            runCatching {
+                val existing = activePumps[threadId]
+                if (existing != null) {
+                    reqFetch.invoke(existing.first, 0)
+                    return@runCatching
+                }
+                val args = tmpl.clone()
+                args[4] = threadId
+                val src = ctor.newInstance(*args) ?: return@runCatching
+                val cl = obsIface.classLoader ?: return@runCatching
+                val noOpObserver = Proxy.newProxyInstance(cl, arrayOf(obsIface)) { proxy, method, mArgs ->
+                    when {
+                        method.declaringClass == Any::class.java -> when (method.name) {
+                            "equals" -> mArgs?.getOrNull(0) === proxy
+                            "hashCode" -> System.identityHashCode(proxy)
+                            "toString" -> "GsfNoOpThreadObserver"
+                            else -> null
+                        }
+                        else -> null
+                    }
+                }
+                addObs.invoke(src, noOpObserver)
+                activePumps[threadId] = src to noOpObserver
+                reqFetch.invoke(src, 0)
+                XposedBridge.log("$TAG: [msgr-ar] pumped thread $threadId")
+
+                pumpExecutor.schedule(
+                    {
+                        val pair = activePumps.remove(threadId) ?: return@schedule
+                        runCatching { rmObs.invoke(pair.first, pair.second) }
+                    },
+                    PUMP_TTL_SECONDS,
+                    TimeUnit.SECONDS,
+                )
+            }.onFailure { t ->
+                XposedBridge.log("$TAG: [msgr-ar] pumpThread($threadId) failed: $t")
+            }
+        }
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1497,6 +1717,13 @@ object MessengerAntiRecall {
                         mediaMap.put(path, mirroredName)
                     }
                 }
+                for (uriStr in record.downloadUris) {
+                    if (mediaMap.has(uriStr)) continue
+                    val mirroredName = mirrorUriToVault(ctx, mediaDir, uriStr)
+                    if (mirroredName != null) {
+                        mediaMap.put(uriStr, mirroredName)
+                    }
+                }
                 if (mediaMap.length() > 0) {
                     record.json.put("media", mediaMap)
                 }
@@ -1518,10 +1745,15 @@ object MessengerAntiRecall {
         }
     }
 
-    private class MemorySnapshot(val json: JSONObject, val localPaths: List<String>)
+    private class MemorySnapshot(
+        val json: JSONObject,
+        val localPaths: List<String>,
+        val downloadUris: List<String> = emptyList(),
+    )
 
     private fun buildSnapshotInMemory(msg: Any): MemorySnapshot? {
         val localPaths = LinkedHashSet<String>()
+        val downloadUris = LinkedHashSet<String>()
         val json = JSONObject().apply {
             put("ver", appVersionCode)
             put("ts", System.currentTimeMillis())
@@ -1547,6 +1779,7 @@ object MessengerAntiRecall {
                 for (item in list) {
                     if (item is Parcelable) {
                         collectLocalPaths(item, localPaths)
+                        collectDownloadUris(item, downloadUris)
                         marshalParcelableBase64(item)?.let(arr::put)
                     }
                 }
@@ -1558,6 +1791,7 @@ object MessengerAntiRecall {
             videoModel?.msgCls?.isInstance(msg) == true -> {
                 val vid = videoMsgField?.get(msg) as? Parcelable ?: return null
                 collectLocalPaths(vid, localPaths)
+                collectDownloadUris(vid, downloadUris)
                 val b64 = marshalParcelableBase64(vid) ?: return null
                 json.put("type", TYPE_VIDEO)
                 json.put("item", b64)
@@ -1568,7 +1802,9 @@ object MessengerAntiRecall {
                 val dur = audioMsgDurField?.getLong(msg) ?: 0L
                 val wave = audioMsgWaveField?.get(msg) as? Parcelable
                 if (uri != null) {
-                    extractLocalFilePath(uri.toString())?.let(localPaths::add)
+                    val s = uri.toString()
+                    extractLocalFilePath(s)?.let(localPaths::add)
+                    if (isDownloadableUri(s)) downloadUris.add(s)
                 }
                 json.put("type", TYPE_AUDIO)
                 json.put("uri", uri?.toString() ?: "")
@@ -1619,6 +1855,7 @@ object MessengerAntiRecall {
                 json.put("summary", "[Sticker]")
                 if (stk != null) {
                     collectLocalPaths(stk, localPaths)
+                    collectDownloadUris(stk, downloadUris)
                     marshalParcelableBase64(stk)?.let { json.put("item", it) }
                 }
                 (stickerMsgBoolField?.get(msg) as? Boolean)?.let { json.put("bool", it) }
@@ -1627,6 +1864,7 @@ object MessengerAntiRecall {
             stickerAssetModel?.msgCls?.isInstance(msg) == true -> {
                 val photo = stickerAssetMsgPhotoField?.get(msg) as? Parcelable ?: return null
                 collectLocalPaths(photo, localPaths)
+                collectDownloadUris(photo, downloadUris)
                 val b64 = marshalParcelableBase64(photo) ?: return null
                 json.put("type", TYPE_STICKER_ASSET)
                 json.put("item", b64)
@@ -1652,7 +1890,7 @@ object MessengerAntiRecall {
             else -> return null
         }
 
-        return MemorySnapshot(json, localPaths.toList())
+        return MemorySnapshot(json, localPaths.toList(), downloadUris.toList())
     }
 
     private fun restoreFromDiskVault(ctx: Context, tombstone: Any, keys: List<String>): Any? {
@@ -2003,6 +2241,68 @@ object MessengerAntiRecall {
         } finally {
             parcel.recycle()
         }
+    }
+
+    private fun isDownloadableUri(raw: String): Boolean =
+        raw.startsWith("msys://") || raw.startsWith("content://") || raw.startsWith("https://") || raw.startsWith("http://")
+
+    private fun collectDownloadUris(obj: Any, out: MutableSet<String>) {
+        for (f in obj.javaClass.declaredFields) {
+            if (Modifier.isStatic(f.modifiers)) continue
+            runCatching {
+                f.isAccessible = true
+                when (val v = f.get(obj)) {
+                    is Uri -> v.toString().takeIf(::isDownloadableUri)?.let(out::add)
+                    is String -> v.takeIf(::isDownloadableUri)?.let(out::add)
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun mirrorUriToVault(ctx: Context, mediaDir: File, uriStr: String): String? {
+        return runCatching {
+            val hash = hashKey(uriStr).take(24)
+            mediaDir.listFiles()?.firstOrNull { it.name.startsWith("${hash}_") && it.length() > 0L }?.let {
+                return@runCatching it.name
+            }
+            val safeTail = uriStr.substringAfterLast('/').substringBefore('?')
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(40).ifEmpty { "bin" }
+            val dstName = "${hash}_$safeTail"
+            val dst = File(mediaDir, dstName)
+            val tmp = File(mediaDir, "$dstName.tmp")
+            var total = 0L
+            val buf = ByteArray(16 * 1024)
+            val input = if (uriStr.startsWith("https://") || uriStr.startsWith("http://")) {
+                val conn = (URL(uriStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = true
+                }
+                if (conn.responseCode !in 200..299) return@runCatching null
+                conn.inputStream
+            } else {
+                ctx.contentResolver.openInputStream(Uri.parse(uriStr)) ?: return@runCatching null
+            }
+            input.use { ins ->
+                tmp.outputStream().use { outs ->
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_SINGLE_MEDIA_BYTES) {
+                            tmp.delete()
+                            return@runCatching null
+                        }
+                        outs.write(buf, 0, n)
+                    }
+                }
+            }
+            if (total > 0L && tmp.renameTo(dst)) dstName else {
+                tmp.delete()
+                null
+            }
+        }.getOrNull()
     }
 
     private fun collectLocalPaths(obj: Any, out: MutableSet<String>) {
