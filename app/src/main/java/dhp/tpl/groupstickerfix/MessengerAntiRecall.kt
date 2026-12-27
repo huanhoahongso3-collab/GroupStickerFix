@@ -99,7 +99,7 @@ object MessengerAntiRecall {
     private const val RECALLED_BORDER_WIDTH_DP = 2
     private const val RECALLED_BORDER_RADIUS_DP = 18f
     private const val RECALLED_MULTI_PHOTO_RADIUS_DP = 12f
-    private const val RECALLED_LIKE_RECT_RADIUS_DP = 10f
+    private const val RECALLED_LIKE_RECT_RADIUS_DP = 0f
     private const val RECALLED_BORDER_COLOR_LIGHT = 0xFFE53935.toInt()
     private const val RECALLED_BORDER_COLOR_DARK = 0xFFFF5252.toInt()
     private const val RECALLED_EMOJI_BORDER_COLOR_LIGHT = 0xFFFF6D00.toInt()
@@ -3593,7 +3593,11 @@ object MessengerAntiRecall {
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return
             val ctor = borderComponentCtor ?: return
             val ctx = extractContextFromLitho(param.args.getOrNull(1)) ?: resolveAppContext()
-            val radii = extractRadiiFromRoundedResult(outComp) ?: computeBubbleRadii(vcI, sa7, ctx)
+            val radii = if (isCurrentFrameEmoji(sa7)) {
+                floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+            } else {
+                extractRadiiFromRoundedResult(outComp) ?: computeBubbleRadii(vcI, sa7, ctx)
+            }
             val color = recalledBorderColor(ctx)
             val widthBits = java.lang.Double.doubleToRawLongBits(RECALLED_BORDER_WIDTH_DP.toDouble())
             val wrapped = runCatching { ctor.newInstance(outComp, radii, color, widthBits) }.getOrNull() ?: return
