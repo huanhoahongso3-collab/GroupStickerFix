@@ -3562,6 +3562,7 @@ object MessengerAntiRecall {
             if (!isBorderEnabled()) return
             val sa7 = param.args.getOrNull(1) ?: return
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return
+            if (isCurrentFrameEmoji(sa7)) return
             val ctx = param.args.getOrNull(0) as? Context
             val cfg = recalledBorderConfig(ctx) ?: return
             markBorderAppliedInFrame(sa7)
@@ -3811,7 +3812,7 @@ object MessengerAntiRecall {
                 param.result = null
                 return
             }
-            val radius = minOf(rect.width(), rect.height()) / 2f
+            val radius = 0f
 
             val fillPaint = drawer.fillPaint
             fillPaint.color = (emojiColor and 0x00FFFFFF) or 0x1A000000
