@@ -77,10 +77,16 @@ object MessengerAntiRecall {
 
     private const val RECALLED_BORDER_WIDTH_DP = 2
     private const val RECALLED_BORDER_RADIUS_DP = 18f
+    private const val RECALLED_MULTI_PHOTO_RADIUS_DP = 12f
     private const val RECALLED_BORDER_COLOR_LIGHT = 0xFFE53935.toInt()
     private const val RECALLED_BORDER_COLOR_DARK = 0xFFFF5252.toInt()
 
-    private class BorderRenderFrame(val recalled: Boolean, var borderApplied: Boolean = false)
+    private class BorderRenderFrame(
+        val sa7: Any?,
+        val keys: Set<String>,
+        val recalled: Boolean,
+        var borderApplied: Boolean = false,
+    )
 
     private val inHook = object : ThreadLocal<Boolean>() {
         override fun initialValue(): Boolean = false
@@ -97,6 +103,10 @@ object MessengerAntiRecall {
     private val recalledKeys = ConcurrentHashMap.newKeySet<String>()
     private val recalledMsgObjects: MutableMap<Any, Boolean> =
         Collections.synchronizedMap(WeakHashMap())
+    private val renderedWithBorderKeys = ConcurrentHashMap.newKeySet<String>()
+    private val renderedWithBorderObjects: MutableMap<Any, Boolean> =
+        Collections.synchronizedMap(WeakHashMap())
+    private val diffEventFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val notifTextFallback = Collections.synchronizedMap(
         object : LinkedHashMap<String, String>(256, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
@@ -150,6 +160,7 @@ object MessengerAntiRecall {
     @Volatile private var baseBuilderCls: Class<*>? = null
     @Volatile private var toBuilderMethod: Method? = null
     @Volatile private var getIdMethod: Method? = null
+    @Volatile private var offlineIdMethod: Method? = null
     @Volatile private var baseBuilderFields: List<Field> = emptyList()
     @Volatile private var immutableListCopyOf: Method? = null
 
@@ -187,9 +198,22 @@ object MessengerAntiRecall {
     @Volatile private var borderConfigDark: Any? = null
     @Volatile private var borderComponentCtor: Constructor<*>? = null
     @Volatile private var rowGetMessageMethod: Method? = null
+    @Volatile private var rowGetStateMethod: Method? = null
+    @Volatile private var stateGetCornerMaskMethod: Method? = null
+    @Volatile private var sa7IsSenderMethod: Method? = null
+    @Volatile private var rowItemIfaceCls: Class<*>? = null
     @Volatile private var decoratorAm7Name: String? = null
     @Volatile private var decoratorBwRMethod: Method? = null
     @Volatile private var cornersOutlineKey: Any? = null
+    @Volatile private var roundedCornersKey: Any? = null
+    @Volatile private var roundedCornersCompCls: Class<*>? = null
+    @Volatile private var roundedCornersRadiiField: Field? = null
+    @Volatile private var containerChildrenField: Field? = null
+    @Volatile private var cornerRadiusProviderField: Field? = null
+    @Volatile private var cornerRadiusProviderRef: Any? = null
+    @Volatile private var cornerRadiusByyMethod: Method? = null
+    @Volatile private var messageRowCompCls: Class<*>? = null
+    @Volatile private var messageRowVcIField: Field? = null
     @Volatile private var fallbackBorderDecorator: Any? = null
     @Volatile private var lithoCtxContextField: Field? = null
 
@@ -815,7 +839,15 @@ object MessengerAntiRecall {
             if (actualBase != null) {
                 getIdMethod = actualBase.declaredMethods.firstOrNull { m ->
                     m.name == "getId" && m.parameterCount == 0 && m.returnType == String::class.java
-                }
+                }?.apply { runCatching { isAccessible = true } }
+                offlineIdMethod = actualBase.declaredMethods.firstOrNull { m ->
+                    !Modifier.isStatic(m.modifiers) &&
+                        m.parameterCount == 0 &&
+                        m.returnType == String::class.java &&
+                        m.name != "getId" &&
+                        m.name != "getLoggingId" &&
+                        m.name != "toString"
+                }?.apply { runCatching { isAccessible = true } }
             }
         }
         val bBuilder = textModel?.builderCls?.superclass ?: videoModel?.builderCls?.superclass ?: audioModel?.builderCls?.superclass
@@ -1266,8 +1298,7 @@ object MessengerAntiRecall {
     private fun extractRowKeys(msgList: Any, row: Int, msg: Any?): List<String> {
         val out = LinkedHashSet<String>()
         if (msg != null) {
-            val id = runCatching { getIdMethod?.invoke(msg) as? String }.getOrNull()
-            if (!id.isNullOrEmpty()) out.add(id)
+            out.addAll(extractSa7Keys(msg))
         }
         val r1 = runCatching { id1Method?.invoke(msgList, row) as? String }.getOrNull()
         val r2 = runCatching { id2Method?.invoke(msgList, row) as? String }.getOrNull()
@@ -1827,13 +1858,20 @@ object MessengerAntiRecall {
     // Recalled Message Border Overlay (Native Litho Border + Universal Fallback Decorator)
     // ------------------------------------------------------------------------------------------
 
+    private fun extractSa7Keys(sa7: Any?): Set<String> {
+        if (sa7 == null) return emptySet()
+        val out = LinkedHashSet<String>(2)
+        val id = runCatching { getIdMethod?.invoke(sa7) as? String }.getOrNull()
+        if (!id.isNullOrEmpty()) out.add(id)
+        val offlineId = runCatching { offlineIdMethod?.invoke(sa7) as? String }.getOrNull()
+        if (!offlineId.isNullOrEmpty()) out.add(offlineId)
+        return out
+    }
+
     private fun markRecalled(keys: List<String>, msg: Any?) {
         recalledKeys.addAll(keys)
         if (msg == null) return
-        val id = runCatching { getIdMethod?.invoke(msg) as? String }.getOrNull()
-        if (!id.isNullOrEmpty()) {
-            recalledKeys.add(id)
-        }
+        recalledKeys.addAll(extractSa7Keys(msg))
         synchronized(recalledMsgObjects) {
             recalledMsgObjects[msg] = true
         }
@@ -1842,9 +1880,44 @@ object MessengerAntiRecall {
     private fun isRecalledMsg(sa7: Any?): Boolean {
         if (sa7 == null) return false
         if (tombstoneCls?.isInstance(sa7) == true) return false
-        val id = runCatching { getIdMethod?.invoke(sa7) as? String }.getOrNull()
-        if (!id.isNullOrEmpty() && id in recalledKeys) return true
+        val keys = extractSa7Keys(sa7)
+        if (keys.any { it in recalledKeys }) return true
         return synchronized(recalledMsgObjects) { recalledMsgObjects.containsKey(sa7) }
+    }
+
+    private fun markRenderedWithBorder(sa7: Any?) {
+        if (sa7 == null) return
+        val keys = extractSa7Keys(sa7)
+        if (keys.isNotEmpty()) renderedWithBorderKeys.addAll(keys)
+        synchronized(renderedWithBorderObjects) {
+            renderedWithBorderObjects[sa7] = true
+        }
+    }
+
+    private fun wasRenderedWithBorder(sa7: Any?): Boolean {
+        if (sa7 == null) return false
+        val keys = extractSa7Keys(sa7)
+        if (keys.any { it in renderedWithBorderKeys }) return true
+        return synchronized(renderedWithBorderObjects) { renderedWithBorderObjects.containsKey(sa7) }
+    }
+
+    private fun isSameMessage(frame: BorderRenderFrame, sa7: Any?): Boolean {
+        if (sa7 == null) return false
+        if (frame.sa7 === sa7) return true
+        if (frame.keys.isNotEmpty() && extractSa7Keys(sa7).any { it in frame.keys }) return true
+        return false
+    }
+
+    private fun isBorderAlreadyApplied(sa7: Any?): Boolean {
+        val frame = borderRenderStack.get()?.peekLast() ?: return false
+        return frame.borderApplied && isSameMessage(frame, sa7)
+    }
+
+    private fun markBorderAppliedInFrame(sa7: Any?) {
+        val frame = borderRenderStack.get()?.peekLast() ?: return
+        if (isSameMessage(frame, sa7)) {
+            frame.borderApplied = true
+        }
     }
 
     private fun isDarkTheme(ctx: Context?): Boolean {
@@ -2011,6 +2084,7 @@ object MessengerAntiRecall {
 
                 val componentCls = repliedDecoMethod.returnType
                 val rowItemIface = repliedDecoMethod.parameterTypes[3]
+                rowItemIfaceCls = rowItemIface
                 val sa7Iface = cvhMethods?.firstOrNull()?.parameterTypes?.getOrNull(1)
 
                 rowGetMessageMethod = rowItemIface.declaredMethods.firstOrNull { m ->
@@ -2020,6 +2094,10 @@ object MessengerAntiRecall {
                         val base = baseMsgCls
                         base != null && m.returnType.isAssignableFrom(base) && m.returnType != Any::class.java
                     }
+                }?.apply { runCatching { isAccessible = true } }
+
+                rowGetStateMethod = rowItemIface.declaredMethods.firstOrNull { m ->
+                    m.parameterCount == 0 && m.name != rowGetMessageMethod?.name
                 }?.apply { runCatching { isAccessible = true } }
 
                 borderComponentCtor = borderCompRenderMethod.declaringClass.declaredConstructors.firstOrNull { c ->
@@ -2092,7 +2170,115 @@ object MessengerAntiRecall {
             XposedBridge.log("$TAG: [msgr-ar] border fallback meta resolve failed: $t")
         }
 
-        // 3) Hook decorator registry (BRi.B04) to prepend fallback border on sticker/non-outline renderers
+        // 3) Hook RoundedCornersDecorator (photo/GIF/video clipping) for pixel-exact borders
+        try {
+            val roundedMethods = Resolver.resolve(lp, modulePath, 2, "msgr_ar_border_rounded_v2") { bridge ->
+                val repliedDeco = findRepliedToDecoratorMethod(bridge) ?: return@resolve null
+                val componentClsName = repliedDeco.returnTypeName
+                val borderGetterInv = repliedDeco.invokes.firstOrNull { inv ->
+                    val p = inv.paramTypeNames
+                    p.size == 2 &&
+                        p[0] == "android.content.Context" &&
+                        inv.returnTypeName != "void" &&
+                        inv.returnTypeName != "int" &&
+                        !inv.returnTypeName.startsWith("java.")
+                } ?: return@resolve null
+                val sa7IfaceName = borderGetterInv.paramTypeNames[1]
+                val cornerRadiusInv = repliedDeco.invokes.firstOrNull { inv ->
+                    val p = inv.paramTypeNames
+                    p.size == 2 &&
+                        p[1] == "boolean" &&
+                        (inv.returnTypeName == "float[]" || inv.returnTypeName == "[F")
+                } ?: return@resolve null
+
+                val roundedDeco = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .name(repliedDeco.name)
+                            .paramCount(6)
+                            .returnType(componentClsName)
+                            .addInvoke {
+                                declaredClass(cornerRadiusInv.declaredClassName)
+                                name(cornerRadiusInv.name)
+                            }
+                    )
+                ).firstOrNull { md ->
+                    md.declaredClassName != repliedDeco.declaredClassName &&
+                        md.invokes.any { inv ->
+                            val p = inv.paramTypeNames
+                            inv.name == "<init>" &&
+                                p.size == 5 &&
+                                p[0] == componentClsName &&
+                                (p[2] == "float[]" || p[2] == "[F") &&
+                                p[3] == "boolean" &&
+                                p[4] == "boolean"
+                        }
+                } ?: return@resolve null
+
+                val isSenderInv = roundedDeco.invokes.firstOrNull { inv ->
+                    inv.declaredClassName == sa7IfaceName &&
+                        inv.paramTypeNames.isEmpty() &&
+                        inv.returnTypeName == "boolean"
+                } ?: return@resolve null
+
+                val sa7IsSender = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(sa7IfaceName)
+                            .name(isSenderInv.name)
+                            .paramCount(0)
+                            .returnType("boolean")
+                    )
+                ).firstOrNull() ?: return@resolve null
+
+                listOf(roundedDeco, sa7IsSender)
+            }
+
+            if (roundedMethods != null && roundedMethods.size == 2) {
+                val roundedDecoMethod = roundedMethods[0]
+                sa7IsSenderMethod = roundedMethods[1].apply { runCatching { isAccessible = true } }
+                val roundedDecoCls = roundedDecoMethod.declaringClass
+                val oneArgCtor = roundedDecoCls.declaredConstructors
+                    .firstOrNull { it.parameterCount == 1 }
+                    ?.apply { runCatching { isAccessible = true } }
+                val fNdIface = oneArgCtor?.parameterTypes?.getOrNull(0)
+                if (fNdIface != null) {
+                    cornerRadiusProviderField = roundedDecoCls.declaredFields.firstOrNull { f ->
+                        !Modifier.isStatic(f.modifiers) && f.type == fNdIface
+                    }?.apply { runCatching { isAccessible = true } }
+                    val byyM = fNdIface.declaredMethods.firstOrNull { m ->
+                        m.parameterCount == 2 &&
+                            m.parameterTypes[1] == Boolean::class.javaPrimitiveType &&
+                            m.returnType == FloatArray::class.java
+                    }?.apply { runCatching { isAccessible = true } }
+                    cornerRadiusByyMethod = byyM
+                    val cornerMaskCls = byyM?.parameterTypes?.getOrNull(0)
+                    if (cornerMaskCls != null) {
+                        stateGetCornerMaskMethod = rowGetStateMethod?.returnType?.declaredMethods?.firstOrNull { m ->
+                            m.parameterCount == 0 && m.returnType == cornerMaskCls
+                        }?.apply { runCatching { isAccessible = true } }
+                    }
+                    val keyMethod = decoratorBwRMethod
+                    if (keyMethod != null && oneArgCtor != null && fNdIface.isInterface) {
+                        roundedCornersKey = runCatching {
+                            val dummy = Proxy.newProxyInstance(cl, arrayOf(fNdIface)) { _, _, _ -> null }
+                            val inst = oneArgCtor.newInstance(dummy)
+                            keyMethod.invoke(inst)
+                        }.getOrNull()
+                    }
+                }
+                XposedBridge.hookMethod(roundedDecoMethod, roundedCornersHook)
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] hooked RoundedCornersDecorator -> ${roundedDecoCls.name}.${roundedDecoMethod.name} (key=${roundedCornersKey != null})"
+                )
+            } else {
+                XposedBridge.log("$TAG: [msgr-ar] RoundedCornersDecorator not found")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] RoundedCornersDecorator resolve failed: $t")
+        }
+
+        // 4) Hook decorator registry (BRi.B04) to insert fallback border on recalled rows
         if (fallbackBorderDecorator != null) {
             try {
                 val decoRegMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_border_deco_reg_v1") { bridge ->
@@ -2144,27 +2330,166 @@ object MessengerAntiRecall {
                 XposedBridge.log("$TAG: [msgr-ar] decorator registry resolve failed: $t")
             }
         }
+
+        // 5) Hook DataDiffSection OnCheckIsSameContent + KComponent.isEquivalentProps so live recalls always re-render
+        try {
+            val diffMethods = Resolver.resolve(lp, modulePath, 2, "msgr_ar_border_diff_v1") { bridge ->
+                val orchestrator = findOrchestratorMethod(bridge) ?: return@resolve null
+                val sectionEvent = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .paramCount(2)
+                            .returnType("java.lang.Object")
+                            .usingStrings("ThreadViewGroupSection", "skip_layout_before_insert")
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val rowCompRender = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .paramCount(1)
+                            .returnType(orchestrator.returnTypeName)
+                            .addInvoke {
+                                declaredClass(orchestrator.declaredClassName)
+                                name(orchestrator.name)
+                            }
+                    )
+                ).firstOrNull() ?: return@resolve null
+                listOf(sectionEvent, rowCompRender)
+            }
+
+            if (diffMethods != null && diffMethods.size == 2) {
+                val sectionEventMethod = diffMethods[0]
+                val rowCompRenderMethod = diffMethods[1]
+                XposedBridge.hookMethod(sectionEventMethod, sectionDiffHook)
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] hooked section diff -> ${sectionEventMethod.declaringClass.name}.${sectionEventMethod.name}"
+                )
+
+                val rowCompCls = rowCompRenderMethod.declaringClass
+                messageRowCompCls = rowCompCls
+                val rowIface = rowItemIfaceCls
+                if (rowIface != null) {
+                    messageRowVcIField = rowCompCls.declaredFields.firstOrNull { f ->
+                        !Modifier.isStatic(f.modifiers) && f.type == rowIface
+                    }?.apply { runCatching { isAccessible = true } }
+                }
+                val equivMethod = rowCompCls.superclass?.declaredMethods?.firstOrNull { m ->
+                    m.name == "isEquivalentProps" && m.parameterCount == 1
+                }
+                if (equivMethod != null && messageRowVcIField != null) {
+                    XposedBridge.hookMethod(equivMethod, equivPropsHook)
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] hooked isEquivalentProps -> ${equivMethod.declaringClass.name}.${equivMethod.name} (target=${rowCompCls.name})"
+                    )
+                } else {
+                    XposedBridge.log("$TAG: [msgr-ar] isEquivalentProps not hooked (method=${equivMethod != null}, field=${messageRowVcIField != null})")
+                }
+            } else {
+                XposedBridge.log("$TAG: [msgr-ar] section diff / row component methods not found")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] section diff resolve failed: $t")
+        }
+    }
+
+    private fun extractRadiiFromRoundedResult(outComp: Any): FloatArray? {
+        val cachedListField = containerChildrenField
+        val cachedRadiiField = roundedCornersRadiiField
+        val cachedCompCls = roundedCornersCompCls
+        if (cachedListField != null && cachedRadiiField != null && cachedCompCls != null &&
+            cachedListField.declaringClass.isInstance(outComp)
+        ) {
+            val fast = runCatching {
+                val children = cachedListField.get(outComp) as? List<*> ?: return@runCatching null
+                val child = children.firstOrNull() ?: return@runCatching null
+                if (!cachedCompCls.isInstance(child)) return@runCatching null
+                val arr = cachedRadiiField.get(child) as? FloatArray ?: return@runCatching null
+                when {
+                    arr.size == 8 -> arr
+                    arr.size > 8 -> arr.copyOf(8)
+                    else -> null
+                }
+            }.getOrNull()
+            if (fast != null) return fast
+        }
+
+        var cls: Class<*>? = outComp.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (f in cls.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || !List::class.java.isAssignableFrom(f.type)) continue
+                val list = runCatching {
+                    f.isAccessible = true
+                    f.get(outComp) as? List<*>
+                }.getOrNull() ?: continue
+                val child = list.firstOrNull() ?: continue
+                val rField = child.javaClass.declaredFields.firstOrNull { rf ->
+                    !Modifier.isStatic(rf.modifiers) && rf.type == FloatArray::class.java
+                } ?: continue
+                val arr = runCatching {
+                    rField.isAccessible = true
+                    rField.get(child) as? FloatArray
+                }.getOrNull() ?: continue
+                if (arr.size >= 8) {
+                    containerChildrenField = f
+                    roundedCornersCompCls = child.javaClass
+                    roundedCornersRadiiField = rField
+                    return if (arr.size == 8) arr else arr.copyOf(8)
+                }
+            }
+            cls = cls.superclass
+        }
+        return null
+    }
+
+    private fun computeBubbleRadii(vcI: Any?, sa7: Any?, ctx: Context?): FloatArray {
+        val provider = cornerRadiusProviderRef
+        val byyM = cornerRadiusByyMethod
+        val getState = rowGetStateMethod
+        val getMask = stateGetCornerMaskMethod
+        val isSenderM = sa7IsSenderMethod
+        if (provider != null && byyM != null && getState != null && getMask != null &&
+            isSenderM != null && vcI != null && sa7 != null
+        ) {
+            val nativeRadii = runCatching {
+                val state = getState.invoke(vcI) ?: return@runCatching null
+                val mask = getMask.invoke(state) ?: return@runCatching null
+                val isSender = (isSenderM.invoke(sa7) as? Boolean) ?: false
+                val arr = byyM.invoke(provider, mask, isSender) as? FloatArray ?: return@runCatching null
+                when {
+                    arr.size == 8 -> arr
+                    arr.size > 8 -> arr.copyOf(8)
+                    else -> null
+                }
+            }.getOrNull()
+            if (nativeRadii != null) return nativeRadii
+        }
+        val density = ctx?.resources?.displayMetrics?.density ?: 3f
+        val dp = if (photoModel?.msgCls?.isInstance(sa7) == true) {
+            RECALLED_MULTI_PHOTO_RADIUS_DP
+        } else {
+            RECALLED_BORDER_RADIUS_DP
+        }
+        val r = dp * density
+        return floatArrayOf(r, r, r, r, r, r, r, r)
     }
 
     private fun applyFallbackBorder(args: Array<*>): Any? {
         val content = args[0] ?: return null
         if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return content
-        val frame = borderRenderStack.get()?.peekLast()
-        if (frame?.borderApplied == true) return content
         val ctor = borderComponentCtor ?: return content
         val getMsg = rowGetMessageMethod ?: return content
         return runCatching {
-            val sa7 = getMsg.invoke(args[3])
-            if (!isRecalledMsg(sa7)) return@runCatching content
+            val vcI = args[3]
+            val sa7 = getMsg.invoke(vcI) ?: return@runCatching content
+            if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return@runCatching content
             val ctx = extractContextFromLitho(args[1]) ?: resolveAppContext()
-            val density = ctx?.resources?.displayMetrics?.density ?: 3f
-            val r = RECALLED_BORDER_RADIUS_DP * density
-            val radii = floatArrayOf(r, r, r, r, r, r, r, r)
+            val radii = computeBubbleRadii(vcI, sa7, ctx)
             val color = recalledBorderColor(ctx)
             val widthBits = java.lang.Double.doubleToRawLongBits(RECALLED_BORDER_WIDTH_DP.toDouble())
             val wrapped = ctor.newInstance(content, radii, color, widthBits)
             if (wrapped != null) {
-                frame?.borderApplied = true
+                markBorderAppliedInFrame(sa7)
+                markRenderedWithBorder(sa7)
                 wrapped
             } else {
                 content
@@ -2175,10 +2500,46 @@ object MessengerAntiRecall {
     private val borderProviderHook = object : XC_MethodHook() {
         override fun afterHookedMethod(param: MethodHookParam) {
             if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
-            if (!isRecalledMsg(param.args.getOrNull(1))) return
+            val sa7 = param.args.getOrNull(1) ?: return
+            if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return
             val cfg = recalledBorderConfig(param.args.getOrNull(0) as? Context) ?: return
-            borderRenderStack.get()?.peekLast()?.borderApplied = true
+            markBorderAppliedInFrame(sa7)
+            markRenderedWithBorder(sa7)
             param.result = cfg
+        }
+    }
+
+    private val roundedCornersHook = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (cornerRadiusProviderRef == null) {
+                val pField = cornerRadiusProviderField
+                val self = param.thisObject
+                if (pField != null && self != null) {
+                    runCatching { pField.get(self) }.getOrNull()?.let { cornerRadiusProviderRef = it }
+                }
+            }
+            if (roundedCornersKey == null) {
+                val kMethod = decoratorBwRMethod
+                val self = param.thisObject
+                if (kMethod != null && self != null) {
+                    runCatching { kMethod.invoke(self) }.getOrNull()?.let { roundedCornersKey = it }
+                }
+            }
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            val outComp = param.result ?: return
+            if (outComp === param.args.getOrNull(0)) return
+            val vcI = param.args.getOrNull(3) ?: return
+            val sa7 = runCatching { rowGetMessageMethod?.invoke(vcI) }.getOrNull() ?: return
+            if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return
+            val ctor = borderComponentCtor ?: return
+            val ctx = extractContextFromLitho(param.args.getOrNull(1)) ?: resolveAppContext()
+            val radii = extractRadiiFromRoundedResult(outComp) ?: computeBubbleRadii(vcI, sa7, ctx)
+            val color = recalledBorderColor(ctx)
+            val widthBits = java.lang.Double.doubleToRawLongBits(RECALLED_BORDER_WIDTH_DP.toDouble())
+            val wrapped = runCatching { ctor.newInstance(outComp, radii, color, widthBits) }.getOrNull() ?: return
+            markBorderAppliedInFrame(sa7)
+            markRenderedWithBorder(sa7)
+            param.result = wrapped
         }
     }
 
@@ -2186,11 +2547,17 @@ object MessengerAntiRecall {
         override fun beforeHookedMethod(param: MethodHookParam) {
             val stack = borderRenderStack.get() ?: return
             if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) {
-                stack.addLast(BorderRenderFrame(recalled = false))
+                stack.addLast(BorderRenderFrame(sa7 = null, keys = emptySet(), recalled = false))
                 return
             }
             val sa7 = runCatching { rowGetMessageMethod?.invoke(param.args.getOrNull(2)) }.getOrNull()
-            stack.addLast(BorderRenderFrame(recalled = isRecalledMsg(sa7)))
+            stack.addLast(
+                BorderRenderFrame(
+                    sa7 = sa7,
+                    keys = extractSa7Keys(sa7),
+                    recalled = isRecalledMsg(sa7),
+                )
+            )
         }
 
         override fun afterHookedMethod(param: MethodHookParam) {
@@ -2205,21 +2572,74 @@ object MessengerAntiRecall {
             if (!frame.recalled) return
             val fallback = fallbackBorderDecorator ?: return
             val orig = param.result as? Iterable<*> ?: return
-            val key = cornersOutlineKey
+            val cKey = cornersOutlineKey
+            val rKey = roundedCornersKey
             val keyMethod = decoratorBwRMethod
             val list = ArrayList<Any?>()
+            var lastBorderAnchorIdx = -1
             for (item in orig) {
                 if (item === fallback) return
-                if (key != null && keyMethod != null && item != null) {
+                if (keyMethod != null && item != null && (cKey != null || rKey != null)) {
                     val itemKey = runCatching { keyMethod.invoke(item) }.getOrNull()
-                    if (itemKey === key) return
+                    if ((rKey != null && itemKey === rKey) || (cKey != null && itemKey === cKey)) {
+                        lastBorderAnchorIdx = list.size
+                    }
                 }
                 list.add(item)
             }
+            val insertIdx = if (lastBorderAnchorIdx >= 0) lastBorderAnchorIdx + 1 else 0
             val updated = ArrayList<Any?>(list.size + 1)
+            updated.addAll(list.subList(0, insertIdx))
             updated.add(fallback)
-            updated.addAll(list)
+            updated.addAll(list.subList(insertIdx, list.size))
             param.result = updated
+        }
+    }
+
+    private val sectionDiffHook = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (param.result != true) return
+            val ev = param.args.getOrNull(1) ?: return
+            val rowIface = rowItemIfaceCls ?: return
+            val getMsg = rowGetMessageMethod ?: return
+            val fields = diffEventFieldsCache.getOrPut(ev.javaClass) {
+                val nonStatic = ev.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+                if (nonStatic.size == 2 && nonStatic.all { !it.type.isPrimitive }) {
+                    nonStatic.onEach { runCatching { it.isAccessible = true } }
+                } else {
+                    emptyList()
+                }
+            }
+            if (fields.isEmpty()) return
+            for (f in fields) {
+                val v = runCatching { f.get(ev) }.getOrNull() ?: continue
+                if (!rowIface.isInstance(v)) continue
+                val sa7 = runCatching { getMsg.invoke(v) }.getOrNull() ?: continue
+                if (isRecalledMsg(sa7) && !wasRenderedWithBorder(sa7)) {
+                    param.result = false
+                    return
+                }
+            }
+        }
+    }
+
+    private val equivPropsHook = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (param.result != true) return
+            val self = param.thisObject ?: return
+            val rowCompCls = messageRowCompCls ?: return
+            if (self.javaClass != rowCompCls) return
+            val vcIField = messageRowVcIField ?: return
+            val getMsg = rowGetMessageMethod ?: return
+            val other = param.args.getOrNull(0)
+            if (other != null && other.javaClass != rowCompCls) return
+            val vcI = runCatching { vcIField.get(other ?: self) }.getOrNull() ?: return
+            val sa7 = runCatching { getMsg.invoke(vcI) }.getOrNull() ?: return
+            if (isRecalledMsg(sa7) && !wasRenderedWithBorder(sa7)) {
+                param.result = false
+            }
         }
     }
 }
