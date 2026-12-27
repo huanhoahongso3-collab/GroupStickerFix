@@ -404,13 +404,29 @@ MessageList (8GR impls: isUnsent / Ebo / EXX / row getters)
   ```
 
 ### H. Headless `MailboxThreadDataSource` Pump (`msgr_ar_thread_source_v1`) & Media Mirroring
-When a message arrives while the chat (or app) is closed, Messenger never constructs the thread view adapter so `adapterHook` would not run until the user opens the chat.
-- **DexKit fingerprint:** Class `usingStrings("MailboxThreadDataSource", "addObserver: ")` → resolves `addObserver(1 arg, "addObserver: ")`, `removeObserver(1 arg, "removeObserver: ")`, and `requestFetch(int) -> void`, plus its 9-arg `<init>` (`param[4] == long threadId`).
-- **Behavior:** Captures a template of the non-thread-specific constructor args from the first real thread open, then on every incoming notification (and on `Activity.onResume` for recent threads) spawns a short-lived headless `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer and calls `requestFetch(0)` (debounced `3s` per thread, capped at `8` concurrent, `45s` TTL). Messenger's own pipeline runs `adapterHook` and archives **all** message types including images, videos, voice notes, files, and stickers as if the user had opened the chat.
-- **Media mirroring:** `mirrorUriToVault` downloads/copies `msys://`, `content://`, and `https://` URIs into `filesDir/gsf_recalled_vault/media/` (respecting `MAX_SINGLE_MEDIA_BYTES` / `MAX_TOTAL_MEDIA_BYTES`).
-- **Smali search if changed:**
+When a message arrives while the chat (or app) is closed (e.g., lock screen or another app), Messenger never constructs the thread view adapter so `adapterHook` would not run until the user opens the chat.
+- **How we found it:**
+  1. Traced `MailboxMessagesAdapter` (`X.5my.A00`) callers → `X.5n4.A6p` (`"MAILBOX_MESSAGE_LIST_ADAPT_START"`) → `X.5nz` (adapter input) → `X.5p7` (`MailboxOrca$ThreadViewDataObserverCallback`) → `MailboxThreadDataSource` (`X.5eu`).
+  2. Verified on-device LSPosed logs showed `NotificationRecaller` fired (`blocked notification retraction`) on background pushes, so we also hooked Android's `NotificationManager.notify(String, int, Notification)` and checked direct `ThreadKey` fields on `NewMessageNotification`.
+  3. On-device log `[msgr-ar] thread source ctor not found` caught that the constructor has **9** parameters (not 10), with `param[4] == long threadId`.
+- **DexKit fingerprint (`msgr_ar_thread_source_v1`):**
+  - Class `usingStrings("MailboxThreadDataSource", "addObserver: ")` → resolves:
+    - `addObserver`: 1-arg method `usingStrings("addObserver: ")`
+    - `removeObserver`: 1-arg method `usingStrings("removeObserver: ")`
+    - `requestFetch`: `(int) -> void` method
+    - Constructor: 9-arg `<init>` where `param[4] == long` (threadId)
+- **Behavior:**
+  1. Captures a template of the non-thread-specific constructor args from the first real thread open (`captured thread source template`).
+  2. Triggers `pumpThread(tid)` from **three** sources:
+     - `NotificationManager.notify(String, int, Notification)` (parses numeric thread ID from `tag`, `shortcutId`, `channelId`, or `extras`).
+     - `MessagesNotificationManager` `onNewMessageNotification` (checks direct `ThreadKey` field on notification object and nested `Message.threadKey`).
+     - `Activity.onResume` for recently notified thread IDs (`pumpRecentThreads`).
+  3. Spawns a short-lived headless `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer and calls `requestFetch(0)` (debounced `3s` per thread, max `8` concurrent, `45s` TTL). Messenger's own pipeline runs `adapterHook` and archives **all** message types (text, photos, videos, voice notes, files, stickers, emojis, XMA) as if the user had opened the chat.
+- **Media mirroring (`mirrorUriToVault`):**
+  - Collects `msys://`, `content://`, and `https://` URIs from Photo, Video, Audio, Sticker, and StickerAsset payloads and downloads/copies the bytes into `filesDir/gsf_recalled_vault/media/` (respecting `MAX_SINGLE_MEDIA_BYTES` / `MAX_TOTAL_MEDIA_BYTES`).
+- **How to re-find if changed:**
   ```bash
-  grep -rn "MailboxThreadDataSource\|addObserver: \|removeObserver: " smali_out/
+  grep -rn "MailboxThreadDataSource\|addObserver: \|removeObserver: \|MAILBOX_MESSAGE_LIST_ADAPT_START" smali_out/
   ```
 
 ### G. Non-Root (LSPatch) Preference Sync (`PrefsProvider.kt`, `Prefs.kt`, `SettingsActivity.kt`, `HookEntry.kt`)
