@@ -92,6 +92,8 @@ object Prefs {
  */
 object HookPrefs {
     private const val PROVIDER_SYNC_TTL_MS = 3_000L
+    private const val XPREFS_RELOAD_TTL_MS = 500L
+    private const val XPREFS_RECHECK_FAIL_TTL_MS = 5_000L
     private const val CACHE_FILE_NAME = "gsf_prefs_cache.json"
     private val PROVIDER_URI: Uri = Uri.parse("content://${Prefs.PROVIDER_AUTHORITY}")
 
@@ -110,6 +112,15 @@ object HookPrefs {
 
     @Volatile
     private var lastProviderSyncMs: Long = 0L
+
+    @Volatile
+    private var xprefsModeKnown: Boolean = false
+
+    @Volatile
+    private var xprefsUsable: Boolean = false
+
+    @Volatile
+    private var lastXprefsCheckMs: Long = 0L
 
     fun initForTarget(dataDir: String?) {
         if (dataDir.isNullOrEmpty()) return
@@ -175,11 +186,22 @@ object HookPrefs {
         }
     }
 
-    private fun canUseXprefs(): Boolean = try {
-        xprefs.reload()
-        xprefs.file.canRead() || xprefs.all.isNotEmpty()
-    } catch (_: Throwable) {
-        false
+    private fun canUseXprefs(): Boolean {
+        val now = System.currentTimeMillis()
+        val ttl = if (xprefsUsable) XPREFS_RELOAD_TTL_MS else XPREFS_RECHECK_FAIL_TTL_MS
+        if (xprefsModeKnown && now - lastXprefsCheckMs < ttl) {
+            return xprefsUsable
+        }
+        val usable = try {
+            xprefs.reload()
+            xprefs.file.canRead() || xprefs.all.isNotEmpty()
+        } catch (_: Throwable) {
+            false
+        }
+        xprefsUsable = usable
+        xprefsModeKnown = true
+        lastXprefsCheckMs = now
+        return usable
     }
 
     private fun loadCacheFromFile(file: File) {

@@ -239,9 +239,13 @@ All three apps use **DexKit** (`Resolver.resolve`) with zero hardcoded obfuscate
 - **Target 3 — Async benefits callback (`ChangeAppIconFragment` `benefitsListener`):**
   - **DexKit fingerprint:** `MethodMatcher.create().paramTypes(Set::class.java).returnType(Void.TYPE).usingStrings("fb_app_icon_selection_screen", "CUSTOM_APP_ICON")`.
   - **Behavior:** Adds `"CUSTOM_APP_ICON"` to the incoming `Set<String>` before the listener runs, preventing later subscription refreshes from reverting the picker to locked.
+- **Target 4 — Shared anti-revert guards (all 3 apps: FB / Messenger / Instagram):**
+  - **Caches:** `fb_app_icons_provider_v1` / `msgr_app_icons_provider_v1` / `ig_app_icons_provider_v1` and `fb_cmp_guard_v1` / `msgr_cmp_guard_v1` / `ig_cmp_guard_v1`.
+  - **`SUBSBenefitDataProvider` (`installSubsBenefitProviderHook`):** `MethodMatcher.create().paramTypes(String::class.java).returnType(Boolean::class.javaPrimitiveType!!).usingStrings("SUBSBenefitDataProvider")`. Forces `true` for `"CUSTOM_APP_ICON"`.
+  - **`AppComponentManager` update guard (`installComponentManagerIconGuard`):** `MethodMatcher.create().usingStrings("cmp_manager.persist_state")`. Tracks re-entrant call depth (`cmpManagerDepth`) and intercepts `PackageManager.setComponentEnabledSetting` on protected launcher aliases so app updates / background checks never reset the chosen icon back to default.
 - **Smali search if changed:**
   ```bash
-  grep -rn "SubsBenefitStatusChecker\|fb_app_icon_selection_screen\|shouldShowChangeAppIconBookmark" smali_out/
+  grep -rn "SubsBenefitStatusChecker\|fb_app_icon_selection_screen\|shouldShowChangeAppIconBookmark\|SUBSBenefitDataProvider\|cmp_manager.persist_state" smali_out/
   ```
 
 ### B. Messenger (`com.facebook.orca` — `installMessenger`)
@@ -260,6 +264,9 @@ All three apps use **DexKit** (`Resolver.resolve`) with zero hardcoded obfuscate
   - **DexKit fingerprint A (deep-link router):** `MethodMatcher.create().usingStrings("custom_app_icon", "os_app_shortcut")`, then scan `invokes` for `(?, UserSession) -> boolean` (`paramCount == 2`, `paramTypeNames[1] == "com.instagram.common.session.UserSession"`).
     - Note: The router checks this 2-arg `(Enum, UserSession) -> boolean` helper directly rather than `AuraAppIconPickerFragment`'s 1-arg wrapper. At runtime `isCustomAppIconEnum(args[0])` checks enum name / `toString()` / `String` fields for `"CUSTOM_APP_ICON"` before forcing `true`.
   - **DexKit fingerprint B (picker fragment):** `ClassMatcher.create().usingStrings("AuraAppIconPickerFragment")` → `onViewCreated` → scan `invokes` for `(UserSession) -> boolean` (`paramCount == 1`). Verifies `Modifier.isStatic(m.modifiers)` via reflection after resolution (not on DexKit invoke stubs).
+- **Target 1c — Subscription rollback blocker (`ig_app_icons_rollback_v1`):**
+  - **DexKit fingerprint:** `ClassMatcher.create().usingStrings("AuraAppIconSwitchManager")` → methods matching `(Context, ?, UserSession, String, boolean) -> void`.
+  - **Behavior:** Cancels the call (`param.result = null`) whenever `args[3] == "subscription_rollback"`.
 - **Target 2 — Native launcher shortcut intercept (`ig_app_icons_launcher_v3`):**
   - **DexKit fingerprint:** From the same `"custom_app_icon"` + `"os_app_shortcut"` router method, scan `invokes` for `(Activity, UserSession, String) -> void` (fallback: method with that signature that invokes `AuraAppIconPickerFragment.<init>`).
   - **Behavior:** Intercepts the call (`param.result = null`) and opens our Material 3 Expressive preview dialog directly instead of Instagram's server-gated GraphQL sheet. Also hooks `Activity.onCreate`, `onNewIntent`, and `onResume` as a non-destructive fallback (never clearing `intent.data`) with an 800 ms debounce (`igDialogShownAt`).
@@ -273,7 +280,7 @@ All three apps use **DexKit** (`Resolver.resolve`) with zero hardcoded obfuscate
   - Applying an icon enables the chosen alias, disables all other `MainTabActivity.*` launcher aliases (preventing duplicate home-screen icons), and saves it in Instagram's local prefs (`gsf_ig_app_icon`) so it persists across restarts on both LSPosed and non-root LSPatch.
 - **Smali search if changed:**
   ```bash
-  grep -rn "os_app_shortcut\|AuraAppIconPickerFragment\|new_settings_session\|MAIN_SETTINGS_SCREEN" smali_out/
+  grep -rn "os_app_shortcut\|AuraAppIconPickerFragment\|AuraAppIconSwitchManager\|subscription_rollback\|new_settings_session\|MAIN_SETTINGS_SCREEN" smali_out/
   ```
 
 ---
@@ -285,21 +292,127 @@ All anti-recall and border hooks are **100% pure DexKit** (zero hardcoded obfusc
 - **Prefs toggles:**
   - `Prefs.MESSENGER_ANTI_RECALL` — keeps recalled messages/media visible and archives them in the local Disk Vault.
   - `Prefs.MESSENGER_ANTI_RECALL_BORDER` — separate toggle controlling recalled borders (gated by `isBorderEnabled()`, requiring both toggles on).
-- **Non-root preference sync (`PrefsProvider.kt`, `Prefs.kt`, `HookEntry.kt`, `SettingsActivity.kt`):**
-  - Exported read-only `ContentProvider` (`content://dhp.tpl.groupstickerfix.prefs`, method `get_all`) serves all prefs from `tweaks`.
-  - `SettingsActivity` broadcasts `Prefs.ACTION_SYNC_PREFS` to all 4 target packages on create and on every change.
-  - `HookEntry` initializes `HookPrefs.initForTarget(lpparam.appInfo?.dataDir)` before installing hooks (reading `filesDir/gsf_prefs_cache.json`) and attaches `Application` context in `callApplicationOnCreate` to sync immediately from `PrefsProvider`.
-- **DexKit caches (`msgr_ar_*`):**
-  - `msgr_ar_is_unsent_v1`: resolves `isUnsent(int) -> boolean` across all `MessageList` implementations from `"Got unknown message in prod build"` + attachment dispatcher intersection.
-  - `msgr_ar_core_getters_v1`, `msgr_ar_ctype_v1`, `msgr_ar_ids_v1`, `msgr_ar_ts_v1`: resolves row getters (`text`, `hasAttachments`, `stickerId`, `senderId`, `contentType`, `contentSubtype`, `id1`/`id2`, `timestamp`).
-  - `msgr_ar_poison_meta_v2`: resolves both `unsent` and `deleted` metadata keys so `sanitizeBuilderMetadataMaps(..., stripSpannable = true)` strips poison metadata and `"Message deleted"` `Spannable` entries on restore.
-  - `msgr_ar_deleted_flags_v1`: resolves all 3 raw `MessageList` `(int)->boolean` recall/deleted flags (`isUnsent` + the 2 flags checked by `deletedMeta`) so `adapterHook` detects E2EE recalls even when `isUnsent` is bypassed or media is temporarily present.
-  - `msgr_ar_models_v1`, `msgr_ar_doc_model_v1`, `msgr_ar_adapter_v1`: resolves `TombstoneMessage`, `TextMessage`, `PhotoMessage`, `VideoMessage`, `AudioMessage`, `DocMessage`, `StickerMessage`, `StickerAssetMessage`, `XmaMessage`, and `MailboxMessagesAdapter` row builder.
-  - `msgr_ar_notif_v1`, `msgr_ar_msg_text_v1`: captures notification text before open and blocks `UnsendMessage` retraction/clearing.
-  - `msgr_ar_border_providers_v1`, `msgr_ar_border_meta_v1`, `msgr_ar_border_rounded_v2`, `msgr_ar_border_deco_reg_v1`: resolves native border provider (`CVH`), `RenderMessageOrchestrator`, `RoundedCornersDecorator`, and decorator registry.
-  - `msgr_ar_border_diff_v1`, `msgr_ar_diff_cb_v1`: resolves `OnCheckIsSameContent`, `KComponent.isEquivalentProps`, and `DataDiffSection`'s `DiffUtil.Callback.areContentsTheSame(int, int)`. Combined with `baseMsg.equals(Object)` and per-instance `recalledMsgInstances` (`WeakHashMap`), `shouldForceRerenderPair` forces live re-renders deterministically with zero multi-snapshot race or infinite loop.
-  - `msgr_ar_border_drawable_v1`: resolves the native border `Drawable` from the border component, tracks sentinel emoji colors (`0xFFFF6D00` light / `0xFFFF9E40` dark) via `Drawable.setColorFilter(int, PorterDuff.Mode)` (cleared on `setColorFilter(null)`), and draws a rounded **dashed pill outline + subtle translucent fill** in `draw(Canvas)` for `EMOJI_MESSAGE`, `LOCAL_HOTLIKE_MESSAGE`, emoji-only text, and hotlike 👍 stickers.
-- **Disk Vault:** `filesDir/gsf_recalled_vault/{records,media}` (max `15,000` records, `50 MB` single / `150 MB` total mirrored media). Preserves `Sticker` IDs across restarts and app updates even without a `Parcelable` payload, and never lets a `TEXT` record overwrite a richer media/sticker entry.
+
+### End-to-End Messenger Pipeline
+```text
+MessageList (8GR impls: isUnsent / Ebo / EXX / row getters)
+  └─> MailboxMessagesAdapter (static 8-arg row builder)
+        └─> Message model (baseMsg / Text / Photo / Video / Audio / Doc / Sticker / StickerAsset / Xma / Tombstone)
+              └─> ThreadViewGroupSection / DataDiffSection / DiffUtil.Callback.areContentsTheSame
+                    └─> MessageRowComponent (KComponent.isEquivalentProps)
+                          └─> RenderMessageOrchestrator.renderMessage
+                                ├─> Renderer (BTR -> enum name: EMOJI_MESSAGE, LOCAL_HOTLIKE_MESSAGE, ...)
+                                └─> Decorators (CornersOutline / RoundedCorners / fallback Proxy)
+                                      └─> BorderComponent -> 4-arg primitive comp -> singleton factory(Context) -> Border Drawable.draw(Canvas)
+```
+
+### A. `isUnsent` & Core / ContentType / ID / Timestamp Getters
+- **`msgr_ar_is_unsent_v1`:**
+  - Anchor fallback builder via `usingStrings("Got unknown message in prod build", "isUnsent", "messageContentType", "messageContentSubtype")` with `paramCount == 8` → extracts `attachmentListIface = param[0]`, `messageListIface = param[1]`, `msgBuilderBase = returnType`.
+  - Finds the attachment dispatcher (`paramCount == 8`, `returnType == msgBuilderBase`, `param[0] == attachmentListIface`, `param[1] == messageListIface`, invoking another 8-arg method with the same signature).
+  - Intersects `(int) -> boolean` calls on `messageListIface` between fallback builder and dispatcher → unique `isUnsent(int)` method name.
+  - Hooks every concrete class implementing `messageListIface` (`afterHookedMethod`): records row keys in `recalledKeys`, and flips `param.result = false` when `hasText || hasSticker || hasAttach`.
+- **`msgr_ar_core_getters_v1`:**
+  - `hasAttachments(int): boolean` = `(dispatchBools - isUnsentName).first()`.
+  - `text(int): String` = from `TextMessage` (`usingStrings("[TextMessage text=")` → 1-arg `<init>` builder → 4-arg helper returning builder whose first param is `messageListIface`).
+  - `stickerId(int): Long` and `senderId(int): long` = unique matching invokes on `messageListIface` inside fallback builder.
+- **`msgr_ar_ctype_v1`:**
+  - `contentType(int): int` = 8-arg builder returning `msgBuilderBase` with `usingStrings("Could not find learn more CTA in String")`.
+  - `contentSubtype(int): int` = 8-arg builder returning `msgBuilderBase` with `usingNumbers(0x2f)` and exactly 1 `(int)->int` invoke on `messageListIface`.
+- **`msgr_ar_ids_v1`:** `(int)->String` invokes on `messageListIface` inside the 8-arg builder that calls `AudioBuilder.<init>`.
+- **`msgr_ar_ts_v1`:** Most frequently invoked `(int)->long` (excluding `senderId`) inside the 8-arg helper called by `MailboxMessagesAdapter` (`param[0] == FbUserSession`, `param[1] == messageListIface`).
+- **Smali search if changed:**
+  ```bash
+  grep -rn "Got unknown message in prod build\|Could not find learn more CTA in String\|\[TextMessage text=\|\[AudioMessage uri=" smali_out/
+  ```
+
+### B. Poison Metadata Keys & E2EE Deleted Flags
+- **`msgr_ar_poison_meta_v2`:**
+  - Finds both `unsentMeta` and `deletedMeta` extractors: 8-arg methods returning metadata (NOT `msgBuilderBase`), `param[1] == messageListIface`, `param[6] != "int"`, `param[7] == "int"`.
+  - `unsentMeta` invokes `isUnsent` (exactly 1 invoke on `messageListIface`).
+  - `deletedMeta` matches `unsentMeta`'s `returnTypeName` & `name`, invokes `contentSubtype`, and invokes exactly **2** `(int)->boolean` methods on `messageListIface`.
+  - Extracts each metadata key object via the extractor class's 0-arg key getter.
+  - On restore (`copyBaseBuilderFields` / `withRecalledPrefix` / `cloneRecalledMessage`), `sanitizeBuilderMetadataMaps(builder, stripSpannable = true)` removes `unsentMetaKey`, `deletedMetaKey`, and any metadata entry holding an `android.text.Spannable` field (removes `"Message deleted"` overlay after restart).
+- **`msgr_ar_deleted_flags_v1`:**
+  - Resolves `[isUnsentIfaceMethod, deletedBool1Method, deletedBool2Method]` on `messageListIface` from the same `unsentMeta` / `deletedMeta` anchors.
+  - Inside `adapterHook` (where `inHook == true`, so `isUnsentIfaceMethod` reads the raw unflipped flag), checks: `isTombstone || isE2eeUnsend || hasPoisonMetadata(msg) || rawUnsent || (senderId != 0L && (rawDeleted1 || rawDeleted2)) || keyHit`.
+- **Smali search if changed:**
+  ```bash
+  grep -rn "Message deleted\|isUnsent" smali_out/
+  ```
+
+### C. ThreadView Message Models, `DocMessage` & Adapter
+- **`msgr_ar_models_v1`:** Resolves `toString(): String` anchors:
+  - `"[TombstoneMessage snippet="`
+  - `"[TextMessage text="` (also records `styleInt: int` and `flagBool: boolean` emoji-only flag)
+  - `"[PhotoMessage photoCount="`
+  - `"[VideoMessage videoAttachment="`
+  - `"[AudioMessage uri="`
+  - `"[StickerMessage stickerId="` (persists `strs`, boxed `Boolean`, and superclass `String` ID so Like 👍 / stickers survive restarts even without `Parcelable`)
+  - `"[StickerAssetMessage photoUri="`
+  - `"[XmaMessage title="`
+- **`msgr_ar_doc_model_v1`:** 8-arg builder returning `msgBuilderBase` invoking `com.facebook.xapp.messaging.threadview.model.doc.Doc.<init>` → resolves the 0-arg builder `<init>` → 1-arg `DocMessage.<init>`.
+- **`msgr_ar_adapter_v1`:** Class `usingStrings("MailboxMessagesAdapter", "MailboxMessageListAdapter.adapt")` → static 8-arg method where `param[1] == Capabilities`, `param[2] == adapterCls`, `param[6] == "int"`, `param[7] == "int"`.
+- **Disk Vault:** `filesDir/gsf_recalled_vault/{records,media}` (max `15,000` records, `50 MB` single / `150 MB` total mirrored media). Refreshes mtime on restore and prevents `TEXT` records from overwriting richer media/sticker entries.
+- **Smali search if changed:**
+  ```bash
+  grep -rn "MailboxMessageListAdapter.adapt\|\[TombstoneMessage snippet=\|\[StickerMessage stickerId=\|\[VideoMessage videoAttachment=" smali_out/
+  ```
+
+### D. Notification Capture & Anti-Retraction
+- **`msgr_ar_msg_text_v1`:** 0-arg methods on `com.facebook.messaging.model.messages.Message` returning `SecretString` using exact strings `"text"` and `"snippet"`.
+- **`msgr_ar_notif_v1`:**
+  1. `NotificationRecaller`: `usingStrings("NotificationRecaller", "Original notification has no small icon, cannot repost")` → forced to `false`.
+  2. `MessagesNotificationManager`: `usingStrings("messenger_android_unsend_notificaiton_retraction", "UnsendMessage")` *(note Meta's `notificaiton` spelling)* → captures pre-open notification text keyed by `mid.`/`m_`.
+  3. Notification clear helper `(FbUserSession, ThreadKey, String) -> void` invoked by (2) → blocked when `args[2] == "UnsendMessage"`.
+- **Smali search if changed:**
+  ```bash
+  grep -rn "NotificationRecaller\|messenger_android_unsend_notificaiton_retraction\|UnsendMessage" smali_out/
+  ```
+
+### E. Native Litho Recalled Borders & Distinct Dashed Emoji Border
+- **`msgr_ar_border_providers_v1`:** Method with `paramCount == 6` and `usingStrings("CornersOutlineMessageRepliedToDecorator")` → invoked `(Context, Sa7) -> BorderConfig(int widthDp, int colorArgb)`. Hooks all concrete provider implementations.
+- **`msgr_ar_border_meta_v1`:** Resolves `[repliedDeco, borderCompRender, orchestrator]`:
+  - `BorderComponent`: `<init>(Component, float[], int, long)` invoked by `repliedDeco`, plus its 1-arg render method.
+  - `RenderMessageOrchestrator`: static 6-arg method `usingStrings("RenderMessageOrchestrator.renderMessage", "No renderer found!")`.
+  - Builds a dynamic `Proxy` fallback decorator for media types without a native `CornersOutline` decorator.
+- **`msgr_ar_border_rounded_v2`:** Resolves `RoundedCornersDecorator` (same method name & 6-arg signature as `repliedDeco`, invoking the same `(CornerMask, boolean) -> float[]` radius helper and creating the 5-arg `(Component, ?, float[], boolean, boolean)` clip component) plus `Sa7.isSender(): boolean`. Extracts exact 8-float pixel corner radii from the clipped result.
+- **`msgr_ar_border_deco_reg_v1`:** Resolves all implementations of the `(Renderer) -> Iterable` decorator registry invoked by `RenderMessageOrchestrator` and extracts `rendererGetTypeMethod` (returns enum name such as `"EMOJI_MESSAGE"`, `"LOCAL_HOTLIKE_MESSAGE"`). Inserts the fallback border decorator guarded by `isBorderAlreadyApplied(sa7)`.
+- **`msgr_ar_border_drawable_v1` (distinct dashed emoji pill border):**
+  - Trace from `borderCompRender` → 4-arg primitive component `<init>(?, float[], float, int)` → static singleton field (`usingFields` where `typeName == declaredClassName`) → `(Context)` factory invoking no-arg `<init>` of a direct `android.graphics.drawable.Drawable` subclass → hooks `draw(Canvas)`.
+  - **Critical pitfall:** Litho applies border color to this `Drawable` via `Drawable.setColorFilter(int, PorterDuff.Mode.SRC_IN)` (NOT `Paint.setColor`) and clears pooled instances via `setColorFilter(null)`. Track emoji sentinel colors (`0xFFFF6D00` light / `0xFFFF9E40` dark) in `slqEmojiColorMap` (`WeakHashMap`) via both hooks so dashed pill borders never bleed onto regular message bubbles.
+  - Emoji detection checks renderer name (`EMOJI_MESSAGE`, `LOCAL_HOTLIKE_MESSAGE`), emoji-only `TextMessage` boolean flag, and hotlike 👍 sticker IDs (`369239263222822`, `369239343222814`, `369239383222810`).
+- **Smali search if changed:**
+  ```bash
+  grep -rn "CornersOutlineMessageRepliedToDecorator\|RenderMessageOrchestrator.renderMessage\|No renderer found!" smali_out/
+  ```
+
+### F. Deterministic Live-Recall Diffing
+- **`msgr_ar_border_diff_v1`:**
+  - `OnCheckIsSameContent`: 2-arg method returning `Object` with `usingStrings("ThreadViewGroupSection", "skip_layout_before_insert")`.
+  - `MessageRowComponent`: 1-arg render method invoking `RenderMessageOrchestrator` → hooks superclass `isEquivalentProps(Component)`.
+- **`msgr_ar_diff_cb_v1`:**
+  - Class `usingStrings("DataDiffSection", "DataDiffSection:RenderInfoNull")` → invoked 3-arg `<init>(?, List, List)` callback class → superclass `(int, int) -> boolean` method invoking `Object.equals`.
+- **`baseMsg.equals(Object)`:** Hooked directly on `baseMsgCls` (resolved via `TextMessage.superclass` / `TombstoneMessage.superclass`).
+- **Critical pitfall (why `recalledMsgInstances` instead of `wasRenderedWithBorder`):** During live recall of E2EE TAM voice messages (`AudioMessage`) and files (`DocMessage`), MSYS emits rapid consecutive snapshots. A key-based `wasRenderedWithBorder` flag set by a preempted async layout caused the UI to keep showing the unbordered pre-recall message. Instead, only post-recall cloned/built `finalMsg` instances are placed in `recalledMsgInstances` (`WeakHashMap`), and all 4 diff hooks delegate to `shouldForceRerenderPair(sa7A, sa7B)`:
+  - `recA != recB` → always `false` (forces re-render).
+  - `recA == true && recB == true` → equal (no loop).
+  - `sa7A === sa7B && !recA && isRecalledMsg(sa7A)` → `false` (forces re-render).
+- **Smali search if changed:**
+  ```bash
+  grep -rn "ThreadViewGroupSection\|skip_layout_before_insert\|DataDiffSection:RenderInfoNull" smali_out/
+  ```
+
+### G. Non-Root (LSPatch) Preference Sync (`PrefsProvider.kt`, `Prefs.kt`, `SettingsActivity.kt`, `HookEntry.kt`)
+- Root **LSPosed** uses `XSharedPreferences` (throttled with a `500ms` reload TTL in `HookPrefs.canUseXprefs()` so hot hooks like `baseMsg.equals` and `Drawable.draw` stay fast).
+- Non-root **LSPatch** reads settings via:
+  1. Exported read-only `PrefsProvider` (`content://dhp.tpl.groupstickerfix.prefs`, method `get_all`).
+  2. `ACTION_SYNC_PREFS` broadcast sent by `SettingsActivity` to all 4 target packages on create and on every change.
+  3. Cold-start JSON cache (`filesDir/gsf_prefs_cache.json`) loaded via `HookPrefs.initForTarget(dataDir)` before hooks run.
+- **Verify `PrefsProvider` IPC directly:**
+  ```bash
+  adb shell content call --uri content://dhp.tpl.groupstickerfix.prefs --method get_all
+  ```
 
 ---
 
