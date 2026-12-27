@@ -405,7 +405,7 @@ MessageList (8GR impls: isUnsent / Ebo / EXX / row getters)
 
 ### H. Headless `MailboxThreadDataSource` Pump (`msgr_ar_thread_source_v1`) & Media Mirroring
 When a message arrives while the chat (or app) is closed, Messenger never constructs the thread view adapter so `adapterHook` would not run until the user opens the chat.
-- **DexKit fingerprint:** Class `usingStrings("MailboxThreadDataSource", "addObserver: ")` → resolves `addObserver(1 arg, "addObserver: ")`, `removeObserver(1 arg, "removeObserver: ")`, and `requestFetch(int) -> void`, plus its 10-arg `<init>` (`param[4] == long threadId`).
+- **DexKit fingerprint:** Class `usingStrings("MailboxThreadDataSource", "addObserver: ")` → resolves `addObserver(1 arg, "addObserver: ")`, `removeObserver(1 arg, "removeObserver: ")`, and `requestFetch(int) -> void`, plus its 9-arg `<init>` (`param[4] == long threadId`).
 - **Behavior:** Captures a template of the non-thread-specific constructor args from the first real thread open, then on every incoming notification (and on `Activity.onResume` for recent threads) spawns a short-lived headless `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer and calls `requestFetch(0)` (debounced `3s` per thread, capped at `8` concurrent, `45s` TTL). Messenger's own pipeline runs `adapterHook` and archives **all** message types including images, videos, voice notes, files, and stickers as if the user had opened the chat.
 - **Media mirroring:** `mirrorUriToVault` downloads/copies `msys://`, `content://`, and `https://` URIs into `filesDir/gsf_recalled_vault/media/` (respecting `MAX_SINGLE_MEDIA_BYTES` / `MAX_TOTAL_MEDIA_BYTES`).
 - **Smali search if changed:**

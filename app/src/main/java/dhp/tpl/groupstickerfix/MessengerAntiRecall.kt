@@ -1357,7 +1357,7 @@ object MessengerAntiRecall {
             val srcCls = addObs.declaringClass
             val ctor = srcCls.declaredConstructors.firstOrNull { c ->
                 val p = c.parameterTypes
-                p.size == 10 && p[4] == Long::class.javaPrimitiveType
+                p.size == 9 && p[4] == Long::class.javaPrimitiveType
             }?.apply { runCatching { isAccessible = true } }
 
             if (ctor == null) {
@@ -1377,7 +1377,7 @@ object MessengerAntiRecall {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (threadSourceTemplateArgs != null) return
                         val args = param.args ?: return
-                        if (args.size == 10 && args[0] != null && args[1] != null && args[2] != null && args[3] != null) {
+                        if (args.size == 9 && args[0] != null && args[1] != null && args[2] != null && args[3] != null) {
                             threadSourceTemplateArgs = args.clone()
                             XposedBridge.log("$TAG: [msgr-ar] captured thread source template from ${srcCls.name}")
                         }
