@@ -1717,6 +1717,7 @@ object MessengerAntiRecall {
                 when (val v = f.get(obj)) {
                     is Uri -> extractLocalFilePath(v.toString())?.let(out::add)
                     is String -> extractLocalFilePath(v)?.let(out::add)
+                    else -> Unit
                 }
             }
         }
