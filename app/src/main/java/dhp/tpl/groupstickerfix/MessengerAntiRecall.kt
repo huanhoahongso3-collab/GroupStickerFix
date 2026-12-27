@@ -99,7 +99,7 @@ object MessengerAntiRecall {
     private const val RECALLED_BORDER_WIDTH_DP = 2
     private const val RECALLED_BORDER_RADIUS_DP = 18f
     private const val RECALLED_MULTI_PHOTO_RADIUS_DP = 12f
-    private const val RECALLED_LIKE_RECT_RADIUS_DP = 0f
+    private const val RECALLED_LIKE_RECT_RADIUS_DP = 6f
     private const val RECALLED_BORDER_COLOR_LIGHT = 0xFFE53935.toInt()
     private const val RECALLED_BORDER_COLOR_DARK = 0xFFFF5252.toInt()
     private const val RECALLED_EMOJI_BORDER_COLOR_LIGHT = 0xFFFF6D00.toInt()
@@ -3539,7 +3539,8 @@ object MessengerAntiRecall {
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return@runCatching content
             val ctx = extractContextFromLitho(args[1]) ?: resolveAppContext()
             val radii = if (isCurrentFrameEmoji(sa7) || stickerModel?.msgCls?.isInstance(sa7) == true) {
-                floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+                val r = RECALLED_LIKE_RECT_RADIUS_DP * (ctx?.resources?.displayMetrics?.density ?: 3f)
+                floatArrayOf(r, r, r, r, r, r, r, r)
             } else {
                 computeBubbleRadii(vcI, sa7, ctx)
             }
@@ -3593,7 +3594,8 @@ object MessengerAntiRecall {
             val ctor = borderComponentCtor ?: return
             val ctx = extractContextFromLitho(param.args.getOrNull(1)) ?: resolveAppContext()
             val radii = if (isCurrentFrameEmoji(sa7) || stickerModel?.msgCls?.isInstance(sa7) == true) {
-                floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+                val r = RECALLED_LIKE_RECT_RADIUS_DP * (ctx?.resources?.displayMetrics?.density ?: 3f)
+                floatArrayOf(r, r, r, r, r, r, r, r)
             } else {
                 extractRadiiFromRoundedResult(outComp) ?: computeBubbleRadii(vcI, sa7, ctx)
             }
@@ -3810,7 +3812,7 @@ object MessengerAntiRecall {
                 param.result = null
                 return
             }
-            val radius = 0f
+            val radius = RECALLED_LIKE_RECT_RADIUS_DP * density
 
             val fillPaint = drawer.fillPaint
             fillPaint.color = (emojiColor and 0x00FFFFFF) or 0x1A000000
