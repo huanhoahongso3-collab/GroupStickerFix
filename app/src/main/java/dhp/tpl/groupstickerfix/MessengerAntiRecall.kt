@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Parcel
 import android.os.Parcelable
+import android.text.Spannable
 import android.util.Base64
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -61,7 +62,7 @@ object MessengerAntiRecall {
     private const val RECORDS_DIR = "records"
     private const val MEDIA_DIR = "media"
     private const val MAX_LIVE_CACHE = 4_000
-    private const val MAX_DISK_RECORDS = 1_500
+    private const val MAX_DISK_RECORDS = 15_000
     private const val MAX_SINGLE_MEDIA_BYTES = 50L * 1024L * 1024L
     private const val MAX_TOTAL_MEDIA_BYTES = 150L * 1024L * 1024L
 
@@ -74,6 +75,15 @@ object MessengerAntiRecall {
     private const val TYPE_STICKER_ASSET = "STICKER_ASSET"
     private const val TYPE_XMA = "XMA"
     private const val TYPE_OTHER = "OTHER"
+
+    private val RICHER_RECORD_TYPES = setOf(
+        TYPE_PHOTO,
+        TYPE_VIDEO,
+        TYPE_AUDIO,
+        TYPE_DOC,
+        TYPE_STICKER,
+        TYPE_STICKER_ASSET,
+    )
 
     private const val RECALLED_BORDER_WIDTH_DP = 2
     private const val RECALLED_BORDER_RADIUS_DP = 18f
@@ -107,6 +117,7 @@ object MessengerAntiRecall {
     private val renderedWithBorderObjects: MutableMap<Any, Boolean> =
         Collections.synchronizedMap(WeakHashMap())
     private val diffEventFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
+    private val spannableClassCache = ConcurrentHashMap<Class<*>, Boolean>()
     private val notifTextFallback = Collections.synchronizedMap(
         object : LinkedHashMap<String, String>(256, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
@@ -162,6 +173,9 @@ object MessengerAntiRecall {
     @Volatile private var getIdMethod: Method? = null
     @Volatile private var offlineIdMethod: Method? = null
     @Volatile private var baseBuilderFields: List<Field> = emptyList()
+    @Volatile private var baseBuilderMapFields: List<Field> = emptyList()
+    @Volatile private var unsentMetaKey: Any? = null
+    @Volatile private var deletedMetaKey: Any? = null
     @Volatile private var immutableListCopyOf: Method? = null
 
     // Payload fields discovered structurally by type (no hardcoded field names)
@@ -183,6 +197,14 @@ object MessengerAntiRecall {
     @Volatile private var stickerBuilderField: Field? = null
     @Volatile private var stickerMsgStrFields: List<Field> = emptyList()
     @Volatile private var stickerBuilderStrFields: List<Field> = emptyList()
+    @Volatile private var stickerMsgBoolField: Field? = null
+    @Volatile private var stickerBuilderBoolField: Field? = null
+    @Volatile private var stickerMsgSuperStrField: Field? = null
+    @Volatile private var stickerBuilderSuperStrField: Field? = null
+    @Volatile private var textMsgIntField: Field? = null
+    @Volatile private var textBuilderIntField: Field? = null
+    @Volatile private var textMsgBoolField: Field? = null
+    @Volatile private var textBuilderBoolField: Field? = null
     @Volatile private var stickerAssetMsgPhotoField: Field? = null
     @Volatile private var stickerAssetBuilderPhotoField: Field? = null
     @Volatile private var stickerAssetMsgStrField: Field? = null
@@ -249,6 +271,7 @@ object MessengerAntiRecall {
         resolveContentTypeGetters(lp, modulePath)
         resolveIdGetters(lp, modulePath)
         resolveTimestampGetter(lp, modulePath)
+        resolvePoisonMetadataKeys(lp, modulePath, isUnsentMethods?.firstOrNull()?.name)
 
         // 3) Resolve ThreadView message models & structural payload fields
         resolveMessageModels(lp, modulePath, cl)
@@ -859,12 +882,18 @@ object MessengerAntiRecall {
             baseBuilderFields = bBuilder.declaredFields
                 .filter { !Modifier.isStatic(it.modifiers) && !Modifier.isFinal(it.modifiers) }
                 .onEach { runCatching { it.isAccessible = true } }
+            baseBuilderMapFields = baseBuilderFields
+                .filter { Map::class.java.isAssignableFrom(it.type) }
         }
 
         // Map structural payload fields on each model & builder
         textModel?.let { m ->
             textMsgCharField = firstField(m.msgCls) { it.type == CharSequence::class.java }
             textBuilderCharField = firstField(m.builderCls) { it.type == CharSequence::class.java }
+            textMsgIntField = firstField(m.msgCls) { it.type == Int::class.javaPrimitiveType }
+            textBuilderIntField = firstField(m.builderCls) { it.type == Int::class.javaPrimitiveType }
+            textMsgBoolField = firstField(m.msgCls) { it.type == Boolean::class.javaPrimitiveType }
+            textBuilderBoolField = firstField(m.builderCls) { it.type == Boolean::class.javaPrimitiveType }
         }
         photoModel?.let { m ->
             photoMsgListField = firstField(m.msgCls) { List::class.java.isAssignableFrom(it.type) }
@@ -897,6 +926,14 @@ object MessengerAntiRecall {
                 .filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
                 .sortedBy { it.name }
                 .onEach { runCatching { it.isAccessible = true } }
+            stickerMsgBoolField = firstField(m.msgCls) { it.type == Boolean::class.javaObjectType }
+            stickerBuilderBoolField = firstField(m.builderCls) { it.type == Boolean::class.javaObjectType }
+            stickerMsgSuperStrField = m.msgCls.superclass
+                ?.takeIf { it != baseMsgCls }
+                ?.let { firstField(it) { f -> f.type == String::class.java } }
+            stickerBuilderSuperStrField = m.builderCls.superclass
+                ?.takeIf { it != baseBuilderCls }
+                ?.let { firstField(it) { f -> f.type == String::class.java } }
         }
         stickerAssetModel?.let { m ->
             stickerAssetMsgPhotoField = firstField(m.msgCls) { it.type.name == PHOTO_CLS }
@@ -1336,6 +1373,7 @@ object MessengerAntiRecall {
             val builder = toBuilderMethod?.invoke(textMsg) ?: return textMsg
             val bCharField = textBuilderCharField ?: return textMsg
             bCharField.set(builder, prefixed)
+            sanitizeBuilderMetadataMaps(builder, stripSpannable = true)
             val buildM = textModel?.buildMethod ?: return textMsg
             buildM.invoke(builder) ?: textMsg
         }.getOrDefault(textMsg)
@@ -1365,9 +1403,16 @@ object MessengerAntiRecall {
                     record.json.put("media", mediaMap)
                 }
 
+                val isText = record.json.optString("type") == TYPE_TEXT
                 val bytes = record.json.toString().toByteArray(Charsets.UTF_8)
                 for (k in keys) {
                     val target = File(recDir, "${hashKey(k)}.json")
+                    if (isText && target.exists()) {
+                        val existingType = runCatching {
+                            JSONObject(target.readText(Charsets.UTF_8)).optString("type")
+                        }.getOrDefault("")
+                        if (existingType in RICHER_RECORD_TYPES) continue
+                    }
                     target.writeBytes(bytes)
                 }
                 schedulePrune(root)
@@ -1390,6 +1435,12 @@ object MessengerAntiRecall {
                 if (text.isNullOrEmpty()) return null
                 json.put("type", TYPE_TEXT)
                 json.put("text", text)
+                textMsgIntField?.let { f ->
+                    runCatching { f.getInt(msg) }.getOrNull()?.let { json.put("styleInt", it) }
+                }
+                textMsgBoolField?.let { f ->
+                    runCatching { f.getBoolean(msg) }.getOrNull()?.let { json.put("flagBool", it) }
+                }
             }
             photoModel?.msgCls?.isInstance(msg) == true -> {
                 val list = photoMsgListField?.get(msg) as? List<*> ?: return null
@@ -1456,17 +1507,24 @@ object MessengerAntiRecall {
                 json.put("summary", if (firstName.isNotEmpty()) "[File: $firstName]" else "[File x${arr.length()}]")
             }
             stickerModel?.msgCls?.isInstance(msg) == true -> {
-                val stk = stickerMsgField?.get(msg) as? Parcelable ?: return null
-                collectLocalPaths(stk, localPaths)
-                val b64 = marshalParcelableBase64(stk) ?: return null
-                json.put("type", TYPE_STICKER)
-                json.put("item", b64)
+                val stk = stickerMsgField?.get(msg) as? Parcelable
                 val strs = JSONArray()
+                var hasAnyStr = false
                 for (f in stickerMsgStrFields) {
-                    strs.put((f.get(msg) as? String) ?: JSONObject.NULL)
+                    val s = f.get(msg) as? String
+                    if (!s.isNullOrEmpty()) hasAnyStr = true
+                    strs.put(s ?: JSONObject.NULL)
                 }
+                if (stk == null && !hasAnyStr) return null
+                json.put("type", TYPE_STICKER)
                 json.put("strs", strs)
                 json.put("summary", "[Sticker]")
+                if (stk != null) {
+                    collectLocalPaths(stk, localPaths)
+                    marshalParcelableBase64(stk)?.let { json.put("item", it) }
+                }
+                (stickerMsgBoolField?.get(msg) as? Boolean)?.let { json.put("bool", it) }
+                (stickerMsgSuperStrField?.get(msg) as? String)?.let { json.put("superStr", it) }
             }
             stickerAssetModel?.msgCls?.isInstance(msg) == true -> {
                 val photo = stickerAssetMsgPhotoField?.get(msg) as? Parcelable ?: return null
@@ -1508,6 +1566,7 @@ object MessengerAntiRecall {
         val recFile = keys.asSequence()
             .map { File(recDir, "${hashKey(it)}.json") }
             .firstOrNull { it.exists() } ?: return null
+        runCatching { recFile.setLastModified(System.currentTimeMillis()) }
 
         return runCatching {
             val json = JSONObject(recFile.readText(Charsets.UTF_8))
@@ -1545,7 +1604,7 @@ object MessengerAntiRecall {
             when (type) {
                 TYPE_TEXT, TYPE_XMA -> {
                     val text = json.optString("text")
-                    if (text.isNotEmpty()) buildTextMessageFromTombstone(tombstone, text) else null
+                    if (text.isNotEmpty()) buildTextMessageFromTombstone(tombstone, text, json) else null
                 }
                 TYPE_PHOTO -> if (sameVersion) {
                     rebuildPhotoMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
@@ -1559,9 +1618,7 @@ object MessengerAntiRecall {
                 TYPE_DOC -> if (sameVersion) {
                     rebuildDocMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
                 } else fallbackText(tombstone, fallbackSummary)
-                TYPE_STICKER -> if (sameVersion) {
-                    rebuildStickerMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
-                } else fallbackText(tombstone, fallbackSummary)
+                TYPE_STICKER -> rebuildStickerMessage(tombstone, json, sameVersion) ?: fallbackText(tombstone, fallbackSummary)
                 TYPE_STICKER_ASSET -> if (sameVersion) {
                     rebuildStickerAssetMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
                 } else fallbackText(tombstone, fallbackSummary)
@@ -1605,11 +1662,46 @@ object MessengerAntiRecall {
             for (f in baseBuilderFields) {
                 f.set(targetBuilder, f.get(srcBuilder))
             }
+            sanitizeBuilderMetadataMaps(targetBuilder, stripSpannable = true)
             true
         }.getOrDefault(false)
     }
 
-    private fun buildTextMessageFromTombstone(tombstone: Any, text: String): Any? {
+    private fun hasSpannableField(cls: Class<*>): Boolean =
+        spannableClassCache.getOrPut(cls) {
+            cls.declaredFields.any { f ->
+                !Modifier.isStatic(f.modifiers) && Spannable::class.java.isAssignableFrom(f.type)
+            }
+        }
+
+    private fun sanitizeBuilderMetadataMaps(builder: Any, stripSpannable: Boolean) {
+        val uKey = unsentMetaKey
+        val dKey = deletedMetaKey
+        for (f in baseBuilderMapFields) {
+            val raw = runCatching { f.get(builder) as? Map<*, *> }.getOrNull() ?: continue
+            val cleaned = HashMap<Any?, Any?>(raw.size)
+            for ((k, v) in raw) {
+                if (k != null && (
+                        (uKey != null && (k === uKey || k == uKey)) ||
+                            (dKey != null && (k === dKey || k == dKey))
+                        )
+                ) {
+                    continue
+                }
+                if (stripSpannable && v != null && hasSpannableField(v.javaClass)) {
+                    continue
+                }
+                cleaned[k] = v
+            }
+            runCatching { f.set(builder, cleaned) }
+        }
+    }
+
+    private fun buildTextMessageFromTombstone(
+        tombstone: Any,
+        text: String,
+        json: JSONObject? = null,
+    ): Any? {
         val model = textModel ?: return null
         val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
         if (!copyBaseBuilderFields(tombstone, builder)) return null
@@ -1617,6 +1709,12 @@ object MessengerAntiRecall {
         val buildM = model.buildMethod ?: return null
         return runCatching {
             bChar.set(builder, applyPrefix(text))
+            if (json != null && json.has("styleInt") && !json.isNull("styleInt")) {
+                textBuilderIntField?.setInt(builder, json.optInt("styleInt"))
+            }
+            if (json != null && json.has("flagBool") && !json.isNull("flagBool")) {
+                textBuilderBoolField?.setBoolean(builder, json.optBoolean("flagBool"))
+            }
             buildM.invoke(builder)
         }.getOrNull()
     }
@@ -1708,23 +1806,50 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
-    private fun rebuildStickerMessage(tombstone: Any, json: JSONObject): Any? {
+    private fun rebuildStickerMessage(
+        tombstone: Any,
+        json: JSONObject,
+        sameVersion: Boolean,
+    ): Any? {
         val model = stickerModel ?: return null
-        val bField = stickerBuilderField ?: return null
         val buildM = model.buildMethod ?: return null
         val cl = model.msgCls.classLoader ?: return null
-        val stk = unmarshalParcelableBase64(json.optString("item"), STICKER_CLS, cl) ?: return null
+        val stk = if (sameVersion) {
+            json.optString("item").takeIf { it.isNotEmpty() }?.let {
+                unmarshalParcelableBase64(it, STICKER_CLS, cl)
+            }
+        } else {
+            null
+        }
+        val strs = json.optJSONArray("strs")
+        var hasAnyStr = false
+        if (strs != null) {
+            for (i in 0 until strs.length()) {
+                if (!strs.isNull(i) && strs.optString(i).isNotEmpty()) {
+                    hasAnyStr = true
+                    break
+                }
+            }
+        }
+        if (stk == null && !hasAnyStr) return null
         val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
         if (!copyBaseBuilderFields(tombstone, builder)) return null
         return runCatching {
-            bField.set(builder, stk)
-            val strs = json.optJSONArray("strs")
+            if (stk != null) {
+                stickerBuilderField?.set(builder, stk)
+            }
             if (strs != null) {
                 for (i in 0 until minOf(strs.length(), stickerBuilderStrFields.size)) {
                     if (!strs.isNull(i)) {
                         stickerBuilderStrFields[i].set(builder, strs.optString(i))
                     }
                 }
+            }
+            if (json.has("bool") && !json.isNull("bool")) {
+                stickerBuilderBoolField?.set(builder, json.optBoolean("bool"))
+            }
+            if (json.has("superStr") && !json.isNull("superStr")) {
+                stickerBuilderSuperStrField?.set(builder, json.optString("superStr"))
             }
             buildM.invoke(builder)
         }.getOrNull()
@@ -1952,6 +2077,105 @@ object MessengerAntiRecall {
             cls = cls.superclass
         }
         return null
+    }
+
+    private fun resolvePoisonMetadataKeys(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        isUnsentNameHint: String?,
+    ) {
+        try {
+            val cSubName = contentSubtypeMethod?.name
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_poison_meta_v1") { bridge ->
+                val fallback = findFallbackBuilder(bridge) ?: return@resolve null
+                val attachmentListIface = fallback.paramTypeNames[0]
+                val messageListIface = fallback.paramTypeNames[1]
+                val msgBuilderBase = fallback.returnTypeName
+                val isUnsentName = isUnsentNameHint ?: run {
+                    val dispatcher = findAttachmentDispatcher(bridge, attachmentListIface, messageListIface, msgBuilderBase)
+                        ?: return@run null
+                    val fallbackBools = fallback.invokes
+                        .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "boolean" }
+                        .map { it.name }.toSet()
+                    val dispatchBools = dispatcher.invokes
+                        .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "boolean" }
+                        .map { it.name }.toSet()
+                    (fallbackBools intersect dispatchBools).singleOrNull()
+                }
+
+                val out = mutableListOf<MethodData>()
+                if (isUnsentName != null) {
+                    val unsentMeta = bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .paramCount(8)
+                                .addInvoke {
+                                    declaredClass(messageListIface)
+                                    name(isUnsentName)
+                                }
+                        )
+                    ).firstOrNull { md ->
+                        md.paramTypeNames.getOrNull(1) == messageListIface &&
+                            md.paramTypeNames.getOrNull(7) == "int" &&
+                            md.invokes.count { it.declaredClassName == messageListIface } == 1
+                    }
+                    if (unsentMeta != null) out.add(unsentMeta)
+                }
+                if (cSubName != null) {
+                    val deletedMeta = bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .paramCount(8)
+                                .addInvoke {
+                                    declaredClass(messageListIface)
+                                    name(cSubName)
+                                }
+                        )
+                    ).firstOrNull { md ->
+                        md.paramTypeNames.getOrNull(1) == messageListIface &&
+                            md.paramTypeNames.getOrNull(7) == "int" &&
+                            md.invokes.count {
+                                it.declaredClassName == messageListIface &&
+                                    it.paramTypeNames == listOf("int") &&
+                                    it.returnTypeName == "boolean"
+                            } == 2
+                    }
+                    if (deletedMeta != null) out.add(deletedMeta)
+                }
+                out.distinctBy { it.descriptor }.ifEmpty { null }
+            }
+
+            if (!methods.isNullOrEmpty()) {
+                fun extractKey(m: Method): Any? = runCatching {
+                    val cls = m.declaringClass
+                    val inst = runCatching {
+                        cls.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+                    }.getOrNull() ?: cls.declaredFields.firstOrNull { f ->
+                        Modifier.isStatic(f.modifiers) && f.type == cls
+                    }?.apply { isAccessible = true }?.get(null) ?: return@runCatching null
+                    val keyGetter = cls.declaredMethods.firstOrNull { km ->
+                        !Modifier.isStatic(km.modifiers) &&
+                            km.parameterCount == 0 &&
+                            !km.returnType.isPrimitive &&
+                            km.returnType != Void.TYPE &&
+                            km.returnType != Any::class.java &&
+                            km.returnType != Integer::class.java &&
+                            km.returnType != String::class.java
+                    }?.apply { runCatching { isAccessible = true } } ?: return@runCatching null
+                    keyGetter.invoke(inst)
+                }.getOrNull()
+
+                if (methods.size >= 1) unsentMetaKey = extractKey(methods[0])
+                if (methods.size >= 2) deletedMetaKey = extractKey(methods[1])
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] resolved poison metadata keys (unsent=${unsentMetaKey != null}, deleted=${deletedMetaKey != null})"
+                )
+            } else {
+                XposedBridge.log("$TAG: [msgr-ar] poison metadata extractors not found")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolvePoisonMetadataKeys failed: $t")
+        }
     }
 
     private fun findRepliedToDecoratorMethod(bridge: org.luckypray.dexkit.DexKitBridge): MethodData? {
