@@ -278,7 +278,32 @@ All three apps use **DexKit** (`Resolver.resolve`) with zero hardcoded obfuscate
 
 ---
 
-## 5. Debugging Live Hooks via LSPosed Logs
+## 5. Messenger Anti-Recall & Recalled Borders (`MessengerAntiRecall.kt`)
+
+All anti-recall and border hooks are **100% pure DexKit** (zero hardcoded obfuscated class, method, or field names) and support both **Open Chats** and **E2EE Armadillo chats**.
+
+- **Prefs toggles:**
+  - `Prefs.MESSENGER_ANTI_RECALL` — keeps recalled messages/media visible and archives them in the local Disk Vault.
+  - `Prefs.MESSENGER_ANTI_RECALL_BORDER` — separate toggle controlling recalled borders (gated by `isBorderEnabled()`, requiring both toggles on).
+- **Non-root preference sync (`PrefsProvider.kt`, `Prefs.kt`, `HookEntry.kt`, `SettingsActivity.kt`):**
+  - Exported read-only `ContentProvider` (`content://dhp.tpl.groupstickerfix.prefs`, method `get_all`) serves all prefs from `tweaks`.
+  - `SettingsActivity` broadcasts `Prefs.ACTION_SYNC_PREFS` to all 4 target packages on create and on every change.
+  - `HookEntry` initializes `HookPrefs.initForTarget(lpparam.appInfo?.dataDir)` before installing hooks (reading `filesDir/gsf_prefs_cache.json`) and attaches `Application` context in `callApplicationOnCreate` to sync immediately from `PrefsProvider`.
+- **DexKit caches (`msgr_ar_*`):**
+  - `msgr_ar_is_unsent_v1`: resolves `isUnsent(int) -> boolean` across all `MessageList` implementations from `"Got unknown message in prod build"` + attachment dispatcher intersection.
+  - `msgr_ar_core_getters_v1`, `msgr_ar_ctype_v1`, `msgr_ar_ids_v1`, `msgr_ar_ts_v1`: resolves row getters (`text`, `hasAttachments`, `stickerId`, `senderId`, `contentType`, `contentSubtype`, `id1`/`id2`, `timestamp`).
+  - `msgr_ar_poison_meta_v2`: resolves both `unsent` and `deleted` metadata keys so `sanitizeBuilderMetadataMaps(..., stripSpannable = true)` strips poison metadata and `"Message deleted"` `Spannable` entries on restore.
+  - `msgr_ar_deleted_flags_v1`: resolves all 3 raw `MessageList` `(int)->boolean` recall/deleted flags (`isUnsent` + the 2 flags checked by `deletedMeta`) so `adapterHook` detects E2EE recalls even when `isUnsent` is bypassed or media is temporarily present.
+  - `msgr_ar_models_v1`, `msgr_ar_doc_model_v1`, `msgr_ar_adapter_v1`: resolves `TombstoneMessage`, `TextMessage`, `PhotoMessage`, `VideoMessage`, `AudioMessage`, `DocMessage`, `StickerMessage`, `StickerAssetMessage`, `XmaMessage`, and `MailboxMessagesAdapter` row builder.
+  - `msgr_ar_notif_v1`, `msgr_ar_msg_text_v1`: captures notification text before open and blocks `UnsendMessage` retraction/clearing.
+  - `msgr_ar_border_providers_v1`, `msgr_ar_border_meta_v1`, `msgr_ar_border_rounded_v2`, `msgr_ar_border_deco_reg_v1`: resolves native border provider (`CVH`), `RenderMessageOrchestrator`, `RoundedCornersDecorator`, and decorator registry.
+  - `msgr_ar_border_diff_v1`, `msgr_ar_diff_cb_v1`: resolves `OnCheckIsSameContent`, `KComponent.isEquivalentProps`, and `DataDiffSection`'s `DiffUtil.Callback.areContentsTheSame(int, int)`. Combined with `baseMsg.equals(Object)` and per-instance `recalledMsgInstances` (`WeakHashMap`), `shouldForceRerenderPair` forces live re-renders deterministically with zero multi-snapshot race or infinite loop.
+  - `msgr_ar_border_drawable_v1`: resolves the native border `Drawable` from the border component, tracks sentinel emoji colors (`0xFFFF6D00` light / `0xFFFF9E40` dark) via `Drawable.setColorFilter(int, PorterDuff.Mode)` (cleared on `setColorFilter(null)`), and draws a rounded **dashed pill outline + subtle translucent fill** in `draw(Canvas)` for `EMOJI_MESSAGE`, `LOCAL_HOTLIKE_MESSAGE`, emoji-only text, and hotlike 👍 stickers.
+- **Disk Vault:** `filesDir/gsf_recalled_vault/{records,media}` (max `15,000` records, `50 MB` single / `150 MB` total mirrored media). Preserves `Sticker` IDs across restarts and app updates even without a `Parcelable` payload, and never lets a `TEXT` record overwrite a richer media/sticker entry.
+
+---
+
+## 6. Debugging Live Hooks via LSPosed Logs
 
 On a rooted device with LSPosed / Vector:
 

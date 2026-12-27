@@ -1,11 +1,22 @@
 package dhp.tpl.groupstickerfix
 
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
 import de.robv.android.xposed.XSharedPreferences
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Tweak list shared by the settings screen (module process) and the hooks (target process). */
 object Prefs {
     const val FILE = "tweaks"
     const val MODULE_PKG = "dhp.tpl.groupstickerfix"
+    const val PROVIDER_AUTHORITY = "dhp.tpl.groupstickerfix.prefs"
+    const val METHOD_GET_ALL = "get_all"
+    const val ACTION_SYNC_PREFS = "dhp.tpl.groupstickerfix.ACTION_SYNC_PREFS"
 
     const val MESSENGER_STICKER = "messenger_sticker"
     const val MESSENGER_GPHOTOS_MULTI = "messenger_gphotos_multi"
@@ -19,6 +30,7 @@ object Prefs {
     const val MESSENGER_NOTES_DOWNLOAD = "messenger_notes_download"
     const val MESSENGER_UNLOCK_APP_ICONS = "messenger_unlock_app_icons"
     const val MESSENGER_ANTI_RECALL = "messenger_anti_recall"
+    const val MESSENGER_ANTI_RECALL_BORDER = "messenger_anti_recall_border"
     const val INSTAGRAM_INSTANTS_DOWNLOAD = "instagram_instants_download"
     const val INSTAGRAM_INSTANTS_UPLOAD = "instagram_instants_upload"
     const val INSTAGRAM_INSTANTS_VAULT = "instagram_instants_vault"
@@ -57,7 +69,8 @@ object Prefs {
         Tweak(MESSENGER_VIEW_ONCE_DOWNLOAD, "Messenger: download View-Once media", "Add a download button when viewing View-Once photos and videos in chat", PKG_MESSENGER),
         Tweak(MESSENGER_NOTES_DOWNLOAD, "Messenger: download Note photos", "Add a download button when viewing someone else's Note with a photo", PKG_MESSENGER),
         Tweak(MESSENGER_UNLOCK_APP_ICONS, "Messenger: unlock app icons", "Unlock hidden/subscription-gated custom app icons and prevent auto-revert", PKG_MESSENGER),
-        Tweak(MESSENGER_ANTI_RECALL, "Messenger: keep recalled messages", "Disable recalled/unsent message hiding so unsent texts, photos, videos, voice notes, files, stickers, and links stay visible", PKG_MESSENGER),
+        Tweak(MESSENGER_ANTI_RECALL, "Messenger: keep recalled messages", "Disable recalled/unsent message hiding so unsent texts, photos, videos, voice notes, files, stickers, emojis, and links stay visible in Open & E2EE chats", PKG_MESSENGER),
+        Tweak(MESSENGER_ANTI_RECALL_BORDER, "Messenger: highlight recalled messages with border", "Draw a rounded border around recalled messages & media and a dashed pill border for recalled emojis", PKG_MESSENGER),
         Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, "Instagram: download Instants", "Add a download button when viewing someone's Instant on Instagram", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_UPLOAD, "Instagram: upload Instant from gallery", "Add a gallery button in Instagram's Instant camera to pick and upload a photo", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_VAULT, "Instagram: Instants vault (keep forever)", "Automatically archive other people's Instagram Instants locally and add a Vault button", PKG_INSTAGRAM),
@@ -71,28 +84,196 @@ object Prefs {
     fun defaultValue(key: String): Boolean = key != MESSENGER_INSTANTS_VIDEO_UPLOAD
 }
 
-/** Hook side: reads the module's prefs file from inside the target app, re-reading on every call. */
+/**
+ * Hook side: reads the module's prefs from inside the target app.
+ * - Root (LSPosed): reads live via XSharedPreferences.
+ * - Non-root (LSPatch): falls back to PrefsProvider ContentProvider IPC, ACTION_SYNC_PREFS
+ *   broadcasts, and a local cold-start JSON cache inside the target app's filesDir.
+ */
 object HookPrefs {
+    private const val PROVIDER_SYNC_TTL_MS = 3_000L
+    private const val CACHE_FILE_NAME = "gsf_prefs_cache.json"
+    private val PROVIDER_URI: Uri = Uri.parse("content://${Prefs.PROVIDER_AUTHORITY}")
+
     private val xprefs by lazy { XSharedPreferences(Prefs.MODULE_PKG, Prefs.FILE) }
+    private val syncedCache = ConcurrentHashMap<String, Any>()
+    private val syncExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gsf-prefs-sync").apply { isDaemon = true }
+    }
+    private val refreshInFlight = AtomicBoolean(false)
 
-    fun enabled(key: String): Boolean = try {
-        xprefs.reload()
-        xprefs.getBoolean(key, Prefs.defaultValue(key))
-    } catch (_: Throwable) {
-        Prefs.defaultValue(key)
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var cacheFile: File? = null
+
+    @Volatile
+    private var lastProviderSyncMs: Long = 0L
+
+    fun initForTarget(dataDir: String?) {
+        if (dataDir.isNullOrEmpty()) return
+        val file = File(File(dataDir, "files"), CACHE_FILE_NAME)
+        cacheFile = file
+        loadCacheFromFile(file)
     }
 
-    fun string(key: String, def: String): String = try {
-        xprefs.reload()
-        xprefs.getString(key, def) ?: def
-    } catch (_: Throwable) {
-        def
+    fun attachContext(ctx: Context) {
+        val app = ctx.applicationContext ?: ctx
+        appContext = app
+        val file = File(app.filesDir, CACHE_FILE_NAME)
+        cacheFile = file
+        if (syncedCache.isEmpty()) {
+            loadCacheFromFile(file)
+        }
+        if (!canUseXprefs()) {
+            runCatching { pullFromProvider(app) }
+        }
     }
 
-    fun long(key: String, def: Long = 0L): Long = try {
+    fun maybeRefreshFromProviderAsync(ctx: Context? = null) {
+        if (canUseXprefs()) return
+        val now = System.currentTimeMillis()
+        if (now - lastProviderSyncMs < PROVIDER_SYNC_TTL_MS) return
+        val targetCtx = (ctx ?: appContext) ?: return
+        if (!refreshInFlight.compareAndSet(false, true)) return
+        syncExecutor.execute {
+            try {
+                pullFromProvider(targetCtx)
+            } finally {
+                refreshInFlight.set(false)
+            }
+        }
+    }
+
+    fun applySyncedBundle(bundle: Bundle?) {
+        if (bundle == null) return
+        val fresh = HashMap<String, Any>()
+        for (k in bundle.keySet()) {
+            @Suppress("DEPRECATION")
+            val v = bundle.get(k)
+            if (v is Boolean || v is String || v is Long || v is Int || v is Float) {
+                fresh[k] = v
+            }
+        }
+        syncedCache.clear()
+        syncedCache.putAll(fresh)
+        lastProviderSyncMs = System.currentTimeMillis()
+        val snapshot = HashMap(fresh)
+        syncExecutor.execute { saveCacheToFile(snapshot) }
+    }
+
+    private fun pullFromProvider(ctx: Context) {
+        try {
+            val bundle = ctx.contentResolver.call(PROVIDER_URI, Prefs.METHOD_GET_ALL, null, null)
+            if (bundle != null) {
+                applySyncedBundle(bundle)
+            }
+        } catch (_: Throwable) {
+        } finally {
+            lastProviderSyncMs = System.currentTimeMillis()
+        }
+    }
+
+    private fun canUseXprefs(): Boolean = try {
         xprefs.reload()
-        xprefs.getLong(key, def)
+        xprefs.file.canRead() || xprefs.all.isNotEmpty()
     } catch (_: Throwable) {
-        def
+        false
+    }
+
+    private fun loadCacheFromFile(file: File) {
+        runCatching {
+            if (!file.isFile) return
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val loaded = HashMap<String, Any>()
+            root.optJSONObject("b")?.let { b ->
+                val it = b.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    loaded[k] = b.optBoolean(k)
+                }
+            }
+            root.optJSONObject("s")?.let { s ->
+                val it = s.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    if (!s.isNull(k)) loaded[k] = s.optString(k)
+                }
+            }
+            root.optJSONObject("l")?.let { l ->
+                val it = l.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    loaded[k] = l.optLong(k)
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                syncedCache.clear()
+                syncedCache.putAll(loaded)
+            }
+        }
+    }
+
+    private fun saveCacheToFile(snapshot: Map<String, Any>) {
+        val file = cacheFile ?: return
+        runCatching {
+            file.parentFile?.mkdirs()
+            val b = JSONObject()
+            val s = JSONObject()
+            val l = JSONObject()
+            for ((k, v) in snapshot) {
+                when (v) {
+                    is Boolean -> b.put(k, v)
+                    is String -> s.put(k, v)
+                    is Number -> l.put(k, v.toLong())
+                    else -> Unit
+                }
+            }
+            val root = JSONObject().apply {
+                put("b", b)
+                put("s", s)
+                put("l", l)
+            }
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            tmp.renameTo(file)
+        }
+    }
+
+    fun enabled(key: String): Boolean {
+        if (canUseXprefs()) {
+            return try {
+                xprefs.getBoolean(key, Prefs.defaultValue(key))
+            } catch (_: Throwable) {
+                Prefs.defaultValue(key)
+            }
+        }
+        maybeRefreshFromProviderAsync()
+        return (syncedCache[key] as? Boolean) ?: Prefs.defaultValue(key)
+    }
+
+    fun string(key: String, def: String): String {
+        if (canUseXprefs()) {
+            return try {
+                xprefs.getString(key, def) ?: def
+            } catch (_: Throwable) {
+                def
+            }
+        }
+        maybeRefreshFromProviderAsync()
+        return (syncedCache[key] as? String) ?: def
+    }
+
+    fun long(key: String, def: Long = 0L): Long {
+        if (canUseXprefs()) {
+            return try {
+                xprefs.getLong(key, def)
+            } catch (_: Throwable) {
+                def
+            }
+        }
+        maybeRefreshFromProviderAsync()
+        return (syncedCache[key] as? Number)?.toLong() ?: def
     }
 }

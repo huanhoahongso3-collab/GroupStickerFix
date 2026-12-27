@@ -33,6 +33,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         if (lpparam.processName != lpparam.packageName) return
+        HookPrefs.initForTarget(lpparam.appInfo?.dataDir)
         registerForceStopReceiver(lpparam.packageName)
         try {
             when (lpparam.packageName) {
@@ -81,15 +82,22 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val app = param.args.getOrNull(0) as? Application ?: return
                         if (app.packageName != pkg) return
+                        HookPrefs.attachContext(app)
                         try {
                             val receiver = object : BroadcastReceiver() {
                                 override fun onReceive(context: Context?, intent: Intent?) {
+                                    if (intent?.action == Prefs.ACTION_SYNC_PREFS) {
+                                        HookPrefs.applySyncedBundle(intent.extras)
+                                        return
+                                    }
                                     XposedBridge.log("${Resolver.TAG}: force-stopping $pkg via hook broadcast")
                                     Process.killProcess(Process.myPid())
                                     exitProcess(0)
                                 }
                             }
-                            val filter = IntentFilter(ACTION_FORCE_STOP)
+                            val filter = IntentFilter(ACTION_FORCE_STOP).apply {
+                                addAction(Prefs.ACTION_SYNC_PREFS)
+                            }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
                             } else {
@@ -109,6 +117,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                 "onResume",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
+                        HookPrefs.maybeRefreshFromProviderAsync(param.thisObject as? Activity)
                         if (HookPrefs.long("kill_at_$pkg", 0L) > procStartMs) {
                             XposedBridge.log("${Resolver.TAG}: force-stopping $pkg via HookPrefs kill signal")
                             Process.killProcess(Process.myPid())

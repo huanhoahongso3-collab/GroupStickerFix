@@ -6,17 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Typeface
-import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 
 class SettingsActivity : Activity() {
 
@@ -28,8 +24,28 @@ class SettingsActivity : Activity() {
         getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE) to false
     }
 
+    private fun syncPrefsToTargets(prefs: SharedPreferences) {
+        val bundle = Bundle()
+        for ((k, v) in prefs.all) {
+            when (v) {
+                is Boolean -> bundle.putBoolean(k, v)
+                is String -> bundle.putString(k, v)
+                is Long -> bundle.putLong(k, v)
+                is Int -> bundle.putInt(k, v)
+                is Float -> bundle.putFloat(k, v)
+                else -> Unit
+            }
+        }
+        for (pkg in Prefs.TARGET_APPS.keys) {
+            runCatching {
+                sendBroadcast(Intent(Prefs.ACTION_SYNC_PREFS).setPackage(pkg).putExtras(bundle))
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val (prefs, shared) = openPrefs()
+        syncPrefsToTargets(prefs)
         val themeMode = prefs.getString("theme_mode", "system") ?: "system"
         val langMode = prefs.getString("language_mode", "system") ?: "system"
         val vi = Strings.isVietnamese(this, langMode)
@@ -67,7 +83,7 @@ class SettingsActivity : Activity() {
             text = if (shared) {
                 tr("Active in LSPosed · Live-reloaded by hooked apps", "Đã kích hoạt trong LSPosed · Tự đồng bộ")
             } else {
-                tr("Inactive in LSPosed · Enable module and reopen", "Chưa kích hoạt trong LSPosed · Bật module và mở lại")
+                tr("Non-root / LSPosed inactive · Prefs synced via IPC", "Non-root / Chưa bật LSPosed · Đồng bộ qua IPC")
             }
             textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
@@ -119,6 +135,7 @@ class SettingsActivity : Activity() {
                     selectedIndex = idx,
                     onSelect = { which ->
                         prefs.edit().putString("theme_mode", themeModes[which]).commit()
+                        syncPrefsToTargets(prefs)
                         recreate()
                     },
                     dark = dark,
@@ -140,6 +157,7 @@ class SettingsActivity : Activity() {
                     selectedIndex = idx,
                     onSelect = { which ->
                         prefs.edit().putString("language_mode", langModes[which]).commit()
+                        syncPrefsToTargets(prefs)
                         recreate()
                     },
                     dark = dark,
@@ -204,6 +222,7 @@ class SettingsActivity : Activity() {
                     initialChecked = prefs.getBoolean(t.key, Prefs.defaultValue(t.key)),
                 ) { on ->
                     prefs.edit().putBoolean(t.key, on).commit()
+                    syncPrefsToTargets(prefs)
                 }
                 row.setOnClickListener { sw.performClick() }
                 row.addView(texts)

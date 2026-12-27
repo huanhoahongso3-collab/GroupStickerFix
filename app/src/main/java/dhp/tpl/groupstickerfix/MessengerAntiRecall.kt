@@ -2157,6 +2157,9 @@ object MessengerAntiRecall {
         }
     }
 
+    private fun isBorderEnabled(): Boolean =
+        HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL) && HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_BORDER)
+
     private fun isDarkTheme(ctx: Context?): Boolean {
         val uiMode = (ctx ?: resolveAppContext())?.resources?.configuration?.uiMode ?: 0
         return (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -2557,7 +2560,7 @@ object MessengerAntiRecall {
         }
 
         if (cvhHooked == 0) {
-            PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL)
+            PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
         }
 
         // 2) Fallback path metadata: CornersOutline decorator, BorderComponent, RenderMessageOrchestrator
@@ -3162,7 +3165,7 @@ object MessengerAntiRecall {
 
     private fun applyFallbackBorder(args: Array<*>): Any? {
         val content = args[0] ?: return null
-        if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return content
+        if (!isBorderEnabled()) return content
         val ctor = borderComponentCtor ?: return content
         val getMsg = rowGetMessageMethod ?: return content
         return runCatching {
@@ -3192,7 +3195,7 @@ object MessengerAntiRecall {
 
     private val borderProviderHook = object : XC_MethodHook() {
         override fun afterHookedMethod(param: MethodHookParam) {
-            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (!isBorderEnabled()) return
             val sa7 = param.args.getOrNull(1) ?: return
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return
             val ctx = param.args.getOrNull(0) as? Context
@@ -3219,7 +3222,7 @@ object MessengerAntiRecall {
                     runCatching { kMethod.invoke(self) }.getOrNull()?.let { roundedCornersKey = it }
                 }
             }
-            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (!isBorderEnabled()) return
             val outComp = param.result ?: return
             if (outComp === param.args.getOrNull(0)) return
             val vcI = param.args.getOrNull(3) ?: return
@@ -3239,7 +3242,7 @@ object MessengerAntiRecall {
     private val orchestratorHook = object : XC_MethodHook() {
         override fun beforeHookedMethod(param: MethodHookParam) {
             val stack = borderRenderStack.get() ?: return
-            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) {
+            if (!isBorderEnabled()) {
                 stack.addLast(BorderRenderFrame(sa7 = null, keys = emptySet(), recalled = false))
                 return
             }
@@ -3261,7 +3264,7 @@ object MessengerAntiRecall {
 
     private val decoRegistryHook = object : XC_MethodHook() {
         override fun afterHookedMethod(param: MethodHookParam) {
-            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (!isBorderEnabled()) return
             val frame = borderRenderStack.get()?.peekLast() ?: return
             if (!frame.recalled) return
             val rName = getRendererTypeName(param.args.getOrNull(0))
@@ -3419,6 +3422,7 @@ object MessengerAntiRecall {
 
     private val borderDrawableDrawHook = object : XC_MethodHook() {
         override fun beforeHookedMethod(param: MethodHookParam) {
+            if (!isBorderEnabled()) return
             val drawable = param.thisObject as? Drawable ?: return
             val emojiColor = synchronized(slqEmojiColorMap) { slqEmojiColorMap[drawable] } ?: return
             val canvas = param.args.getOrNull(0) as? Canvas ?: return
