@@ -3,6 +3,7 @@ package dhp.tpl.groupstickerfix
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Parcel
@@ -25,8 +26,11 @@ import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.lang.reflect.Proxy
 import java.security.MessageDigest
+import java.util.ArrayDeque
 import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -71,8 +75,18 @@ object MessengerAntiRecall {
     private const val TYPE_XMA = "XMA"
     private const val TYPE_OTHER = "OTHER"
 
+    private const val RECALLED_BORDER_WIDTH_DP = 2
+    private const val RECALLED_BORDER_RADIUS_DP = 18f
+    private const val RECALLED_BORDER_COLOR_LIGHT = 0xFFE53935.toInt()
+    private const val RECALLED_BORDER_COLOR_DARK = 0xFFFF5252.toInt()
+
+    private class BorderRenderFrame(val recalled: Boolean, var borderApplied: Boolean = false)
+
     private val inHook = object : ThreadLocal<Boolean>() {
         override fun initialValue(): Boolean = false
+    }
+    private val borderRenderStack = object : ThreadLocal<ArrayDeque<BorderRenderFrame>>() {
+        override fun initialValue(): ArrayDeque<BorderRenderFrame> = ArrayDeque()
     }
 
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
@@ -81,6 +95,8 @@ object MessengerAntiRecall {
     private val contextHookInstalled = AtomicBoolean(false)
     private val pruneScheduled = AtomicBoolean(false)
     private val recalledKeys = ConcurrentHashMap.newKeySet<String>()
+    private val recalledMsgObjects: MutableMap<Any, Boolean> =
+        Collections.synchronizedMap(WeakHashMap())
     private val notifTextFallback = Collections.synchronizedMap(
         object : LinkedHashMap<String, String>(256, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
@@ -165,6 +181,18 @@ object MessengerAntiRecall {
     @Volatile private var notifMsgTextGetter: Method? = null
     @Volatile private var notifMsgSnippetGetter: Method? = null
 
+    // Resolved Litho recalled-border handles (pure DexKit, zero hardcoded obfuscated names)
+    @Volatile private var borderConfigCtor: Constructor<*>? = null
+    @Volatile private var borderConfigLight: Any? = null
+    @Volatile private var borderConfigDark: Any? = null
+    @Volatile private var borderComponentCtor: Constructor<*>? = null
+    @Volatile private var rowGetMessageMethod: Method? = null
+    @Volatile private var decoratorAm7Name: String? = null
+    @Volatile private var decoratorBwRMethod: Method? = null
+    @Volatile private var cornersOutlineKey: Any? = null
+    @Volatile private var fallbackBorderDecorator: Any? = null
+    @Volatile private var lithoCtxContextField: Field? = null
+
     fun install(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
         ensureAppContextHook()
@@ -224,6 +252,9 @@ object MessengerAntiRecall {
 
         // 5) Resolve and hook notification capture & anti-retraction
         installNotificationHooks(lp, modulePath, cl)
+
+        // 6) Resolve and hook native Litho border overlay around recalled messages & media
+        installBorderHooks(lp, modulePath, cl)
     }
 
     private fun ensureAppContextHook() {
@@ -1173,22 +1204,29 @@ object MessengerAntiRecall {
                         resolveAppContext()?.let { ctx ->
                             archiveMessageAsync(ctx, msg, keys)
                         }
-                        if (textModel?.msgCls?.isInstance(msg) == true) {
-                            param.result = withRecalledPrefix(msg)
+                        val finalMsg = if (textModel?.msgCls?.isInstance(msg) == true) {
+                            withRecalledPrefix(msg)
+                        } else {
+                            msg
                         }
+                        param.result = finalMsg
+                        markRecalled(keys, finalMsg)
                     }
                     return
                 }
 
                 // Case B: Tombstone or E2EE-wiped row -> restore from live RAM cache, then Disk Vault, then notif fallback
+                recalledKeys.addAll(keys)
                 val cached = keys.firstNotNullOfOrNull { liveCache[it] }
                 if (cached != null) {
                     restoreMirroredMediaIfNeeded(keys)
-                    param.result = if (textModel?.msgCls?.isInstance(cached) == true) {
+                    val finalMsg = if (textModel?.msgCls?.isInstance(cached) == true) {
                         withRecalledPrefix(cached)
                     } else {
                         cached
                     }
+                    param.result = finalMsg
+                    markRecalled(keys, finalMsg)
                     return
                 }
 
@@ -1197,11 +1235,13 @@ object MessengerAntiRecall {
                     val restored = restoreFromDiskVault(ctx, msg, keys)
                     if (restored != null) {
                         cacheLive(keys, restored)
-                        param.result = if (textModel?.msgCls?.isInstance(restored) == true) {
+                        val finalMsg = if (textModel?.msgCls?.isInstance(restored) == true) {
                             withRecalledPrefix(restored)
                         } else {
                             restored
                         }
+                        param.result = finalMsg
+                        markRecalled(keys, finalMsg)
                         return
                     }
                 }
@@ -1213,6 +1253,7 @@ object MessengerAntiRecall {
                     if (rebuilt != null) {
                         cacheLive(keys, rebuilt)
                         param.result = rebuilt
+                        markRecalled(keys, rebuilt)
                     }
                 }
             } catch (_: Throwable) {
@@ -1780,5 +1821,405 @@ object MessengerAntiRecall {
             sb.append(String.format("%02x", b))
         }
         return sb.toString()
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Recalled Message Border Overlay (Native Litho Border + Universal Fallback Decorator)
+    // ------------------------------------------------------------------------------------------
+
+    private fun markRecalled(keys: List<String>, msg: Any?) {
+        recalledKeys.addAll(keys)
+        if (msg == null) return
+        val id = runCatching { getIdMethod?.invoke(msg) as? String }.getOrNull()
+        if (!id.isNullOrEmpty()) {
+            recalledKeys.add(id)
+        }
+        synchronized(recalledMsgObjects) {
+            recalledMsgObjects[msg] = true
+        }
+    }
+
+    private fun isRecalledMsg(sa7: Any?): Boolean {
+        if (sa7 == null) return false
+        if (tombstoneCls?.isInstance(sa7) == true) return false
+        val id = runCatching { getIdMethod?.invoke(sa7) as? String }.getOrNull()
+        if (!id.isNullOrEmpty() && id in recalledKeys) return true
+        return synchronized(recalledMsgObjects) { recalledMsgObjects.containsKey(sa7) }
+    }
+
+    private fun isDarkTheme(ctx: Context?): Boolean {
+        val uiMode = (ctx ?: resolveAppContext())?.resources?.configuration?.uiMode ?: 0
+        return (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun recalledBorderColor(ctx: Context?): Int =
+        if (isDarkTheme(ctx)) RECALLED_BORDER_COLOR_DARK else RECALLED_BORDER_COLOR_LIGHT
+
+    private fun recalledBorderConfig(ctx: Context?): Any? =
+        if (isDarkTheme(ctx)) borderConfigDark else borderConfigLight
+
+    private fun extractContextFromLitho(lithoCtx: Any?): Context? {
+        if (lithoCtx == null) return null
+        val cached = lithoCtxContextField
+        if (cached != null && cached.declaringClass.isInstance(lithoCtx)) {
+            return runCatching { cached.get(lithoCtx) as? Context }.getOrNull()
+        }
+        var cls: Class<*>? = lithoCtx.javaClass
+        while (cls != null && cls != Any::class.java) {
+            val field = cls.declaredFields.firstOrNull { f ->
+                !Modifier.isStatic(f.modifiers) && Context::class.java.isAssignableFrom(f.type)
+            }
+            if (field != null) {
+                return runCatching {
+                    field.isAccessible = true
+                    lithoCtxContextField = field
+                    field.get(lithoCtx) as? Context
+                }.getOrNull()
+            }
+            cls = cls.superclass
+        }
+        return null
+    }
+
+    private fun findRepliedToDecoratorMethod(bridge: org.luckypray.dexkit.DexKitBridge): MethodData? {
+        return bridge.findMethod(
+            FindMethod.create().matcher(
+                MethodMatcher.create()
+                    .paramCount(6)
+                    .usingStrings("CornersOutlineMessageRepliedToDecorator")
+            )
+        ).firstOrNull()
+    }
+
+    private fun findOrchestratorMethod(bridge: org.luckypray.dexkit.DexKitBridge): MethodData? {
+        return bridge.findMethod(
+            FindMethod.create().matcher(
+                MethodMatcher.create()
+                    .paramCount(6)
+                    .usingStrings("RenderMessageOrchestrator.renderMessage", "No renderer found!")
+            )
+        ).firstOrNull { md -> Modifier.isStatic(md.modifiers) }
+    }
+
+    private fun installBorderHooks(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        cl: ClassLoader,
+    ) {
+        // 1) Primary path: hook all border config providers used by CornersOutline decorators
+        var cvhMethods: List<Method>? = null
+        var cvhHooked = 0
+        try {
+            cvhMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_border_providers_v1") { bridge ->
+                val repliedDeco = findRepliedToDecoratorMethod(bridge) ?: return@resolve null
+                val borderGetterInv = repliedDeco.invokes.firstOrNull { inv ->
+                    val p = inv.paramTypeNames
+                    p.size == 2 &&
+                        p[0] == "android.content.Context" &&
+                        inv.returnTypeName != "void" &&
+                        inv.returnTypeName != "int" &&
+                        !inv.returnTypeName.startsWith("java.")
+                } ?: return@resolve null
+
+                val sa7Iface = borderGetterInv.paramTypeNames[1]
+                val borderProviderIface = borderGetterInv.declaredClassName
+                val borderGetterName = borderGetterInv.name
+                val borderConfigCls = borderGetterInv.returnTypeName
+
+                val implClasses = bridge.findClass(
+                    FindClass.create().matcher(
+                        ClassMatcher.create().addInterface(borderProviderIface)
+                    )
+                )
+                val out = mutableListOf<MethodData>()
+                for (cls in implClasses) {
+                    val m = bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .declaredClass(cls.name)
+                                .name(borderGetterName)
+                                .paramTypes("android.content.Context", sa7Iface)
+                                .returnType(borderConfigCls)
+                        )
+                    )
+                    out.addAll(m)
+                }
+                out.distinctBy { it.descriptor }.ifEmpty { null }
+            }
+
+            if (!cvhMethods.isNullOrEmpty()) {
+                val cfgCls = cvhMethods[0].returnType
+                val ctor = cfgCls.getDeclaredConstructor(
+                    Int::class.javaPrimitiveType!!,
+                    Int::class.javaPrimitiveType!!,
+                ).apply { isAccessible = true }
+                borderConfigCtor = ctor
+                borderConfigLight = ctor.newInstance(RECALLED_BORDER_WIDTH_DP, RECALLED_BORDER_COLOR_LIGHT)
+                borderConfigDark = ctor.newInstance(RECALLED_BORDER_WIDTH_DP, RECALLED_BORDER_COLOR_DARK)
+
+                for (m in cvhMethods) {
+                    if (Modifier.isAbstract(m.modifiers) || Modifier.isInterface(m.declaringClass.modifiers)) continue
+                    try {
+                        XposedBridge.hookMethod(m, borderProviderHook)
+                        cvhHooked++
+                    } catch (t: Throwable) {
+                        XposedBridge.log("$TAG: [msgr-ar] failed to hook border provider ${m.declaringClass.name}.${m.name}: $t")
+                    }
+                }
+                XposedBridge.log("$TAG: [msgr-ar] hooked border provider on $cvhHooked/${cvhMethods.size} impl(s)")
+            } else {
+                XposedBridge.log("$TAG: [msgr-ar] border provider methods not found")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] border provider resolve failed: $t")
+        }
+
+        if (cvhHooked == 0) {
+            PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL)
+        }
+
+        // 2) Fallback path metadata: CornersOutline decorator, BorderComponent, RenderMessageOrchestrator
+        try {
+            val metaMethods = Resolver.resolve(lp, modulePath, 3, "msgr_ar_border_meta_v1") { bridge ->
+                val repliedDeco = findRepliedToDecoratorMethod(bridge) ?: return@resolve null
+                val componentClsName = repliedDeco.returnTypeName
+                val borderCompCtorInv = repliedDeco.invokes.firstOrNull { inv ->
+                    val p = inv.paramTypeNames
+                    inv.name == "<init>" &&
+                        p.size == 4 &&
+                        p[0] == componentClsName &&
+                        (p[1] == "float[]" || p[1] == "[F") &&
+                        p[2] == "int" &&
+                        p[3] == "long"
+                } ?: return@resolve null
+                val borderCompRender = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(borderCompCtorInv.declaredClassName)
+                            .paramCount(1)
+                            .returnType(componentClsName)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val orchestrator = findOrchestratorMethod(bridge) ?: return@resolve null
+                listOf(repliedDeco, borderCompRender, orchestrator)
+            }
+
+            if (metaMethods != null && metaMethods.size == 3) {
+                val repliedDecoMethod = metaMethods[0]
+                val borderCompRenderMethod = metaMethods[1]
+                val orchestratorMethod = metaMethods[2]
+
+                val componentCls = repliedDecoMethod.returnType
+                val rowItemIface = repliedDecoMethod.parameterTypes[3]
+                val sa7Iface = cvhMethods?.firstOrNull()?.parameterTypes?.getOrNull(1)
+
+                rowGetMessageMethod = rowItemIface.declaredMethods.firstOrNull { m ->
+                    m.parameterCount == 0 && if (sa7Iface != null) {
+                        m.returnType == sa7Iface
+                    } else {
+                        val base = baseMsgCls
+                        base != null && m.returnType.isAssignableFrom(base) && m.returnType != Any::class.java
+                    }
+                }?.apply { runCatching { isAccessible = true } }
+
+                borderComponentCtor = borderCompRenderMethod.declaringClass.declaredConstructors.firstOrNull { c ->
+                    val p = c.parameterTypes
+                    p.size == 4 &&
+                        p[0] == componentCls &&
+                        p[1] == FloatArray::class.java &&
+                        p[2] == Int::class.javaPrimitiveType &&
+                        p[3] == Long::class.javaPrimitiveType
+                }?.apply { runCatching { isAccessible = true } }
+
+                val am7Name = repliedDecoMethod.name
+                decoratorAm7Name = am7Name
+
+                val decoIface = repliedDecoMethod.declaringClass.interfaces.firstOrNull { iface ->
+                    iface.declaredMethods.any { m -> m.name == am7Name && m.parameterCount == 6 }
+                }
+                val keyMethod = decoIface?.declaredMethods?.firstOrNull { m ->
+                    m.name != am7Name && m.parameterCount == 0 && !m.returnType.isPrimitive && m.returnType != Void.TYPE
+                }?.apply { runCatching { isAccessible = true } }
+                decoratorBwRMethod = keyMethod
+
+                if (keyMethod != null) {
+                    cornersOutlineKey = runCatching {
+                        val twoArgCtor = repliedDecoMethod.declaringClass.declaredConstructors
+                            .firstOrNull { it.parameterCount == 2 }
+                            ?.apply { isAccessible = true }
+                        if (twoArgCtor != null && twoArgCtor.parameterTypes[1].isInterface) {
+                            val dummy = Proxy.newProxyInstance(
+                                cl,
+                                arrayOf(twoArgCtor.parameterTypes[1]),
+                            ) { _, _, _ -> null }
+                            val instance = twoArgCtor.newInstance(null, dummy)
+                            keyMethod.invoke(instance)
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                }
+
+                if (decoIface != null && borderComponentCtor != null && rowGetMessageMethod != null) {
+                    fallbackBorderDecorator = Proxy.newProxyInstance(
+                        cl,
+                        arrayOf(decoIface),
+                    ) { proxy, method, args ->
+                        when {
+                            method.declaringClass == Any::class.java -> when (method.name) {
+                                "equals" -> args?.getOrNull(0) === proxy
+                                "hashCode" -> System.identityHashCode(proxy)
+                                "toString" -> "GsfRecalledBorderDecorator"
+                                else -> null
+                            }
+                            method.name == am7Name && args != null && args.size == 6 -> {
+                                applyFallbackBorder(args)
+                            }
+                            method.parameterCount == 0 && !method.returnType.isPrimitive -> {
+                                cornersOutlineKey
+                            }
+                            else -> null
+                        }
+                    }
+
+                    XposedBridge.hookMethod(orchestratorMethod, orchestratorHook)
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] border fallback ready (orchestrator=${orchestratorMethod.declaringClass.name}.${orchestratorMethod.name}, key=${cornersOutlineKey != null})"
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] border fallback meta resolve failed: $t")
+        }
+
+        // 3) Hook decorator registry (BRi.B04) to prepend fallback border on sticker/non-outline renderers
+        if (fallbackBorderDecorator != null) {
+            try {
+                val decoRegMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_border_deco_reg_v1") { bridge ->
+                    val orchestrator = findOrchestratorMethod(bridge) ?: return@resolve null
+                    val componentClsName = orchestrator.returnTypeName
+                    val rendererInv = orchestrator.invokes.firstOrNull { inv ->
+                        inv.paramTypeNames.size == 5 && inv.returnTypeName == componentClsName
+                    } ?: return@resolve null
+                    val rendererIface = rendererInv.declaredClassName
+                    val decoRegInv = orchestrator.invokes.firstOrNull { inv ->
+                        inv.paramTypeNames == listOf(rendererIface) && inv.returnTypeName == "java.lang.Iterable"
+                    } ?: return@resolve null
+
+                    val implClasses = bridge.findClass(
+                        FindClass.create().matcher(
+                            ClassMatcher.create().addInterface(decoRegInv.declaredClassName)
+                        )
+                    )
+                    val out = mutableListOf<MethodData>()
+                    for (cls in implClasses) {
+                        val m = bridge.findMethod(
+                            FindMethod.create().matcher(
+                                MethodMatcher.create()
+                                    .declaredClass(cls.name)
+                                    .name(decoRegInv.name)
+                                    .paramTypes(rendererIface)
+                                    .returnType("java.lang.Iterable")
+                            )
+                        )
+                        out.addAll(m)
+                    }
+                    out.distinctBy { it.descriptor }.ifEmpty { null }
+                }
+
+                if (!decoRegMethods.isNullOrEmpty()) {
+                    var regHooked = 0
+                    for (m in decoRegMethods) {
+                        if (Modifier.isAbstract(m.modifiers) || Modifier.isInterface(m.declaringClass.modifiers)) continue
+                        try {
+                            XposedBridge.hookMethod(m, decoRegistryHook)
+                            regHooked++
+                        } catch (t: Throwable) {
+                            XposedBridge.log("$TAG: [msgr-ar] failed to hook deco registry ${m.declaringClass.name}.${m.name}: $t")
+                        }
+                    }
+                    XposedBridge.log("$TAG: [msgr-ar] hooked decorator registry on $regHooked/${decoRegMethods.size} impl(s)")
+                }
+            } catch (t: Throwable) {
+                XposedBridge.log("$TAG: [msgr-ar] decorator registry resolve failed: $t")
+            }
+        }
+    }
+
+    private fun applyFallbackBorder(args: Array<*>): Any? {
+        val content = args[0] ?: return null
+        if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return content
+        val frame = borderRenderStack.get()?.peekLast()
+        if (frame?.borderApplied == true) return content
+        val ctor = borderComponentCtor ?: return content
+        val getMsg = rowGetMessageMethod ?: return content
+        return runCatching {
+            val sa7 = getMsg.invoke(args[3])
+            if (!isRecalledMsg(sa7)) return@runCatching content
+            val ctx = extractContextFromLitho(args[1]) ?: resolveAppContext()
+            val density = ctx?.resources?.displayMetrics?.density ?: 3f
+            val r = RECALLED_BORDER_RADIUS_DP * density
+            val radii = floatArrayOf(r, r, r, r, r, r, r, r)
+            val color = recalledBorderColor(ctx)
+            val widthBits = java.lang.Double.doubleToRawLongBits(RECALLED_BORDER_WIDTH_DP.toDouble())
+            val wrapped = ctor.newInstance(content, radii, color, widthBits)
+            if (wrapped != null) {
+                frame?.borderApplied = true
+                wrapped
+            } else {
+                content
+            }
+        }.getOrDefault(content)
+    }
+
+    private val borderProviderHook = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (!isRecalledMsg(param.args.getOrNull(1))) return
+            val cfg = recalledBorderConfig(param.args.getOrNull(0) as? Context) ?: return
+            borderRenderStack.get()?.peekLast()?.borderApplied = true
+            param.result = cfg
+        }
+    }
+
+    private val orchestratorHook = object : XC_MethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) {
+            val stack = borderRenderStack.get() ?: return
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) {
+                stack.addLast(BorderRenderFrame(recalled = false))
+                return
+            }
+            val sa7 = runCatching { rowGetMessageMethod?.invoke(param.args.getOrNull(2)) }.getOrNull()
+            stack.addLast(BorderRenderFrame(recalled = isRecalledMsg(sa7)))
+        }
+
+        override fun afterHookedMethod(param: MethodHookParam) {
+            borderRenderStack.get()?.pollLast()
+        }
+    }
+
+    private val decoRegistryHook = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            val frame = borderRenderStack.get()?.peekLast() ?: return
+            if (!frame.recalled) return
+            val fallback = fallbackBorderDecorator ?: return
+            val orig = param.result as? Iterable<*> ?: return
+            val key = cornersOutlineKey
+            val keyMethod = decoratorBwRMethod
+            val list = ArrayList<Any?>()
+            for (item in orig) {
+                if (item === fallback) return
+                if (key != null && keyMethod != null && item != null) {
+                    val itemKey = runCatching { keyMethod.invoke(item) }.getOrNull()
+                    if (itemKey === key) return
+                }
+                list.add(item)
+            }
+            val updated = ArrayList<Any?>(list.size + 1)
+            updated.add(fallback)
+            updated.addAll(list)
+            param.result = updated
+        }
     }
 }
