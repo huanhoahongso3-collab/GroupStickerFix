@@ -3538,10 +3538,8 @@ object MessengerAntiRecall {
             val sa7 = getMsg.invoke(vcI) ?: return@runCatching content
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return@runCatching content
             val ctx = extractContextFromLitho(args[1]) ?: resolveAppContext()
-            val radii = if (isCurrentFrameEmoji(sa7)) {
-                val density = ctx?.resources?.displayMetrics?.density ?: 3f
-                val r = RECALLED_LIKE_RECT_RADIUS_DP * density
-                floatArrayOf(r, r, r, r, r, r, r, r)
+            val radii = if (isCurrentFrameEmoji(sa7) || stickerModel?.msgCls?.isInstance(sa7) == true) {
+                floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
             } else {
                 computeBubbleRadii(vcI, sa7, ctx)
             }
@@ -3562,7 +3560,7 @@ object MessengerAntiRecall {
             if (!isBorderEnabled()) return
             val sa7 = param.args.getOrNull(1) ?: return
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return
-            if (isCurrentFrameEmoji(sa7)) return
+            if (isCurrentFrameEmoji(sa7) || stickerModel?.msgCls?.isInstance(sa7) == true) return
             val ctx = param.args.getOrNull(0) as? Context
             val cfg = recalledBorderConfig(ctx) ?: return
             markBorderAppliedInFrame(sa7)
@@ -3594,7 +3592,7 @@ object MessengerAntiRecall {
             if (!isRecalledMsg(sa7) || isBorderAlreadyApplied(sa7)) return
             val ctor = borderComponentCtor ?: return
             val ctx = extractContextFromLitho(param.args.getOrNull(1)) ?: resolveAppContext()
-            val radii = if (isCurrentFrameEmoji(sa7)) {
+            val radii = if (isCurrentFrameEmoji(sa7) || stickerModel?.msgCls?.isInstance(sa7) == true) {
                 floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
             } else {
                 extractRadiiFromRoundedResult(outComp) ?: computeBubbleRadii(vcI, sa7, ctx)
