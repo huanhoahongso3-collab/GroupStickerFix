@@ -48,6 +48,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                     MessengerInstants.install(lpparam, modulePath)
                     MessengerNotes.install(lpparam, modulePath)
                     AppIconsUnlock.installMessenger(lpparam, modulePath)
+                    MessengerAntiRecall.install(lpparam, modulePath)
                 }
                 InstagramInstants.TARGET -> {
                     PatchMonitor.init()

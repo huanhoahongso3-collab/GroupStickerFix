@@ -1,0 +1,1783 @@
+package dhp.tpl.groupstickerfix
+
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Parcel
+import android.os.Parcelable
+import android.util.Base64
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import de.robv.android.xposed.callbacks.XC_LoadPackage
+import org.json.JSONArray
+import org.json.JSONObject
+import org.luckypray.dexkit.query.FindClass
+import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.enums.StringMatchType
+import org.luckypray.dexkit.query.matchers.ClassMatcher
+import org.luckypray.dexkit.query.matchers.MethodMatcher
+import org.luckypray.dexkit.result.MethodData
+import java.io.File
+import java.lang.reflect.Constructor
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Messenger: keep recalled / unsent messages visible across all message and file types
+ * (text, single/multi-photo, video, voice/audio with waveform, files/documents, stickers, GIFs,
+ * and XMA/links) in both Open Chats and E2EE Armadillo chats.
+ *
+ * Uses pure DexKit structural & string fingerprints (zero hardcoded obfuscated class/method names).
+ */
+object MessengerAntiRecall {
+    private const val TAG = Resolver.TAG
+    private const val MSG_NOTIF_MGR = "com.facebook.messaging.notify.client.MessagesNotificationManager"
+    private const val MSG_MODEL = "com.facebook.messaging.model.messages.Message"
+    private const val SECRET_STRING = "com.facebook.secure.secrettypes.SecretString"
+    private const val CAPABILITIES = "com.facebook.xapp.messaging.capability.vector.Capabilities"
+    private const val FB_USER_SESSION = "com.facebook.auth.usersession.FbUserSession"
+    private const val THREAD_KEY = "com.facebook.messaging.model.threadkey.ThreadKey"
+    private const val DOC_CLS = "com.facebook.xapp.messaging.threadview.model.doc.Doc"
+    private const val PHOTO_CLS = "com.facebook.xapp.messaging.threadview.model.photo.Photo"
+    private const val VIDEO_CLS = "com.facebook.xapp.messaging.threadview.model.video.VideoAttachment"
+    private const val WAVEFORM_CLS = "com.facebook.xapp.messaging.threadview.model.audio.WaveformData"
+    private const val STICKER_CLS = "com.facebook.stickers.model.Sticker"
+    private const val IMMUTABLE_LIST = "com.google.common.collect.ImmutableList"
+
+    private const val VAULT_DIR = "gsf_recalled_vault"
+    private const val RECORDS_DIR = "records"
+    private const val MEDIA_DIR = "media"
+    private const val MAX_LIVE_CACHE = 4_000
+    private const val MAX_DISK_RECORDS = 1_500
+    private const val MAX_SINGLE_MEDIA_BYTES = 50L * 1024L * 1024L
+    private const val MAX_TOTAL_MEDIA_BYTES = 150L * 1024L * 1024L
+
+    private const val TYPE_TEXT = "TEXT"
+    private const val TYPE_PHOTO = "PHOTO"
+    private const val TYPE_VIDEO = "VIDEO"
+    private const val TYPE_AUDIO = "AUDIO"
+    private const val TYPE_DOC = "DOC"
+    private const val TYPE_STICKER = "STICKER"
+    private const val TYPE_STICKER_ASSET = "STICKER_ASSET"
+    private const val TYPE_XMA = "XMA"
+    private const val TYPE_OTHER = "OTHER"
+
+    private val inHook = object : ThreadLocal<Boolean>() {
+        override fun initialValue(): Boolean = false
+    }
+
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gsf-anti-recall-io").apply { isDaemon = true }
+    }
+    private val contextHookInstalled = AtomicBoolean(false)
+    private val pruneScheduled = AtomicBoolean(false)
+    private val recalledKeys = ConcurrentHashMap.newKeySet<String>()
+    private val notifTextFallback = Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+                size > 1_000
+        }
+    )
+    private val liveCache: MutableMap<String, Any> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Any>(512, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any>?): Boolean =
+                size > MAX_LIVE_CACHE
+        }
+    )
+
+    @Volatile
+    private var appContextRef: Context? = null
+
+    @Volatile
+    private var appVersionCode: Long = 0L
+
+    // Resolved MessageList row getters
+    @Volatile private var textMethod: Method? = null
+    @Volatile private var hasAttachmentsMethod: Method? = null
+    @Volatile private var stickerIdMethod: Method? = null
+    @Volatile private var senderIdMethod: Method? = null
+    @Volatile private var contentTypeMethod: Method? = null
+    @Volatile private var contentSubtypeMethod: Method? = null
+    @Volatile private var id1Method: Method? = null
+    @Volatile private var id2Method: Method? = null
+    @Volatile private var timestampMethod: Method? = null
+
+    // Resolved ThreadView message model metadata
+    private class ModelInfo(
+        val typeName: String,
+        val msgCls: Class<*>,
+        val builderCls: Class<*>,
+        val builderNoArgCtor: Constructor<*>?,
+        val buildMethod: Method?,
+    )
+
+    @Volatile private var tombstoneCls: Class<*>? = null
+    @Volatile private var textModel: ModelInfo? = null
+    @Volatile private var photoModel: ModelInfo? = null
+    @Volatile private var videoModel: ModelInfo? = null
+    @Volatile private var audioModel: ModelInfo? = null
+    @Volatile private var docModel: ModelInfo? = null
+    @Volatile private var stickerModel: ModelInfo? = null
+    @Volatile private var stickerAssetModel: ModelInfo? = null
+    @Volatile private var xmaModel: ModelInfo? = null
+
+    @Volatile private var baseMsgCls: Class<*>? = null
+    @Volatile private var baseBuilderCls: Class<*>? = null
+    @Volatile private var toBuilderMethod: Method? = null
+    @Volatile private var getIdMethod: Method? = null
+    @Volatile private var baseBuilderFields: List<Field> = emptyList()
+    @Volatile private var immutableListCopyOf: Method? = null
+
+    // Payload fields discovered structurally by type (no hardcoded field names)
+    @Volatile private var textMsgCharField: Field? = null
+    @Volatile private var textBuilderCharField: Field? = null
+    @Volatile private var photoMsgListField: Field? = null
+    @Volatile private var photoBuilderListField: Field? = null
+    @Volatile private var videoMsgField: Field? = null
+    @Volatile private var videoBuilderField: Field? = null
+    @Volatile private var audioMsgUriField: Field? = null
+    @Volatile private var audioMsgDurField: Field? = null
+    @Volatile private var audioMsgWaveField: Field? = null
+    @Volatile private var audioBuilderUriField: Field? = null
+    @Volatile private var audioBuilderDurField: Field? = null
+    @Volatile private var audioBuilderWaveField: Field? = null
+    @Volatile private var docMsgListField: Field? = null
+    @Volatile private var docBuilderListField: Field? = null
+    @Volatile private var stickerMsgField: Field? = null
+    @Volatile private var stickerBuilderField: Field? = null
+    @Volatile private var stickerMsgStrFields: List<Field> = emptyList()
+    @Volatile private var stickerBuilderStrFields: List<Field> = emptyList()
+    @Volatile private var stickerAssetMsgPhotoField: Field? = null
+    @Volatile private var stickerAssetBuilderPhotoField: Field? = null
+    @Volatile private var stickerAssetMsgStrField: Field? = null
+    @Volatile private var stickerAssetBuilderStrField: Field? = null
+
+    // Notification Model getters
+    @Volatile private var notifMsgTextGetter: Method? = null
+    @Volatile private var notifMsgSnippetGetter: Method? = null
+
+    fun install(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+        ensureAppContextHook()
+        val cl = lp.classLoader
+
+        // 1) Resolve and hook isUnsent(int) -> boolean across all MessageList implementations
+        val isUnsentMethods = resolveIsUnsentMethods(lp, modulePath)
+        if (!isUnsentMethods.isNullOrEmpty()) {
+            var hookedCount = 0
+            for (m in isUnsentMethods) {
+                if (Modifier.isAbstract(m.modifiers) || Modifier.isInterface(m.declaringClass.modifiers)) continue
+                try {
+                    XposedBridge.hookMethod(m, isUnsentHook)
+                    hookedCount++
+                } catch (t: Throwable) {
+                    XposedBridge.log("$TAG: [msgr-ar] failed to hook ${m.declaringClass.name}.${m.name}: $t")
+                }
+            }
+            XposedBridge.log("$TAG: [msgr-ar] hooked isUnsent on $hookedCount/${isUnsentMethods.size} MessageList impl(s)")
+            if (hookedCount == 0) {
+                PatchMonitor.reportFailure("Messenger Anti-Recall (isUnsent)", Prefs.MESSENGER_ANTI_RECALL)
+            }
+        } else {
+            XposedBridge.log("$TAG: [msgr-ar] isUnsent methods not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (isUnsent)", Prefs.MESSENGER_ANTI_RECALL)
+        }
+
+        // 2) Resolve MessageList getters (independently cached)
+        resolveCoreGetters(lp, modulePath)
+        resolveContentTypeGetters(lp, modulePath)
+        resolveIdGetters(lp, modulePath)
+        resolveTimestampGetter(lp, modulePath)
+
+        // 3) Resolve ThreadView message models & structural payload fields
+        resolveMessageModels(lp, modulePath, cl)
+
+        // 4) Resolve and hook MailboxMessagesAdapter row builder
+        val adapterMethods = resolveAdapterMethod(lp, modulePath)
+        if (!adapterMethods.isNullOrEmpty()) {
+            var hooked = 0
+            for (m in adapterMethods) {
+                try {
+                    XposedBridge.hookMethod(m, adapterHook)
+                    XposedBridge.log("$TAG: [msgr-ar] hooked adapter -> ${m.declaringClass.name}.${m.name}")
+                    hooked++
+                } catch (t: Throwable) {
+                    XposedBridge.log("$TAG: [msgr-ar] failed to hook adapter: $t")
+                }
+            }
+            if (hooked == 0) {
+                PatchMonitor.reportFailure("Messenger Anti-Recall (message adapter)", Prefs.MESSENGER_ANTI_RECALL)
+            }
+        } else {
+            XposedBridge.log("$TAG: [msgr-ar] adapter method not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (message adapter)", Prefs.MESSENGER_ANTI_RECALL)
+        }
+
+        // 5) Resolve and hook notification capture & anti-retraction
+        installNotificationHooks(lp, modulePath, cl)
+    }
+
+    private fun ensureAppContextHook() {
+        resolveAppContext()
+        if (!contextHookInstalled.compareAndSet(false, true)) return
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                Application::class.java,
+                "onCreate",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val app = param.thisObject as? Application ?: return
+                        setAppContext(app)
+                    }
+                },
+            )
+        }
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                Activity::class.java,
+                "onResume",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val act = param.thisObject as? Activity ?: return
+                        if (appContextRef == null) {
+                            setAppContext(act.applicationContext ?: act)
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    private fun resolveAppContext(): Context? {
+        appContextRef?.let { return it }
+        val app = runCatching {
+            val atCls = Class.forName("android.app.ActivityThread")
+            val m = atCls.getDeclaredMethod("currentApplication")
+            m.invoke(null) as? Application
+        }.getOrNull() ?: return null
+        setAppContext(app)
+        return appContextRef
+    }
+
+    private fun setAppContext(ctx: Context) {
+        val app = ctx.applicationContext ?: ctx
+        appContextRef = app
+        if (appVersionCode == 0L) {
+            appVersionCode = runCatching {
+                val pi = app.packageManager.getPackageInfo(app.packageName, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode
+                else @Suppress("DEPRECATION") pi.versionCode.toLong()
+            }.getOrDefault(0L)
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Pure-DexKit Resolution
+    // ------------------------------------------------------------------------------------------
+
+    private fun findFallbackBuilder(bridge: org.luckypray.dexkit.DexKitBridge): MethodData? {
+        return bridge.findMethod(
+            FindMethod.create().matcher(
+                MethodMatcher.create().usingStrings(
+                    "Got unknown message in prod build",
+                    "isUnsent",
+                    "messageContentType",
+                    "messageContentSubtype",
+                )
+            )
+        ).firstOrNull { md ->
+            md.paramCount == 8 && md.paramTypeNames.size == 8
+        }
+    }
+
+    private fun findAttachmentDispatcher(
+        bridge: org.luckypray.dexkit.DexKitBridge,
+        attachmentListIface: String,
+        messageListIface: String,
+        msgBuilderBase: String,
+    ): MethodData? {
+        return bridge.findMethod(
+            FindMethod.create().matcher(
+                MethodMatcher.create()
+                    .paramCount(8)
+                    .returnType(msgBuilderBase)
+            )
+        ).firstOrNull { md ->
+            val p = md.paramTypeNames
+            p.size == 8 &&
+                p[0] == attachmentListIface &&
+                p[1] == messageListIface &&
+                md.invokes.any { inv ->
+                    val ip = inv.paramTypeNames
+                    ip.size == 8 &&
+                        ip[0] == attachmentListIface &&
+                        ip[1] == messageListIface &&
+                        inv.returnTypeName == msgBuilderBase
+                }
+        }
+    }
+
+    private fun findAdapterMethodData(bridge: org.luckypray.dexkit.DexKitBridge): MethodData? {
+        val adapterCls = bridge.findClass(
+            FindClass.create().matcher(
+                ClassMatcher.create().usingStrings("MailboxMessagesAdapter", "MailboxMessageListAdapter.adapt")
+            )
+        ).firstOrNull() ?: return null
+        return bridge.findMethod(
+            FindMethod.create().matcher(
+                MethodMatcher.create()
+                    .declaredClass(adapterCls.name)
+                    .paramCount(8)
+            )
+        ).firstOrNull { md ->
+            val p = md.paramTypeNames
+            Modifier.isStatic(md.modifiers) &&
+                p.size == 8 &&
+                p[1] == CAPABILITIES &&
+                p[2] == adapterCls.name &&
+                p[6] == "int" &&
+                p[7] == "int"
+        }
+    }
+
+    private fun resolveIsUnsentMethods(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+    ): List<Method>? {
+        return try {
+            Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_is_unsent_v1") { bridge ->
+                val fallback = findFallbackBuilder(bridge) ?: return@resolve null
+                val attachmentListIface = fallback.paramTypeNames[0]
+                val messageListIface = fallback.paramTypeNames[1]
+                val msgBuilderBase = fallback.returnTypeName
+                val dispatcher = findAttachmentDispatcher(bridge, attachmentListIface, messageListIface, msgBuilderBase)
+                    ?: return@resolve null
+
+                val fallbackBools = fallback.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "boolean" }
+                    .map { it.name }.toSet()
+                val dispatchBools = dispatcher.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "boolean" }
+                    .map { it.name }.toSet()
+                val isUnsentName = (fallbackBools intersect dispatchBools).singleOrNull() ?: return@resolve null
+
+                val implClasses = bridge.findClass(
+                    FindClass.create().matcher(
+                        ClassMatcher.create().addInterface(messageListIface)
+                    )
+                )
+                val out = mutableListOf<MethodData>()
+                for (cls in implClasses) {
+                    val m = bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .declaredClass(cls.name)
+                                .name(isUnsentName)
+                                .paramTypes(Int::class.javaPrimitiveType!!)
+                                .returnType(Boolean::class.javaPrimitiveType!!)
+                        )
+                    )
+                    out.addAll(m)
+                }
+                out.distinctBy { it.descriptor }.ifEmpty { null }
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolveIsUnsentMethods failed: $t")
+            null
+        }
+    }
+
+    private fun resolveCoreGetters(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        try {
+            val methods = Resolver.resolve(lp, modulePath, 4, "msgr_ar_core_getters_v1") { bridge ->
+                val fallback = findFallbackBuilder(bridge) ?: return@resolve null
+                val attachmentListIface = fallback.paramTypeNames[0]
+                val messageListIface = fallback.paramTypeNames[1]
+                val msgBuilderBase = fallback.returnTypeName
+                val dispatcher = findAttachmentDispatcher(bridge, attachmentListIface, messageListIface, msgBuilderBase)
+                    ?: return@resolve null
+
+                val fallbackBools = fallback.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "boolean" }
+                    .map { it.name }.toSet()
+                val dispatchBools = dispatcher.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "boolean" }
+                    .map { it.name }.toSet()
+                val isUnsentName = (fallbackBools intersect dispatchBools).singleOrNull() ?: return@resolve null
+                val hasAttachName = (dispatchBools - isUnsentName).firstOrNull() ?: return@resolve null
+
+                // text(int) -> String from TextMessage builder (4-arg method returning TextBuilder)
+                val textMsgCls = bridge.findClass(
+                    FindClass.create().matcher(ClassMatcher.create().usingStrings("[TextMessage text="))
+                ).firstOrNull() ?: return@resolve null
+                val textCtor = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create().declaredClass(textMsgCls.name).name("<init>").paramCount(1)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val textBuilderName = textCtor.paramTypeNames.firstOrNull() ?: return@resolve null
+                val textHelper = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create().returnType(textBuilderName).paramCount(4)
+                    )
+                ).firstOrNull { it.paramTypeNames.firstOrNull() == messageListIface } ?: return@resolve null
+                val textName = textHelper.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "java.lang.String" }
+                    .map { it.name }.distinct().singleOrNull() ?: return@resolve null
+
+                val stickerIdName = fallback.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "java.lang.Long" }
+                    .map { it.name }.distinct().singleOrNull() ?: return@resolve null
+                val senderIdName = fallback.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "long" }
+                    .map { it.name }.distinct().singleOrNull() ?: return@resolve null
+
+                fun ifaceMethod(name: String, ret: String): MethodData? = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(messageListIface)
+                            .name(name)
+                            .paramTypes(Int::class.javaPrimitiveType!!)
+                            .returnType(ret)
+                    )
+                ).firstOrNull()
+
+                val mText = ifaceMethod(textName, "java.lang.String") ?: return@resolve null
+                val mAttach = ifaceMethod(hasAttachName, "boolean") ?: return@resolve null
+                val mSticker = ifaceMethod(stickerIdName, "java.lang.Long") ?: return@resolve null
+                val mSender = ifaceMethod(senderIdName, "long") ?: return@resolve null
+                listOf(mText, mAttach, mSticker, mSender)
+            }
+            if (methods != null && methods.size == 4) {
+                textMethod = methods[0]
+                hasAttachmentsMethod = methods[1]
+                stickerIdMethod = methods[2]
+                senderIdMethod = methods[3]
+                XposedBridge.log("$TAG: [msgr-ar] core getters resolved (text=${methods[0].name}, attach=${methods[1].name}, sticker=${methods[2].name}, sender=${methods[3].name})")
+            } else {
+                PatchMonitor.reportFailure("Messenger Anti-Recall (row getters)", Prefs.MESSENGER_ANTI_RECALL)
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolveCoreGetters failed: $t")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (row getters)", Prefs.MESSENGER_ANTI_RECALL)
+        }
+    }
+
+    private fun resolveContentTypeGetters(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        try {
+            val methods = Resolver.resolve(lp, modulePath, 2, "msgr_ar_ctype_v1") { bridge ->
+                val fallback = findFallbackBuilder(bridge) ?: return@resolve null
+                val messageListIface = fallback.paramTypeNames[1]
+                val msgBuilderBase = fallback.returnTypeName
+
+                val cTypeCaller = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .paramCount(8)
+                            .returnType(msgBuilderBase)
+                            .usingStrings("Could not find learn more CTA in String")
+                    )
+                ).firstOrNull { it.paramTypeNames.getOrNull(1) == messageListIface } ?: return@resolve null
+                val cTypeName = cTypeCaller.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "int" }
+                    .map { it.name }.distinct().singleOrNull() ?: return@resolve null
+
+                val cSubCaller = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .paramCount(8)
+                            .returnType(msgBuilderBase)
+                            .usingNumbers(0x2f)
+                    )
+                ).firstOrNull { md ->
+                    md.paramTypeNames.getOrNull(1) == messageListIface &&
+                        md.invokes.count { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "int" } == 1
+                } ?: return@resolve null
+                val cSubName = cSubCaller.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "int" }
+                    .map { it.name }.distinct().singleOrNull() ?: return@resolve null
+
+                val mType = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(messageListIface)
+                            .name(cTypeName)
+                            .paramTypes(Int::class.javaPrimitiveType!!)
+                            .returnType(Int::class.javaPrimitiveType!!)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val mSub = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(messageListIface)
+                            .name(cSubName)
+                            .paramTypes(Int::class.javaPrimitiveType!!)
+                            .returnType(Int::class.javaPrimitiveType!!)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                listOf(mType, mSub)
+            }
+            if (methods != null && methods.size == 2) {
+                contentTypeMethod = methods[0]
+                contentSubtypeMethod = methods[1]
+                XposedBridge.log("$TAG: [msgr-ar] contentType getters resolved (${methods[0].name}/${methods[1].name})")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolveContentTypeGetters failed: $t")
+        }
+    }
+
+    private fun resolveIdGetters(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        try {
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_ids_v1") { bridge ->
+                val fallback = findFallbackBuilder(bridge) ?: return@resolve null
+                val messageListIface = fallback.paramTypeNames[1]
+                val msgBuilderBase = fallback.returnTypeName
+                val audioMsgCls = bridge.findClass(
+                    FindClass.create().matcher(ClassMatcher.create().usingStrings("[AudioMessage uri="))
+                ).firstOrNull() ?: return@resolve null
+                val audioCtor = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create().declaredClass(audioMsgCls.name).name("<init>").paramCount(1)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val audioBuilderName = audioCtor.paramTypeNames.firstOrNull() ?: return@resolve null
+                val audioBuilderMethod = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .paramCount(8)
+                            .returnType(msgBuilderBase)
+                            .addInvoke {
+                                declaredClass(audioBuilderName)
+                                name("<init>")
+                            }
+                    )
+                ).firstOrNull { it.paramTypeNames.getOrNull(1) == messageListIface } ?: return@resolve null
+
+                val idNames = audioBuilderMethod.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "java.lang.String" }
+                    .map { it.name }.distinct()
+                val out = mutableListOf<MethodData>()
+                for (name in idNames) {
+                    bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .declaredClass(messageListIface)
+                                .name(name)
+                                .paramTypes(Int::class.javaPrimitiveType!!)
+                                .returnType(String::class.java)
+                        )
+                    ).firstOrNull()?.let(out::add)
+                }
+                out.ifEmpty { null }
+            }
+            if (!methods.isNullOrEmpty()) {
+                id1Method = methods.getOrNull(0)
+                id2Method = methods.getOrNull(1)
+                XposedBridge.log("$TAG: [msgr-ar] id getters resolved (${methods.joinToString { it.name }})")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolveIdGetters failed: $t")
+        }
+    }
+
+    private fun resolveTimestampGetter(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
+        try {
+            val senderName = senderIdMethod?.name
+            val methods = Resolver.resolve(lp, modulePath, 1, "msgr_ar_ts_v1") { bridge ->
+                val fallback = findFallbackBuilder(bridge) ?: return@resolve null
+                val messageListIface = fallback.paramTypeNames[1]
+                val adapter = findAdapterMethodData(bridge) ?: return@resolve null
+                val helperRef = adapter.invokes.firstOrNull { inv ->
+                    val p = inv.paramTypeNames
+                    p.size == 8 && p[0] == FB_USER_SESSION && p[1] == messageListIface
+                } ?: return@resolve null
+                val helper = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(helperRef.declaredClassName)
+                            .name(helperRef.name)
+                            .paramCount(8)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val longCounts = helper.invokes
+                    .filter { it.declaredClassName == messageListIface && it.paramTypeNames == listOf("int") && it.returnTypeName == "long" && it.name != senderName }
+                    .groupingBy { it.name }.eachCount()
+                val tsName = longCounts.maxByOrNull { it.value }?.key ?: return@resolve null
+                val mTs = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(messageListIface)
+                            .name(tsName)
+                            .paramTypes(Int::class.javaPrimitiveType!!)
+                            .returnType(Long::class.javaPrimitiveType!!)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                listOf(mTs)
+            }
+            if (!methods.isNullOrEmpty()) {
+                timestampMethod = methods[0]
+                XposedBridge.log("$TAG: [msgr-ar] timestamp getter resolved (${methods[0].name})")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolveTimestampGetter failed: $t")
+        }
+    }
+
+    private fun resolveAdapterMethod(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+    ): List<Method>? {
+        return try {
+            Resolver.resolve(lp, modulePath, 1, "msgr_ar_adapter_v1") { bridge ->
+                val md = findAdapterMethodData(bridge) ?: return@resolve null
+                listOf(md)
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolveAdapterMethod failed: $t")
+            null
+        }
+    }
+
+    private fun resolveMessageModels(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        cl: ClassLoader,
+    ) {
+        val anchors = listOf(
+            TYPE_OTHER to "[TombstoneMessage snippet=",
+            TYPE_TEXT to "[TextMessage text=",
+            TYPE_PHOTO to "[PhotoMessage photoCount=",
+            TYPE_VIDEO to "[VideoMessage videoAttachment=",
+            TYPE_AUDIO to "[AudioMessage uri=",
+            TYPE_STICKER to "[StickerMessage stickerId=",
+            TYPE_STICKER_ASSET to "[StickerAssetMessage photoUri=",
+            TYPE_XMA to "[XmaMessage title=",
+        )
+        try {
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_models_v1") { bridge ->
+                val out = mutableListOf<MethodData>()
+                for ((_, marker) in anchors) {
+                    val m = bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .name("toString")
+                                .paramCount(0)
+                                .returnType(String::class.java)
+                                .usingStrings(marker)
+                        )
+                    ).firstOrNull()
+                    if (m != null) out.add(m)
+                }
+                out.distinctBy { it.descriptor }.ifEmpty { null }
+            }.orEmpty()
+
+            // Probe which class corresponds to which type via each class's unique toString marker?
+            // Safer: map by finding which marker matches each resolved class's superclass/fields.
+            for (m in methods) {
+                val cls = m.declaringClass
+                val info = buildModelInfo(cls)
+                when {
+                    info != null && hasFieldOfTypeName(info.msgCls, VIDEO_CLS) -> videoModel = info
+                    info != null && hasFieldOfTypeName(info.msgCls, WAVEFORM_CLS) -> audioModel = info
+                    info != null && hasFieldOfTypeName(info.msgCls, STICKER_CLS) -> stickerModel = info
+                    info != null && hasFieldOfTypeName(info.msgCls, PHOTO_CLS) -> stickerAssetModel = info
+                    hasCharSequenceField(cls) && cls.declaredFields.any { it.type == Int::class.javaPrimitiveType } &&
+                        cls.declaredFields.any { it.type == Boolean::class.javaPrimitiveType } &&
+                        cls.declaredFields.count { it.type == String::class.java } == 1 -> {
+                        if (textModel == null && info != null) textModel = info
+                    }
+                    cls.declaredFields.count { it.type == Boolean::class.javaPrimitiveType } == 2 &&
+                        cls.declaredFields.count { it.type == String::class.java } == 1 &&
+                        !hasCharSequenceField(cls) -> {
+                        tombstoneCls = cls
+                    }
+                    cls.declaredFields.any { it.type.name == IMMUTABLE_LIST } -> {
+                        if (photoModel == null && info != null) photoModel = info
+                    }
+                    cls.declaredFields.count { it.type == String::class.java } >= 5 -> {
+                        if (xmaModel == null && info != null) xmaModel = info
+                    }
+                }
+            }
+
+            // Refine Photo vs Doc vs Tombstone vs Text (and any missed model) via DexKit per-anchor cache if needed
+            if (tombstoneCls == null || textModel == null || photoModel == null ||
+                videoModel == null || audioModel == null || stickerModel == null ||
+                stickerAssetModel == null || xmaModel == null
+            ) {
+                resolveModelAnchorsIndividually(lp, modulePath)
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolveMessageModels failed: $t")
+        }
+
+        // Resolve DocMessage via Doc.<init> caller
+        try {
+            val docMethods = Resolver.resolve(lp, modulePath, 1, "msgr_ar_doc_model_v1") { bridge ->
+                val fallback = findFallbackBuilder(bridge) ?: return@resolve null
+                val msgBuilderBase = fallback.returnTypeName
+                val docBuilderMethod = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .paramCount(8)
+                            .returnType(msgBuilderBase)
+                            .addInvoke {
+                                declaredClass(DOC_CLS)
+                                name("<init>")
+                            }
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val docBuilderClsName = docBuilderMethod.invokes
+                    .firstOrNull { it.name == "<init>" && it.paramTypeNames.isEmpty() && it.declaredClassName != DOC_CLS }
+                    ?.declaredClassName ?: return@resolve null
+                val docMsgCtor = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .name("<init>")
+                            .paramTypes(docBuilderClsName)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                val toStr = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(docMsgCtor.declaredClassName)
+                            .name("toString")
+                            .paramCount(0)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                listOf(toStr)
+            }
+            docMethods?.firstOrNull()?.declaringClass?.let { cls ->
+                docModel = buildModelInfo(cls, TYPE_DOC)
+                XposedBridge.log("$TAG: [msgr-ar] DocMessage resolved -> ${cls.name}")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] resolveDocModel failed: $t")
+        }
+
+        // Cache base message/builder reflection handles and ImmutableList.copyOf
+        immutableListCopyOf = runCatching {
+            val ilCls = Class.forName(IMMUTABLE_LIST, false, cl)
+            ilCls.getMethod("copyOf", Collection::class.java)
+        }.getOrNull()
+
+        val sampleModel = textModel ?: photoModel ?: videoModel ?: audioModel ?: docModel
+        val sampleCls = sampleModel?.msgCls ?: tombstoneCls
+        if (sampleCls != null) {
+            val bMsg = if (photoModel?.msgCls == sampleCls || stickerModel?.msgCls == sampleCls || stickerAssetModel?.msgCls == sampleCls) {
+                sampleCls.superclass?.superclass
+            } else {
+                sampleCls.superclass
+            }
+            val actualBase = textModel?.msgCls?.superclass ?: tombstoneCls?.superclass ?: bMsg
+            baseMsgCls = actualBase
+            if (actualBase != null) {
+                getIdMethod = actualBase.declaredMethods.firstOrNull { m ->
+                    m.name == "getId" && m.parameterCount == 0 && m.returnType == String::class.java
+                }
+            }
+        }
+        val bBuilder = textModel?.builderCls?.superclass ?: videoModel?.builderCls?.superclass ?: audioModel?.builderCls?.superclass
+        baseBuilderCls = bBuilder
+        if (bBuilder != null && baseMsgCls != null) {
+            toBuilderMethod = baseMsgCls!!.declaredMethods.firstOrNull { m ->
+                m.parameterCount == 0 && m.returnType == bBuilder && !Modifier.isStatic(m.modifiers)
+            }
+            baseBuilderFields = bBuilder.declaredFields
+                .filter { !Modifier.isStatic(it.modifiers) && !Modifier.isFinal(it.modifiers) }
+                .onEach { runCatching { it.isAccessible = true } }
+        }
+
+        // Map structural payload fields on each model & builder
+        textModel?.let { m ->
+            textMsgCharField = firstField(m.msgCls) { it.type == CharSequence::class.java }
+            textBuilderCharField = firstField(m.builderCls) { it.type == CharSequence::class.java }
+        }
+        photoModel?.let { m ->
+            photoMsgListField = firstField(m.msgCls) { List::class.java.isAssignableFrom(it.type) }
+            photoBuilderListField = firstField(m.builderCls) { List::class.java.isAssignableFrom(it.type) }
+        }
+        videoModel?.let { m ->
+            videoMsgField = firstField(m.msgCls) { it.type.name == VIDEO_CLS }
+            videoBuilderField = firstField(m.builderCls) { it.type.name == VIDEO_CLS }
+        }
+        audioModel?.let { m ->
+            audioMsgUriField = firstField(m.msgCls) { it.type == Uri::class.java }
+            audioMsgDurField = firstField(m.msgCls) { it.type == Long::class.javaPrimitiveType }
+            audioMsgWaveField = firstField(m.msgCls) { it.type.name == WAVEFORM_CLS }
+            audioBuilderUriField = firstField(m.builderCls) { it.type == Uri::class.java }
+            audioBuilderDurField = firstField(m.builderCls) { it.type == Long::class.javaPrimitiveType }
+            audioBuilderWaveField = firstField(m.builderCls) { it.type.name == WAVEFORM_CLS }
+        }
+        docModel?.let { m ->
+            docMsgListField = firstField(m.msgCls) { List::class.java.isAssignableFrom(it.type) }
+            docBuilderListField = firstField(m.builderCls) { List::class.java.isAssignableFrom(it.type) }
+        }
+        stickerModel?.let { m ->
+            stickerMsgField = firstField(m.msgCls) { it.type.name == STICKER_CLS }
+            stickerBuilderField = firstField(m.builderCls) { it.type.name == STICKER_CLS }
+            stickerMsgStrFields = m.msgCls.declaredFields
+                .filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+                .sortedBy { it.name }
+                .onEach { runCatching { it.isAccessible = true } }
+            stickerBuilderStrFields = m.builderCls.declaredFields
+                .filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+                .sortedBy { it.name }
+                .onEach { runCatching { it.isAccessible = true } }
+        }
+        stickerAssetModel?.let { m ->
+            stickerAssetMsgPhotoField = firstField(m.msgCls) { it.type.name == PHOTO_CLS }
+            stickerAssetBuilderPhotoField = firstField(m.builderCls) { it.type.name == PHOTO_CLS }
+            stickerAssetMsgStrField = firstField(m.msgCls) { it.type == String::class.java }
+            stickerAssetBuilderStrField = firstField(m.builderCls) { it.type == String::class.java }
+        }
+
+        XposedBridge.log(
+            "$TAG: [msgr-ar] models: tombstone=${tombstoneCls?.name} text=${textModel?.msgCls?.name} " +
+                "photo=${photoModel?.msgCls?.name} video=${videoModel?.msgCls?.name} " +
+                "audio=${audioModel?.msgCls?.name} doc=${docModel?.msgCls?.name} " +
+                "sticker=${stickerModel?.msgCls?.name} stickerAsset=${stickerAssetModel?.msgCls?.name}"
+        )
+    }
+
+    private fun resolveModelAnchorsIndividually(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+    ) {
+        fun resolveOne(cache: String, marker: String): Class<*>? = runCatching {
+            Resolver.resolve(lp, modulePath, 1, cache) { bridge ->
+                val m = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .name("toString")
+                            .paramCount(0)
+                            .returnType(String::class.java)
+                            .usingStrings(marker)
+                    )
+                ).firstOrNull() ?: return@resolve null
+                listOf(m)
+            }?.firstOrNull()?.declaringClass
+        }.getOrNull()
+
+        if (tombstoneCls == null) tombstoneCls = resolveOne("msgr_ar_m_tomb_v1", "[TombstoneMessage snippet=")
+        if (textModel == null) resolveOne("msgr_ar_m_text_v1", "[TextMessage text=")?.let { textModel = buildModelInfo(it, TYPE_TEXT) }
+        if (photoModel == null) resolveOne("msgr_ar_m_photo_v1", "[PhotoMessage photoCount=")?.let { photoModel = buildModelInfo(it, TYPE_PHOTO) }
+        if (videoModel == null) resolveOne("msgr_ar_m_video_v1", "[VideoMessage videoAttachment=")?.let { videoModel = buildModelInfo(it, TYPE_VIDEO) }
+        if (audioModel == null) resolveOne("msgr_ar_m_audio_v1", "[AudioMessage uri=")?.let { audioModel = buildModelInfo(it, TYPE_AUDIO) }
+        if (stickerModel == null) resolveOne("msgr_ar_m_sticker_v1", "[StickerMessage stickerId=")?.let { stickerModel = buildModelInfo(it, TYPE_STICKER) }
+        if (stickerAssetModel == null) resolveOne("msgr_ar_m_stkasset_v1", "[StickerAssetMessage photoUri=")?.let { stickerAssetModel = buildModelInfo(it, TYPE_STICKER_ASSET) }
+        if (xmaModel == null) resolveOne("msgr_ar_m_xma_v1", "[XmaMessage title=")?.let { xmaModel = buildModelInfo(it, TYPE_XMA) }
+    }
+
+    private fun buildModelInfo(cls: Class<*>, forcedType: String? = null): ModelInfo? {
+        val ctor = cls.declaredConstructors.firstOrNull { it.parameterCount == 1 } ?: return null
+        val builderCls = ctor.parameterTypes[0]
+        val noArgCtor = runCatching { builderCls.getDeclaredConstructor().apply { isAccessible = true } }.getOrNull()
+        val buildMethod = builderCls.declaredMethods.firstOrNull { m ->
+            m.parameterCount == 0 && !Modifier.isStatic(m.modifiers) &&
+                !m.returnType.isPrimitive && m.returnType != Void.TYPE && m.returnType.isAssignableFrom(cls)
+        }?.apply { runCatching { isAccessible = true } }
+        val typeName = forcedType ?: when {
+            hasFieldOfTypeName(cls, VIDEO_CLS) -> TYPE_VIDEO
+            hasFieldOfTypeName(cls, WAVEFORM_CLS) -> TYPE_AUDIO
+            hasFieldOfTypeName(cls, STICKER_CLS) -> TYPE_STICKER
+            hasFieldOfTypeName(cls, PHOTO_CLS) -> TYPE_STICKER_ASSET
+            hasCharSequenceField(cls) -> TYPE_TEXT
+            cls.declaredFields.any { it.type.name == IMMUTABLE_LIST } -> TYPE_PHOTO
+            cls.declaredFields.count { it.type == String::class.java } >= 5 -> TYPE_XMA
+            else -> TYPE_OTHER
+        }
+        return ModelInfo(typeName, cls, builderCls, noArgCtor, buildMethod)
+    }
+
+    private fun hasFieldOfTypeName(cls: Class<*>, typeName: String): Boolean =
+        cls.declaredFields.any { !Modifier.isStatic(it.modifiers) && it.type.name == typeName }
+
+    private fun hasCharSequenceField(cls: Class<*>): Boolean =
+        cls.declaredFields.any { !Modifier.isStatic(it.modifiers) && it.type == CharSequence::class.java }
+
+    private fun firstField(cls: Class<*>, predicate: (Field) -> Boolean): Field? =
+        cls.declaredFields.firstOrNull { !Modifier.isStatic(it.modifiers) && predicate(it) }
+            ?.apply { runCatching { isAccessible = true } }
+
+    // ------------------------------------------------------------------------------------------
+    // Notification Hooks (Pre-Open Capture & Anti-Retraction)
+    // ------------------------------------------------------------------------------------------
+
+    private fun installNotificationHooks(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        cl: ClassLoader,
+    ) {
+        try {
+            // Resolve Message text & snippet SecretString getters + id field
+            val msgTextMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_msg_text_v1") { bridge ->
+                val out = mutableListOf<MethodData>()
+                bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(MSG_MODEL)
+                            .paramCount(0)
+                            .returnType(SECRET_STRING)
+                            .usingStrings(listOf("text"), StringMatchType.Equals)
+                    )
+                ).firstOrNull()?.let(out::add)
+                bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(MSG_MODEL)
+                            .paramCount(0)
+                            .returnType(SECRET_STRING)
+                            .usingStrings(listOf("snippet"), StringMatchType.Equals)
+                    )
+                ).firstOrNull()?.let(out::add)
+                out.ifEmpty { null }
+            }
+            notifMsgTextGetter = msgTextMethods?.getOrNull(0)?.apply { runCatching { isAccessible = true } }
+            notifMsgSnippetGetter = msgTextMethods?.getOrNull(1)?.apply { runCatching { isAccessible = true } }
+
+            val notifMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_notif_v1") { bridge ->
+                val out = mutableListOf<MethodData>()
+
+                // 1) NotificationRecaller.A00
+                bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create().usingStrings(
+                            "NotificationRecaller",
+                            "Original notification has no small icon, cannot repost",
+                        )
+                    )
+                ).firstOrNull()?.let(out::add)
+
+                // 2) MessagesNotificationManager.A0E (handles NewMessageNotification & UnsendMessage)
+                val onNewMsg = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(MSG_NOTIF_MGR)
+                            .usingStrings("messenger_android_unsend_notificaiton_retraction", "UnsendMessage")
+                    )
+                ).firstOrNull()
+                if (onNewMsg != null) {
+                    out.add(onNewMsg)
+                    // 3) MessagesNotificationManager.A0B (clears tray notifications for "UnsendMessage")
+                    val clearInv = onNewMsg.invokes.firstOrNull { inv ->
+                        inv.declaredClassName == MSG_NOTIF_MGR &&
+                            inv.returnTypeName == "void" &&
+                            inv.paramTypeNames == listOf(FB_USER_SESSION, THREAD_KEY, "java.lang.String")
+                    }
+                    if (clearInv != null) {
+                        bridge.findMethod(
+                            FindMethod.create().matcher(
+                                MethodMatcher.create()
+                                    .declaredClass(MSG_NOTIF_MGR)
+                                    .name(clearInv.name)
+                                    .paramTypes(FB_USER_SESSION, THREAD_KEY, "java.lang.String")
+                                    .returnType(Void.TYPE)
+                            )
+                        ).firstOrNull()?.let(out::add)
+                    }
+                }
+                out.distinctBy { it.descriptor }.ifEmpty { null }
+            }
+
+            if (notifMethods.isNullOrEmpty()) {
+                XposedBridge.log("$TAG: [msgr-ar] notification hooks not found")
+                PatchMonitor.reportFailure("Messenger Anti-Recall (notifications)", Prefs.MESSENGER_ANTI_RECALL)
+                return
+            }
+
+            var hooked = 0
+            for (m in notifMethods) {
+                when {
+                    m.declaringClass.name == MSG_NOTIF_MGR && m.parameterCount == 3 -> {
+                        // clearNotifications(FbUserSession, ThreadKey, String reason)
+                        XposedBridge.hookMethod(
+                            m,
+                            object : XC_MethodHook() {
+                                override fun beforeHookedMethod(param: MethodHookParam) {
+                                    if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                                    if (param.args.getOrNull(2) == "UnsendMessage") {
+                                        param.result = null
+                                        XposedBridge.log("$TAG: [msgr-ar] blocked UnsendMessage notification clear")
+                                    }
+                                }
+                            },
+                        )
+                        hooked++
+                    }
+                    m.declaringClass.name == MSG_NOTIF_MGR && m.parameterCount == 2 -> {
+                        // onNewMessageNotification(FbUserSession, NewMessageNotification)
+                        XposedBridge.hookMethod(
+                            m,
+                            object : XC_MethodHook() {
+                                override fun beforeHookedMethod(param: MethodHookParam) {
+                                    if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                                    captureFromNewMessageNotification(param.args.getOrNull(1))
+                                }
+                            },
+                        )
+                        hooked++
+                    }
+                    m.returnType == Boolean::class.javaPrimitiveType -> {
+                        // NotificationRecaller.A00(...) -> boolean
+                        XposedBridge.hookMethod(
+                            m,
+                            object : XC_MethodHook() {
+                                override fun beforeHookedMethod(param: MethodHookParam) {
+                                    if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                                    param.result = false
+                                    XposedBridge.log("$TAG: [msgr-ar] blocked notification retraction")
+                                }
+                            },
+                        )
+                        hooked++
+                    }
+                }
+            }
+            XposedBridge.log("$TAG: [msgr-ar] hooked $hooked notification method(s)")
+            if (hooked == 0) {
+                PatchMonitor.reportFailure("Messenger Anti-Recall (notifications)", Prefs.MESSENGER_ANTI_RECALL)
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] notification hook install failed: $t")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (notifications)", Prefs.MESSENGER_ANTI_RECALL)
+        }
+    }
+
+    private fun captureFromNewMessageNotification(notif: Any?) {
+        if (notif == null) return
+        runCatching {
+            val msgObj = notif.javaClass.declaredFields
+                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == MSG_MODEL }
+                ?.apply { isAccessible = true }
+                ?.get(notif) ?: return
+
+            val text = unwrapSecretString(notifMsgTextGetter?.invoke(msgObj))
+                ?.takeIf { it.isNotEmpty() }
+                ?: unwrapSecretString(notifMsgSnippetGetter?.invoke(msgObj))
+                    ?.takeIf { it.isNotEmpty() }
+                ?: return
+
+            val keys = LinkedHashSet<String>()
+            for (f in msgObj.javaClass.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type != String::class.java) continue
+                f.isAccessible = true
+                val s = f.get(msgObj) as? String ?: continue
+                if (s.startsWith("mid.") || s.startsWith("m_")) keys.add(s)
+            }
+            if (keys.isEmpty()) return
+
+            for (k in keys) {
+                if (!notifTextFallback.containsKey(k)) {
+                    notifTextFallback[k] = text
+                }
+            }
+            val ctx = resolveAppContext() ?: return
+            ioExecutor.execute {
+                runCatching {
+                    val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR).apply { mkdirs() }
+                    val existing = keys.any { File(recDir, "${hashKey(it)}.json").exists() }
+                    if (existing) return@runCatching
+                    val obj = JSONObject().apply {
+                        put("type", TYPE_TEXT)
+                        put("ver", appVersionCode)
+                        put("ts", System.currentTimeMillis())
+                        put("text", text)
+                        put("source", "notif")
+                    }
+                    val bytes = obj.toString().toByteArray(Charsets.UTF_8)
+                    for (k in keys) {
+                        File(recDir, "${hashKey(k)}.json").writeBytes(bytes)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun unwrapSecretString(obj: Any?): String? {
+        if (obj == null) return null
+        if (obj is String) return obj
+        return runCatching {
+            val f = obj.javaClass.declaredFields.firstOrNull { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+                ?.apply { isAccessible = true }
+            f?.get(obj) as? String
+        }.getOrNull()
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Runtime Hooks: isUnsent + MailboxMessagesAdapter
+    // ------------------------------------------------------------------------------------------
+
+    private val isUnsentHook = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (param.result != true) return
+            if (inHook.get() == true) return
+            val row = param.args.getOrNull(0) as? Int ?: return
+            val msgList = param.thisObject ?: return
+            inHook.set(true)
+            try {
+                val keys = extractRowKeys(msgList, row, msg = null)
+                recalledKeys.addAll(keys)
+
+                val hasText = !runCatching { textMethod?.invoke(msgList, row) as? String }.getOrNull().isNullOrEmpty()
+                val hasSticker = runCatching { stickerIdMethod?.invoke(msgList, row) as? Long }.getOrNull() != null
+                val hasAttach = runCatching { hasAttachmentsMethod?.invoke(msgList, row) as? Boolean }.getOrNull() == true
+
+                if (hasText || hasSticker || hasAttach) {
+                    param.result = false
+                }
+            } catch (_: Throwable) {
+            } finally {
+                inHook.set(false)
+            }
+        }
+    }
+
+    private val adapterHook = object : XC_MethodHook() {
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+            if (inHook.get() == true) return
+            val msg = param.result ?: return
+            val msgList = param.args.getOrNull(0) ?: return
+            val row = param.args.getOrNull(7) as? Int ?: return
+            inHook.set(true)
+            try {
+                val keys = extractRowKeys(msgList, row, msg)
+                if (keys.isEmpty()) return
+
+                val isTombstone = tombstoneCls?.isInstance(msg) == true
+                val cType = runCatching { contentTypeMethod?.invoke(msgList, row) as? Int }.getOrNull()
+                val cSubType = runCatching { contentSubtypeMethod?.invoke(msgList, row) as? Int }.getOrNull()
+                val isE2eeUnsend = (cType == 5 && cSubType == 1)
+                val wasRecalled = isTombstone || isE2eeUnsend || keys.any { it in recalledKeys }
+
+                if (!isTombstone && !isE2eeUnsend) {
+                    // Normal message (or Open Chat recalled message rendered natively after isUnsent=false)
+                    if (!wasRecalled) {
+                        cacheLive(keys, msg)
+                        resolveAppContext()?.let { ctx ->
+                            archiveMessageAsync(ctx, msg, keys)
+                        }
+                    } else {
+                        resolveAppContext()?.let { ctx ->
+                            archiveMessageAsync(ctx, msg, keys)
+                        }
+                        if (textModel?.msgCls?.isInstance(msg) == true) {
+                            param.result = withRecalledPrefix(msg)
+                        }
+                    }
+                    return
+                }
+
+                // Case B: Tombstone or E2EE-wiped row -> restore from live RAM cache, then Disk Vault, then notif fallback
+                val cached = keys.firstNotNullOfOrNull { liveCache[it] }
+                if (cached != null) {
+                    restoreMirroredMediaIfNeeded(keys)
+                    param.result = if (textModel?.msgCls?.isInstance(cached) == true) {
+                        withRecalledPrefix(cached)
+                    } else {
+                        cached
+                    }
+                    return
+                }
+
+                val ctx = resolveAppContext()
+                if (ctx != null) {
+                    val restored = restoreFromDiskVault(ctx, msg, keys)
+                    if (restored != null) {
+                        cacheLive(keys, restored)
+                        param.result = if (textModel?.msgCls?.isInstance(restored) == true) {
+                            withRecalledPrefix(restored)
+                        } else {
+                            restored
+                        }
+                        return
+                    }
+                }
+
+                // Notification text fallback (for messages recalled before ever opening chat)
+                val notifText = keys.firstNotNullOfOrNull { notifTextFallback[it] }
+                if (!notifText.isNullOrEmpty()) {
+                    val rebuilt = buildTextMessageFromTombstone(msg, notifText)
+                    if (rebuilt != null) {
+                        cacheLive(keys, rebuilt)
+                        param.result = rebuilt
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                inHook.set(false)
+            }
+        }
+    }
+
+    private fun extractRowKeys(msgList: Any, row: Int, msg: Any?): List<String> {
+        val out = LinkedHashSet<String>()
+        if (msg != null) {
+            val id = runCatching { getIdMethod?.invoke(msg) as? String }.getOrNull()
+            if (!id.isNullOrEmpty()) out.add(id)
+        }
+        val r1 = runCatching { id1Method?.invoke(msgList, row) as? String }.getOrNull()
+        val r2 = runCatching { id2Method?.invoke(msgList, row) as? String }.getOrNull()
+        if (!r1.isNullOrEmpty()) out.add(r1)
+        if (!r2.isNullOrEmpty()) out.add(r2)
+        val senderId = runCatching { senderIdMethod?.invoke(msgList, row) as? Long }.getOrNull()
+        val tsMs = runCatching { timestampMethod?.invoke(msgList, row) as? Long }.getOrNull()
+        if (senderId != null && senderId != 0L && tsMs != null && tsMs > 0L) {
+            out.add("$senderId:$tsMs")
+        }
+        return out.toList()
+    }
+
+    private fun cacheLive(keys: List<String>, msg: Any) {
+        for (k in keys) {
+            liveCache[k] = msg
+        }
+    }
+
+    private fun recalledPrefix(): String =
+        Strings.pick(Strings.isVietnamese(resolveAppContext()), "[Recalled] ", "[Đã thu hồi] ")
+
+    private fun applyPrefix(raw: CharSequence): String {
+        val s = raw.toString()
+        if (s.startsWith("[Recalled] ") || s.startsWith("[Đã thu hồi] ") || s.startsWith("[unsent] ")) return s
+        return recalledPrefix() + s
+    }
+
+    private fun withRecalledPrefix(textMsg: Any): Any {
+        return runCatching {
+            val charField = textMsgCharField ?: return textMsg
+            val raw = charField.get(textMsg) as? CharSequence ?: return textMsg
+            val prefixed = applyPrefix(raw)
+            if (prefixed == raw.toString()) return textMsg
+            val builder = toBuilderMethod?.invoke(textMsg) ?: return textMsg
+            val bCharField = textBuilderCharField ?: return textMsg
+            bCharField.set(builder, prefixed)
+            val buildM = textModel?.buildMethod ?: return textMsg
+            buildM.invoke(builder) ?: textMsg
+        }.getOrDefault(textMsg)
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Disk Vault: Snapshot, Local File Mirroring & Reconstruction
+    // ------------------------------------------------------------------------------------------
+
+    private fun archiveMessageAsync(ctx: Context, msg: Any, keys: List<String>) {
+        if (keys.isEmpty()) return
+        val record = runCatching { buildSnapshotInMemory(msg) }.getOrNull() ?: return
+        ioExecutor.execute {
+            runCatching {
+                val root = File(ctx.filesDir, VAULT_DIR)
+                val recDir = File(root, RECORDS_DIR).apply { mkdirs() }
+                val mediaDir = File(root, MEDIA_DIR).apply { mkdirs() }
+
+                val mediaMap = JSONObject()
+                for (path in record.localPaths) {
+                    val mirroredName = mirrorLocalFile(mediaDir, path)
+                    if (mirroredName != null) {
+                        mediaMap.put(path, mirroredName)
+                    }
+                }
+                if (mediaMap.length() > 0) {
+                    record.json.put("media", mediaMap)
+                }
+
+                val bytes = record.json.toString().toByteArray(Charsets.UTF_8)
+                for (k in keys) {
+                    val target = File(recDir, "${hashKey(k)}.json")
+                    target.writeBytes(bytes)
+                }
+                schedulePrune(root)
+            }
+        }
+    }
+
+    private class MemorySnapshot(val json: JSONObject, val localPaths: List<String>)
+
+    private fun buildSnapshotInMemory(msg: Any): MemorySnapshot? {
+        val localPaths = LinkedHashSet<String>()
+        val json = JSONObject().apply {
+            put("ver", appVersionCode)
+            put("ts", System.currentTimeMillis())
+        }
+
+        when {
+            textModel?.msgCls?.isInstance(msg) == true -> {
+                val text = (textMsgCharField?.get(msg) as? CharSequence)?.toString()
+                if (text.isNullOrEmpty()) return null
+                json.put("type", TYPE_TEXT)
+                json.put("text", text)
+            }
+            photoModel?.msgCls?.isInstance(msg) == true -> {
+                val list = photoMsgListField?.get(msg) as? List<*> ?: return null
+                if (list.isEmpty()) return null
+                val arr = JSONArray()
+                for (item in list) {
+                    if (item is Parcelable) {
+                        collectLocalPaths(item, localPaths)
+                        marshalParcelableBase64(item)?.let(arr::put)
+                    }
+                }
+                if (arr.length() == 0) return null
+                json.put("type", TYPE_PHOTO)
+                json.put("items", arr)
+                json.put("summary", "[Photo x${arr.length()}]")
+            }
+            videoModel?.msgCls?.isInstance(msg) == true -> {
+                val vid = videoMsgField?.get(msg) as? Parcelable ?: return null
+                collectLocalPaths(vid, localPaths)
+                val b64 = marshalParcelableBase64(vid) ?: return null
+                json.put("type", TYPE_VIDEO)
+                json.put("item", b64)
+                json.put("summary", "[Video]")
+            }
+            audioModel?.msgCls?.isInstance(msg) == true -> {
+                val uri = audioMsgUriField?.get(msg) as? Uri
+                val dur = audioMsgDurField?.getLong(msg) ?: 0L
+                val wave = audioMsgWaveField?.get(msg) as? Parcelable
+                if (uri != null) {
+                    extractLocalFilePath(uri.toString())?.let(localPaths::add)
+                }
+                json.put("type", TYPE_AUDIO)
+                json.put("uri", uri?.toString() ?: "")
+                json.put("dur", dur)
+                wave?.let { marshalParcelableBase64(it)?.let { b64 -> json.put("wave", b64) } }
+                json.put("summary", "[Voice message ${dur / 1000}s]")
+            }
+            docModel?.msgCls?.isInstance(msg) == true -> {
+                val list = docMsgListField?.get(msg) as? List<*> ?: return null
+                if (list.isEmpty()) return null
+                val arr = JSONArray()
+                var firstName = ""
+                for (item in list) {
+                    if (item is Parcelable) {
+                        collectLocalPaths(item, localPaths)
+                        if (firstName.isEmpty()) {
+                            firstName = runCatching {
+                                item.javaClass.declaredFields
+                                    .filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+                                    .mapNotNull { f ->
+                                        f.isAccessible = true
+                                        f.get(item) as? String
+                                    }
+                                    .firstOrNull { it.contains('.') && !it.contains('/') }
+                                    .orEmpty()
+                            }.getOrDefault("")
+                        }
+                        marshalParcelableBase64(item)?.let(arr::put)
+                    }
+                }
+                if (arr.length() == 0) return null
+                json.put("type", TYPE_DOC)
+                json.put("items", arr)
+                json.put("summary", if (firstName.isNotEmpty()) "[File: $firstName]" else "[File x${arr.length()}]")
+            }
+            stickerModel?.msgCls?.isInstance(msg) == true -> {
+                val stk = stickerMsgField?.get(msg) as? Parcelable ?: return null
+                collectLocalPaths(stk, localPaths)
+                val b64 = marshalParcelableBase64(stk) ?: return null
+                json.put("type", TYPE_STICKER)
+                json.put("item", b64)
+                val strs = JSONArray()
+                for (f in stickerMsgStrFields) {
+                    strs.put((f.get(msg) as? String) ?: JSONObject.NULL)
+                }
+                json.put("strs", strs)
+                json.put("summary", "[Sticker]")
+            }
+            stickerAssetModel?.msgCls?.isInstance(msg) == true -> {
+                val photo = stickerAssetMsgPhotoField?.get(msg) as? Parcelable ?: return null
+                collectLocalPaths(photo, localPaths)
+                val b64 = marshalParcelableBase64(photo) ?: return null
+                json.put("type", TYPE_STICKER_ASSET)
+                json.put("item", b64)
+                (stickerAssetMsgStrField?.get(msg) as? String)?.let { json.put("str", it) }
+                json.put("summary", "[Sticker]")
+            }
+            xmaModel?.msgCls?.isInstance(msg) == true -> {
+                val strs = msg.javaClass.declaredFields
+                    .filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+                    .mapNotNull { f ->
+                        runCatching {
+                            f.isAccessible = true
+                            f.get(msg) as? String
+                        }.getOrNull()
+                    }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .take(4)
+                if (strs.isEmpty()) return null
+                json.put("type", TYPE_XMA)
+                json.put("text", strs.joinToString("\n"))
+            }
+            else -> return null
+        }
+
+        return MemorySnapshot(json, localPaths.toList())
+    }
+
+    private fun restoreFromDiskVault(ctx: Context, tombstone: Any, keys: List<String>): Any? {
+        val root = File(ctx.filesDir, VAULT_DIR)
+        val recDir = File(root, RECORDS_DIR)
+        val mediaDir = File(root, MEDIA_DIR)
+        if (!recDir.exists()) return null
+
+        val recFile = keys.asSequence()
+            .map { File(recDir, "${hashKey(it)}.json") }
+            .firstOrNull { it.exists() } ?: return null
+
+        return runCatching {
+            val json = JSONObject(recFile.readText(Charsets.UTF_8))
+            val mediaMap = json.optJSONObject("media")
+            val remappedPaths = HashMap<String, String>()
+            if (mediaMap != null) {
+                val it = mediaMap.keys()
+                while (it.hasNext()) {
+                    val origPath = it.next()
+                    val mirroredName = mediaMap.optString(origPath)
+                    if (mirroredName.isNotEmpty()) {
+                        val mirrored = File(mediaDir, mirroredName)
+                        if (mirrored.exists()) {
+                            val orig = File(origPath)
+                            if (!orig.exists()) {
+                                val copiedBack = runCatching {
+                                    orig.parentFile?.mkdirs()
+                                    mirrored.copyTo(orig, overwrite = true)
+                                    true
+                                }.getOrDefault(false)
+                                if (!copiedBack) {
+                                    remappedPaths[origPath] = mirrored.absolutePath
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val savedVer = json.optLong("ver", -1L)
+            val sameVersion = savedVer == appVersionCode && appVersionCode > 0L
+            val type = json.optString("type")
+            val fallbackSummary = json.optString("summary", json.optString("text", ""))
+
+            when (type) {
+                TYPE_TEXT, TYPE_XMA -> {
+                    val text = json.optString("text")
+                    if (text.isNotEmpty()) buildTextMessageFromTombstone(tombstone, text) else null
+                }
+                TYPE_PHOTO -> if (sameVersion) {
+                    rebuildPhotoMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
+                } else fallbackText(tombstone, fallbackSummary)
+                TYPE_VIDEO -> if (sameVersion) {
+                    rebuildVideoMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
+                } else fallbackText(tombstone, fallbackSummary)
+                TYPE_AUDIO -> if (sameVersion) {
+                    rebuildAudioMessage(tombstone, json, remappedPaths) ?: fallbackText(tombstone, fallbackSummary)
+                } else fallbackText(tombstone, fallbackSummary)
+                TYPE_DOC -> if (sameVersion) {
+                    rebuildDocMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
+                } else fallbackText(tombstone, fallbackSummary)
+                TYPE_STICKER -> if (sameVersion) {
+                    rebuildStickerMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
+                } else fallbackText(tombstone, fallbackSummary)
+                TYPE_STICKER_ASSET -> if (sameVersion) {
+                    rebuildStickerAssetMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
+                } else fallbackText(tombstone, fallbackSummary)
+                else -> fallbackText(tombstone, fallbackSummary)
+            }
+        }.getOrNull()
+    }
+
+    private fun restoreMirroredMediaIfNeeded(keys: List<String>) {
+        val ctx = resolveAppContext() ?: return
+        ioExecutor.execute {
+            runCatching {
+                val root = File(ctx.filesDir, VAULT_DIR)
+                val recDir = File(root, RECORDS_DIR)
+                val mediaDir = File(root, MEDIA_DIR)
+                val recFile = keys.asSequence()
+                    .map { File(recDir, "${hashKey(it)}.json") }
+                    .firstOrNull { it.exists() } ?: return@runCatching
+                val mediaMap = JSONObject(recFile.readText(Charsets.UTF_8)).optJSONObject("media") ?: return@runCatching
+                val it = mediaMap.keys()
+                while (it.hasNext()) {
+                    val origPath = it.next()
+                    val mirroredName = mediaMap.optString(origPath)
+                    val orig = File(origPath)
+                    val mirrored = File(mediaDir, mirroredName)
+                    if (!orig.exists() && mirrored.exists()) {
+                        orig.parentFile?.mkdirs()
+                        mirrored.copyTo(orig, overwrite = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fallbackText(tombstone: Any, summary: String): Any? =
+        if (summary.isNotEmpty()) buildTextMessageFromTombstone(tombstone, summary) else null
+
+    private fun copyBaseBuilderFields(tombstone: Any, targetBuilder: Any): Boolean {
+        return runCatching {
+            val srcBuilder = toBuilderMethod?.invoke(tombstone) ?: return false
+            for (f in baseBuilderFields) {
+                f.set(targetBuilder, f.get(srcBuilder))
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun buildTextMessageFromTombstone(tombstone: Any, text: String): Any? {
+        val model = textModel ?: return null
+        val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
+        if (!copyBaseBuilderFields(tombstone, builder)) return null
+        val bChar = textBuilderCharField ?: return null
+        val buildM = model.buildMethod ?: return null
+        return runCatching {
+            bChar.set(builder, applyPrefix(text))
+            buildM.invoke(builder)
+        }.getOrNull()
+    }
+
+    private fun rebuildPhotoMessage(tombstone: Any, json: JSONObject): Any? {
+        val model = photoModel ?: return null
+        val bList = photoBuilderListField ?: return null
+        val buildM = model.buildMethod ?: return null
+        val copyOf = immutableListCopyOf ?: return null
+        val cl = model.msgCls.classLoader ?: return null
+        val arr = json.optJSONArray("items") ?: return null
+        val items = ArrayList<Any>(arr.length())
+        for (i in 0 until arr.length()) {
+            unmarshalParcelableBase64(arr.optString(i), PHOTO_CLS, cl)?.let(items::add)
+        }
+        if (items.isEmpty()) return null
+        val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
+        if (!copyBaseBuilderFields(tombstone, builder)) return null
+        return runCatching {
+            bList.set(builder, copyOf.invoke(null, items))
+            buildM.invoke(builder)
+        }.getOrNull()
+    }
+
+    private fun rebuildVideoMessage(tombstone: Any, json: JSONObject): Any? {
+        val model = videoModel ?: return null
+        val bField = videoBuilderField ?: return null
+        val buildM = model.buildMethod ?: return null
+        val cl = model.msgCls.classLoader ?: return null
+        val vid = unmarshalParcelableBase64(json.optString("item"), VIDEO_CLS, cl) ?: return null
+        val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
+        if (!copyBaseBuilderFields(tombstone, builder)) return null
+        return runCatching {
+            bField.set(builder, vid)
+            buildM.invoke(builder)
+        }.getOrNull()
+    }
+
+    private fun rebuildAudioMessage(
+        tombstone: Any,
+        json: JSONObject,
+        remappedPaths: Map<String, String>,
+    ): Any? {
+        val model = audioModel ?: return null
+        val bUri = audioBuilderUriField ?: return null
+        val bDur = audioBuilderDurField
+        val bWave = audioBuilderWaveField
+        val buildM = model.buildMethod ?: return null
+        val cl = model.msgCls.classLoader ?: return null
+        var uriStr = json.optString("uri")
+        if (uriStr.isEmpty()) return null
+        extractLocalFilePath(uriStr)?.let { origPath ->
+            remappedPaths[origPath]?.let { mirrored ->
+                uriStr = Uri.fromFile(File(mirrored)).toString()
+            }
+        }
+        val uri = Uri.parse(uriStr)
+        val dur = json.optLong("dur", 0L)
+        val wave = json.optString("wave").takeIf { it.isNotEmpty() }?.let {
+            unmarshalParcelableBase64(it, WAVEFORM_CLS, cl)
+        }
+        val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
+        if (!copyBaseBuilderFields(tombstone, builder)) return null
+        return runCatching {
+            bUri.set(builder, uri)
+            bDur?.setLong(builder, dur)
+            if (wave != null) bWave?.set(builder, wave)
+            buildM.invoke(builder)
+        }.getOrNull()
+    }
+
+    private fun rebuildDocMessage(tombstone: Any, json: JSONObject): Any? {
+        val model = docModel ?: return null
+        val bList = docBuilderListField ?: return null
+        val buildM = model.buildMethod ?: return null
+        val copyOf = immutableListCopyOf ?: return null
+        val cl = model.msgCls.classLoader ?: return null
+        val arr = json.optJSONArray("items") ?: return null
+        val items = ArrayList<Any>(arr.length())
+        for (i in 0 until arr.length()) {
+            unmarshalParcelableBase64(arr.optString(i), DOC_CLS, cl)?.let(items::add)
+        }
+        if (items.isEmpty()) return null
+        val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
+        if (!copyBaseBuilderFields(tombstone, builder)) return null
+        return runCatching {
+            bList.set(builder, copyOf.invoke(null, items))
+            buildM.invoke(builder)
+        }.getOrNull()
+    }
+
+    private fun rebuildStickerMessage(tombstone: Any, json: JSONObject): Any? {
+        val model = stickerModel ?: return null
+        val bField = stickerBuilderField ?: return null
+        val buildM = model.buildMethod ?: return null
+        val cl = model.msgCls.classLoader ?: return null
+        val stk = unmarshalParcelableBase64(json.optString("item"), STICKER_CLS, cl) ?: return null
+        val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
+        if (!copyBaseBuilderFields(tombstone, builder)) return null
+        return runCatching {
+            bField.set(builder, stk)
+            val strs = json.optJSONArray("strs")
+            if (strs != null) {
+                for (i in 0 until minOf(strs.length(), stickerBuilderStrFields.size)) {
+                    if (!strs.isNull(i)) {
+                        stickerBuilderStrFields[i].set(builder, strs.optString(i))
+                    }
+                }
+            }
+            buildM.invoke(builder)
+        }.getOrNull()
+    }
+
+    private fun rebuildStickerAssetMessage(tombstone: Any, json: JSONObject): Any? {
+        val model = stickerAssetModel ?: return null
+        val bPhoto = stickerAssetBuilderPhotoField ?: return null
+        val buildM = model.buildMethod ?: return null
+        val cl = model.msgCls.classLoader ?: return null
+        val photo = unmarshalParcelableBase64(json.optString("item"), PHOTO_CLS, cl) ?: return null
+        val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
+        if (!copyBaseBuilderFields(tombstone, builder)) return null
+        return runCatching {
+            bPhoto.set(builder, photo)
+            json.optString("str").takeIf { it.isNotEmpty() }?.let { s ->
+                stickerAssetBuilderStrField?.set(builder, s)
+            }
+            buildM.invoke(builder)
+        }.getOrNull()
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Parcel & Local Media Helpers
+    // ------------------------------------------------------------------------------------------
+
+    private fun marshalParcelableBase64(p: Parcelable): String? {
+        val parcel = Parcel.obtain()
+        return try {
+            p.writeToParcel(parcel, 0)
+            Base64.encodeToString(parcel.marshall(), Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            parcel.recycle()
+        }
+    }
+
+    private fun unmarshalParcelableBase64(b64: String, className: String, cl: ClassLoader): Any? {
+        if (b64.isEmpty()) return null
+        val parcel = Parcel.obtain()
+        return try {
+            val bytes = Base64.decode(b64, Base64.NO_WRAP)
+            parcel.unmarshall(bytes, 0, bytes.size)
+            parcel.setDataPosition(0)
+            val cls = Class.forName(className, false, cl)
+            @Suppress("UNCHECKED_CAST")
+            val creator = cls.getField("CREATOR").get(null) as Parcelable.Creator<Any>
+            creator.createFromParcel(parcel)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            parcel.recycle()
+        }
+    }
+
+    private fun collectLocalPaths(obj: Any, out: MutableSet<String>) {
+        for (f in obj.javaClass.declaredFields) {
+            if (Modifier.isStatic(f.modifiers)) continue
+            runCatching {
+                f.isAccessible = true
+                when (val v = f.get(obj)) {
+                    is Uri -> extractLocalFilePath(v.toString())?.let(out::add)
+                    is String -> extractLocalFilePath(v)?.let(out::add)
+                }
+            }
+        }
+    }
+
+    private fun extractLocalFilePath(raw: String): String? {
+        if (raw.isEmpty()) return null
+        val path = when {
+            raw.startsWith("file://") -> Uri.parse(raw).path ?: return null
+            raw.startsWith("/data/") || raw.startsWith("/storage/") -> raw
+            else -> return null
+        }
+        val f = File(path)
+        return if (f.isFile && f.canRead() && f.length() in 1..MAX_SINGLE_MEDIA_BYTES) path else null
+    }
+
+    private fun mirrorLocalFile(mediaDir: File, origPath: String): String? {
+        return runCatching {
+            val src = File(origPath)
+            if (!src.isFile || !src.canRead() || src.length() !in 1..MAX_SINGLE_MEDIA_BYTES) return null
+            val safeName = src.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(48)
+            val dstName = "${hashKey(origPath).take(24)}_$safeName"
+            val dst = File(mediaDir, dstName)
+            if (!dst.exists() || dst.length() != src.length()) {
+                src.copyTo(dst, overwrite = true)
+            }
+            dstName
+        }.getOrNull()
+    }
+
+    private fun schedulePrune(root: File) {
+        if (!pruneScheduled.compareAndSet(false, true)) return
+        try {
+            val recDir = File(root, RECORDS_DIR)
+            val records = recDir.listFiles()?.sortedBy { it.lastModified() }.orEmpty()
+            if (records.size > MAX_DISK_RECORDS) {
+                for (i in 0 until (records.size - MAX_DISK_RECORDS)) {
+                    records[i].delete()
+                }
+            }
+            val mediaDir = File(root, MEDIA_DIR)
+            val mediaFiles = mediaDir.listFiles()?.sortedBy { it.lastModified() }.orEmpty()
+            var totalBytes = mediaFiles.sumOf { it.length() }
+            var idx = 0
+            while (totalBytes > MAX_TOTAL_MEDIA_BYTES && idx < mediaFiles.size) {
+                val f = mediaFiles[idx++]
+                totalBytes -= f.length()
+                f.delete()
+            }
+        } finally {
+            pruneScheduled.set(false)
+        }
+    }
+
+    private fun hashKey(key: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val digest = md.digest(key.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append(String.format("%02x", b))
+        }
+        return sb.toString()
+    }
+}
