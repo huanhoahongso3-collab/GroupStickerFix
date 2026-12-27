@@ -2086,7 +2086,7 @@ object MessengerAntiRecall {
     ) {
         try {
             val cSubName = contentSubtypeMethod?.name
-            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_poison_meta_v1") { bridge ->
+            val methods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_ar_poison_meta_v2") { bridge ->
                 val fallback = findFallbackBuilder(bridge) ?: return@resolve null
                 val attachmentListIface = fallback.paramTypeNames[0]
                 val messageListIface = fallback.paramTypeNames[1]
@@ -2104,8 +2104,9 @@ object MessengerAntiRecall {
                 }
 
                 val out = mutableListOf<MethodData>()
+                var unsentMeta: MethodData? = null
                 if (isUnsentName != null) {
-                    val unsentMeta = bridge.findMethod(
+                    unsentMeta = bridge.findMethod(
                         FindMethod.create().matcher(
                             MethodMatcher.create()
                                 .paramCount(8)
@@ -2115,13 +2116,16 @@ object MessengerAntiRecall {
                                 }
                         )
                     ).firstOrNull { md ->
-                        md.paramTypeNames.getOrNull(1) == messageListIface &&
+                        md.returnTypeName != msgBuilderBase &&
+                            md.paramTypeNames.getOrNull(1) == messageListIface &&
+                            md.paramTypeNames.getOrNull(6) != "int" &&
                             md.paramTypeNames.getOrNull(7) == "int" &&
                             md.invokes.count { it.declaredClassName == messageListIface } == 1
                     }
                     if (unsentMeta != null) out.add(unsentMeta)
                 }
                 if (cSubName != null) {
+                    val uMeta = unsentMeta
                     val deletedMeta = bridge.findMethod(
                         FindMethod.create().matcher(
                             MethodMatcher.create()
@@ -2132,8 +2136,11 @@ object MessengerAntiRecall {
                                 }
                         )
                     ).firstOrNull { md ->
-                        md.paramTypeNames.getOrNull(1) == messageListIface &&
+                        md.returnTypeName != msgBuilderBase &&
+                            md.paramTypeNames.getOrNull(1) == messageListIface &&
+                            md.paramTypeNames.getOrNull(6) != "int" &&
                             md.paramTypeNames.getOrNull(7) == "int" &&
+                            (uMeta == null || (md.returnTypeName == uMeta.returnTypeName && md.name == uMeta.name)) &&
                             md.invokes.count {
                                 it.declaredClassName == messageListIface &&
                                     it.paramTypeNames == listOf("int") &&
