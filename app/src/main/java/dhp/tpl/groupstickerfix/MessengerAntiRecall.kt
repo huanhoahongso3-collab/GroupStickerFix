@@ -1918,15 +1918,70 @@ object MessengerAntiRecall {
         return runCatching { textMsgBoolField?.getBoolean(msg) == true }.getOrDefault(false)
     }
 
+    private fun promoteThumbnailToFullRes(msg: Any) {
+        if (photoModel?.msgCls?.isInstance(msg) != true) return
+        val list = runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull() ?: return
+        val ctx = resolveAppContext()
+        for (item in list) {
+            if (item == null) continue
+            runCatching {
+                var thumbKeyField: Field? = null
+                var fullKeyField: Field? = null
+                val strUriFields = ArrayList<Pair<Field, String>>()
+                val uriFields = ArrayList<Pair<Field, Uri>>()
+                for (f in item.javaClass.declaredFields) {
+                    if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                    f.isAccessible = true
+                    when (val v = f.get(item)) {
+                        is String -> when {
+                            v.startsWith("tam-thumbnail:") -> thumbKeyField = f
+                            v.startsWith("tam-photo:") -> fullKeyField = f
+                            v.startsWith("msys://") || v.startsWith("https://") || v.startsWith("http://") ->
+                                strUriFields.add(f to v)
+                        }
+                        is Uri -> {
+                            val s = v.toString()
+                            if (s.startsWith("msys://") || s.startsWith("https://") || s.startsWith("http://")) {
+                                uriFields.add(f to v)
+                            }
+                        }
+                    }
+                }
+                if (thumbKeyField != null && fullKeyField != null) {
+                    val thumbKey = thumbKeyField.get(item) as? String
+                    if (!thumbKey.isNullOrEmpty()) fullKeyField.set(item, thumbKey)
+                }
+                if (strUriFields.size >= 2) {
+                    val preferred = strUriFields.firstOrNull { (_, u) ->
+                        ctx != null && resolveTamLocalPath(ctx, u) != null
+                    }?.second ?: strUriFields.last().second
+                    for ((f, v) in strUriFields) {
+                        if (v != preferred) f.set(item, preferred)
+                    }
+                }
+                if (uriFields.size >= 2) {
+                    val preferred = uriFields.firstOrNull { (_, u) ->
+                        ctx != null && resolveTamLocalPath(ctx, u.toString()) != null
+                    }?.second ?: uriFields.last().second
+                    for ((f, v) in uriFields) {
+                        if (v != preferred) f.set(item, preferred)
+                    }
+                }
+            }
+        }
+    }
+
     private fun prepareRecalledMessage(msg: Any, forceClone: Boolean): Any {
         if (textModel?.msgCls?.isInstance(msg) == true && !isEmojiOnlyText(msg)) {
             return withRecalledPrefix(msg)
         }
-        return if (forceClone || !isRecalledInstance(msg)) {
+        val out = if (forceClone || !isRecalledInstance(msg)) {
             cloneRecalledMessage(msg)
         } else {
             msg
         }
+        promoteThumbnailToFullRes(out)
+        return out
     }
 
     // ------------------------------------------------------------------------------------------
