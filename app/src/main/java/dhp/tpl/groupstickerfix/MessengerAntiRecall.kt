@@ -155,6 +155,7 @@ object MessengerAntiRecall {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val inPumpCtor = ThreadLocal<Boolean>()
     private val resumedActivities: MutableSet<Int> = Collections.synchronizedSet(HashSet())
+    @Volatile private var currentOpenThreadId: Long = 0L
     private val pendingPumpQueue = java.util.concurrent.ConcurrentLinkedQueue<Long>()
     private val threadTitleCache = ConcurrentHashMap<Long, String>()
     @Volatile private var lastNotifChatName: String? = null
@@ -414,7 +415,6 @@ object MessengerAntiRecall {
                             setAppContext(act.applicationContext ?: act)
                         }
                         resumedActivities.add(System.identityHashCode(act))
-                        stopAllPumps()
                     }
                 },
             )
@@ -426,6 +426,7 @@ object MessengerAntiRecall {
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         resumedActivities.remove(System.identityHashCode(param.thisObject))
+                        if (resumedActivities.isEmpty()) currentOpenThreadId = 0L
                     }
                 },
             )
@@ -1472,6 +1473,7 @@ object MessengerAntiRecall {
                         val args = param.args ?: return
                         if (args.size == 9 && args[0] != null && args[1] != null && args[2] != null && args[3] != null) {
                             threadSourceTemplateArgs = args.clone()
+                            (args[4] as? Long)?.let { currentOpenThreadId = it }
                         }
                     }
                 },
@@ -1621,11 +1623,9 @@ object MessengerAntiRecall {
         val rmObs = threadSourceRemoveObserver ?: return
         val pair = activePumps.remove(threadId) ?: return
         runCatching { rmObs.invoke(pair.first, pair.second) }
-        if (!isAppForeground()) {
-            val nextTid = pendingPumpQueue.poll()
-            if (nextTid != null) {
-                pumpThread(nextTid)
-            }
+        val nextTid = pendingPumpQueue.poll()
+        if (nextTid != null) {
+            pumpThread(nextTid)
         }
     }
 
@@ -1642,7 +1642,7 @@ object MessengerAntiRecall {
     private fun pumpThread(threadId: Long) {
         if (threadId <= 0L) return
         recentThreadIds[threadId] = System.currentTimeMillis()
-        if (isAppForeground() || !isNetworkValidated()) return
+        if (isAppForeground() && currentOpenThreadId == threadId) return
         val ctor = threadSourceCtor ?: return
         val addObs = threadSourceAddObserver ?: return
         val rmObs = threadSourceRemoveObserver ?: return
@@ -1668,7 +1668,7 @@ object MessengerAntiRecall {
         // Run MailboxThreadDataSource strictly on the Main Looper to preserve Msys thread affinity
         // and detach immediately after the first data callback lands (with a 6s hard safety timeout).
         mainHandler.post {
-            if (isAppForeground() || activePumps.size >= MAX_CONCURRENT_PUMPS) return@post
+            if ((isAppForeground() && currentOpenThreadId == threadId) || activePumps.size >= MAX_CONCURRENT_PUMPS) return@post
             var src: Any? = null
             var observer: Any? = null
             try {
