@@ -448,3 +448,33 @@ adb shell "su -c 'ls -t /data/adb/lspd/log/modules_*.log | head -n 1 | xargs gre
 ```
 
 Every hook in `GroupStickerFix` logs its resolved class/method names on Messenger startup (`[messenger] hooked ...`) and any errors under `GroupStickerFix:`.
+
+---
+
+## 7. Smart Background Sync & E2EE Anti-Recall (Working)
+
+Verified working on `feat/smart-bg-sync` with **100% pure DexKit** (zero hardcoded obfuscated names) across both **root (LSPosed)** and **non-root (LSPatch)**.
+
+### Architecture (Why It Doesn't Cause "No Internet")
+- **`MailboxThreadDataSource` strictly on Main Looper:** All pump instantiation, `addObserver`, `requestFetch(0)`, and `removeObserver` calls run on `mainHandler` (`Looper.getMainLooper()`) to preserve Msys thread affinity.
+- **Strict concurrency & TTL:** `MAX_CONCURRENT_PUMPS = 1`, `PUMP_DEBOUNCE_MS = 1_500L`, `PUMP_TTL_SECONDS = 6L`, with a bounded `pendingPumpQueue` (cap 4) so concurrent chats queue cleanly instead of hanging Msys.
+- **Template isolation (E2EE vs Group/Open):**
+  - `threadSourceTemplateByThreadId` caches the exact 9-arg ctor args per `threadId`.
+  - Separate fallbacks `threadSourceTemplateE2ee` (`threadId < 1_000_000_000_000L`) and `threadSourceTemplateOpen` (`threadId >= 1_000_000_000_000L`) ensure E2EE and Group/Open chats never reuse each other's template.
+- **Direct observer payload archiving (`archiveFromPumpPayload`):** When the observer callback fires in background, it scans the delivered payload (and nested collections) for `BaseMessage` instances and calls `archiveMessageAsync` directly, rather than relying on the UI-only `adapterHook`.
+- **Recursion guard (`inEqualsHook`):** `baseMsgEqualsHook` wraps `shouldForceRerenderPair` in a `ThreadLocal<Boolean>` guard so `WeakHashMap.containsKey()` cannot trigger infinite `equals()` recursion.
+- **Native E2EE `bankAndEcho` TAM save & restore:** `resolveTamMapping()` parses `shared_prefs/media_platform_tam_uri_local_file_mapping_*.xml`, saves `{ pref, key, bank, file }` under `"tam"` in the vault record JSON, and restores the mirrored file back to `bankAndEcho/media_bank/...` on recall.
+- **Recall alert notifications:** Posts a high-priority notification (`RECALL_ALERT_TAG = "gsf_recalled_alert"`) with the chat name (`threadTitleCache`, deferring `threadId == null` alerts by `350ms` so `clearNotifications(..., ThreadKey, "UnsendMessage")` wins).
+
+### Pure-DexKit Fingerprints & Porting to Future Messenger Versions
+| Component | Stable DexKit String / Signature Fingerprint |
+|---|---|
+| `MailboxThreadDataSource` | Class with `"MailboxThreadDataSource"` + `"addObserver: "`; methods with `"addObserver: "`, `"removeObserver: "`, and `(int) -> void`; 9-arg ctor with `p[4] == long`. |
+| `MailboxMessagesAdapter` | Class with `"MailboxMessagesAdapter"` + `"MailboxMessageListAdapter.adapt"`; static 8-arg method. |
+| `isUnsent` / row getters | Method with `"Got unknown message in prod build"`, `"isUnsent"`, `"messageContentType"`, `"messageContentSubtype"`. |
+| `NotificationRecaller` / clear | Hooked via `"UnsendMessage"` clear path; `extractThreadIdFromNotification` walks superclasses to find `ThreadKey` / `Message`. |
+
+If a future Messenger update breaks a hook, search the extracted DEX smali with:
+```bash
+grep -rn "MailboxThreadDataSource\|addObserver: \|removeObserver: \|MailboxMessagesAdapter\|Got unknown message in prod build\|UnsendMessage" smali_out/
+```

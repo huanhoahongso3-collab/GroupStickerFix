@@ -172,6 +172,9 @@ object MessengerAntiRecall {
     @Volatile private var threadSourceObserverIface: Class<*>? = null
     @Volatile private var threadSourceTemplateArgs: Array<Any?>? = null
     private val threadSourceTemplateByThreadId = ConcurrentHashMap<Long, Array<Any?>>()
+    @Volatile private var threadSourceTemplateE2ee: Array<Any?>? = null
+    @Volatile private var threadSourceTemplateOpen: Array<Any?>? = null
+    private const val E2EE_THREAD_ID_CUTOFF = 1_000_000_000_000L
     private val activePumps = ConcurrentHashMap<Long, Pair<Any, Any>>()
     private val lastPumpMs = ConcurrentHashMap<Long, Long>()
     private val recentThreadIds: MutableMap<Long, Long> = Collections.synchronizedMap(
@@ -1477,7 +1480,15 @@ object MessengerAntiRecall {
                             threadSourceTemplateArgs = args.clone()
                             (args[4] as? Long)?.let { tid ->
                                 currentOpenThreadId = tid
-                                if (tid > 0L) threadSourceTemplateByThreadId[tid] = args.clone()
+                                if (tid > 0L) {
+                                    val cloned = args.clone()
+                                    threadSourceTemplateByThreadId[tid] = cloned
+                                    if (tid < E2EE_THREAD_ID_CUTOFF) {
+                                        threadSourceTemplateE2ee = cloned
+                                    } else {
+                                        threadSourceTemplateOpen = cloned
+                                    }
+                                }
                             }
                         }
                     }
@@ -1658,10 +1669,14 @@ object MessengerAntiRecall {
         val rmObs = threadSourceRemoveObserver ?: return
         val reqFetch = threadSourceRequestFetch ?: return
         val obsIface = threadSourceObserverIface ?: return
-        val tmpl = threadSourceTemplateByThreadId[threadId] ?: threadSourceTemplateArgs ?: run {
-            XposedBridge.log("$TAG: [msgr-ar] smart pump skipped for $threadId (no template yet)")
-            return
-        }
+        val isE2ee = threadId < E2EE_THREAD_ID_CUTOFF
+        val tmpl = threadSourceTemplateByThreadId[threadId]
+            ?: (if (isE2ee) threadSourceTemplateE2ee else threadSourceTemplateOpen)
+            ?: threadSourceTemplateArgs
+            ?: run {
+                XposedBridge.log("$TAG: [msgr-ar] smart pump skipped for $threadId (no template yet)")
+                return
+            }
         val existing = activePumps[threadId]
         if (existing != null) {
             mainHandler.post { runCatching { reqFetch.invoke(existing.first, 0) } }
