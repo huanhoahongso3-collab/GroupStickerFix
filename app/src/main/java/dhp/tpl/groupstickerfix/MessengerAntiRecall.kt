@@ -149,12 +149,13 @@ object MessengerAntiRecall {
     private val pruneScheduled = AtomicBoolean(false)
 
     // Headless MailboxThreadDataSource pump state (archives messages even while chat is closed)
-    private const val PUMP_DEBOUNCE_MS = 15_000L
+    private const val PUMP_DEBOUNCE_MS = 1_500L
     private const val PUMP_TTL_SECONDS = 6L
     private const val MAX_CONCURRENT_PUMPS = 1
     private val mainHandler = Handler(Looper.getMainLooper())
     private val inPumpCtor = ThreadLocal<Boolean>()
     private val resumedActivities: MutableSet<Int> = Collections.synchronizedSet(HashSet())
+    private val pendingPumpQueue = java.util.concurrent.ConcurrentLinkedQueue<Long>()
     private val threadTitleCache = ConcurrentHashMap<Long, String>()
     @Volatile private var lastNotifChatName: String? = null
     private val lastRecallAlertMs = ConcurrentHashMap<Long, Long>()
@@ -1532,15 +1533,24 @@ object MessengerAntiRecall {
     }
 
     private fun notifyRecalledMessage(threadId: Long?) {
-        val now = System.currentTimeMillis()
-        if (threadId != null) {
-            val prev = lastRecallAlertMs[threadId] ?: 0L
-            if (now - prev < 3_000L) return
-            lastRecallAlertMs[threadId] = now
-        } else {
-            if (now - lastAnyRecallAlertMs < 3_000L) return
+        if (threadId == null) {
+            // Defer briefly so clearNotifications(..., ThreadKey, "UnsendMessage") with the exact
+            // threadId always wins over the generic NotificationRecaller hook.
+            mainHandler.postDelayed({
+                if (System.currentTimeMillis() - lastAnyRecallAlertMs < 3_000L) return@postDelayed
+                postRecallAlert(null)
+            }, 350L)
+            return
         }
-        lastAnyRecallAlertMs = now
+        val now = System.currentTimeMillis()
+        val prev = lastRecallAlertMs[threadId] ?: 0L
+        if (now - prev < 3_000L) return
+        lastRecallAlertMs[threadId] = now
+        postRecallAlert(threadId)
+    }
+
+    private fun postRecallAlert(threadId: Long?) {
+        lastAnyRecallAlertMs = System.currentTimeMillis()
         val ctx = resolveAppContext() ?: return
         runCatching {
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
@@ -1553,7 +1563,12 @@ object MessengerAntiRecall {
                 nm.createNotificationChannel(ch)
             }
             val vi = Strings.isVietnamese(ctx)
-            val chatName = threadId?.let { threadTitleCache[it] } ?: lastNotifChatName
+            val chatName = when {
+                threadId != null -> threadTitleCache[threadId]
+                    ?: if (threadTitleCache.size <= 1) lastNotifChatName else null
+                threadTitleCache.size <= 1 -> lastNotifChatName
+                else -> null
+            }
             val title = if (!chatName.isNullOrEmpty()) {
                 Strings.pick(vi, "Message recalled in $chatName", "Tin nhắn bị thu hồi trong $chatName")
             } else {
@@ -1606,9 +1621,16 @@ object MessengerAntiRecall {
         val rmObs = threadSourceRemoveObserver ?: return
         val pair = activePumps.remove(threadId) ?: return
         runCatching { rmObs.invoke(pair.first, pair.second) }
+        if (!isAppForeground()) {
+            val nextTid = pendingPumpQueue.poll()
+            if (nextTid != null) {
+                pumpThread(nextTid)
+            }
+        }
     }
 
     private fun stopAllPumps() {
+        pendingPumpQueue.clear()
         if (activePumps.isEmpty()) return
         mainHandler.post {
             for (tid in activePumps.keys.toList()) {
@@ -1627,10 +1649,20 @@ object MessengerAntiRecall {
         val reqFetch = threadSourceRequestFetch ?: return
         val obsIface = threadSourceObserverIface ?: return
         val tmpl = threadSourceTemplateArgs ?: return
+        val existing = activePumps[threadId]
+        if (existing != null) {
+            mainHandler.post { runCatching { reqFetch.invoke(existing.first, 0) } }
+            return
+        }
         val now = System.currentTimeMillis()
         val prev = lastPumpMs[threadId] ?: 0L
         if (now - prev < PUMP_DEBOUNCE_MS) return
-        if (activePumps.size >= MAX_CONCURRENT_PUMPS) return
+        if (activePumps.size >= MAX_CONCURRENT_PUMPS) {
+            if (pendingPumpQueue.size < 4 && !pendingPumpQueue.contains(threadId)) {
+                pendingPumpQueue.offer(threadId)
+            }
+            return
+        }
         lastPumpMs[threadId] = now
 
         // Run MailboxThreadDataSource strictly on the Main Looper to preserve Msys thread affinity
