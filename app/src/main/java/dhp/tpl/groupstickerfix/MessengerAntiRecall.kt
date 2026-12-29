@@ -1698,12 +1698,7 @@ object MessengerAntiRecall {
                             "toString" -> "GsfSmartThreadObserver"
                             else -> null
                         }
-                        else -> {
-                            if (detached.compareAndSet(false, true)) {
-                                mainHandler.postDelayed({ detachPump(threadId) }, 400L)
-                            }
-                            null
-                        }
+                        else -> null
                     }
                 }
                 activePumps[threadId] = src to observer
