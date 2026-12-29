@@ -147,6 +147,7 @@ object MessengerAntiRecall {
         Thread(r, "gsf-anti-recall-pump").apply { isDaemon = true }
     }
     private val contextHookInstalled = AtomicBoolean(false)
+    private val coldStartTipShown = AtomicBoolean(false)
     private val pruneScheduled = AtomicBoolean(false)
 
     // Headless MailboxThreadDataSource pump state (archives messages even while chat is closed)
@@ -420,6 +421,27 @@ object MessengerAntiRecall {
                             setAppContext(act.applicationContext ?: act)
                         }
                         resumedActivities.add(System.identityHashCode(act))
+                        if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL) &&
+                            threadSourceTemplateE2ee == null &&
+                            threadSourceTemplateOpen == null &&
+                            coldStartTipShown.compareAndSet(false, true)
+                        ) {
+                            mainHandler.postDelayed({
+                                runCatching {
+                                    val ctx = resolveAppContext() ?: act
+                                    val vi = Strings.isVietnamese(ctx)
+                                    android.widget.Toast.makeText(
+                                        ctx,
+                                        Strings.pick(
+                                            vi,
+                                            "Anti-Recall: open 1 E2EE chat & 1 Group/Open chat once to enable background capture for both",
+                                            "Chống thu hồi: mở 1 chat mã hoá & 1 nhóm/chat thường một lần để bật bắt tin nhắn chạy nền",
+                                        ),
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }, 1_200L)
+                        }
                     }
                 },
             )

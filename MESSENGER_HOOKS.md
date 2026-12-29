@@ -465,6 +465,7 @@ Verified working on `feat/smart-bg-sync` with **100% pure DexKit** (zero hardcod
 - **Recursion guard (`inEqualsHook`):** `baseMsgEqualsHook` wraps `shouldForceRerenderPair` in a `ThreadLocal<Boolean>` guard so `WeakHashMap.containsKey()` cannot trigger infinite `equals()` recursion.
 - **Native E2EE `bankAndEcho` TAM save & restore:** `resolveTamMapping()` parses `shared_prefs/media_platform_tam_uri_local_file_mapping_*.xml`, saves `{ pref, key, bank, file }` under `"tam"` in the vault record JSON, and restores the mirrored file back to `bankAndEcho/media_bank/...` on recall.
 - **Recall alert notifications:** Posts a high-priority notification (`RECALL_ALERT_TAG = "gsf_recalled_alert"`) with the chat name (`threadTitleCache`, deferring `threadId == null` alerts by `350ms` so `clearNotifications(..., ThreadKey, "UnsendMessage")` wins).
+- **Cold-start Toast (`coldStartTipShown`):** When **keep recalled messages** is enabled and neither `threadSourceTemplateE2ee` nor `threadSourceTemplateOpen` is seeded yet, Messenger shows a one-time `Toast.LENGTH_LONG` reminding the user to open 1 E2EE chat and 1 Group/Open chat once per process.
 
 ### Pure-DexKit Fingerprints & Porting to Future Messenger Versions
 | Component | Stable DexKit String / Signature Fingerprint |
@@ -473,6 +474,14 @@ Verified working on `feat/smart-bg-sync` with **100% pure DexKit** (zero hardcod
 | `MailboxMessagesAdapter` | Class with `"MailboxMessagesAdapter"` + `"MailboxMessageListAdapter.adapt"`; static 8-arg method. |
 | `isUnsent` / row getters | Method with `"Got unknown message in prod build"`, `"isUnsent"`, `"messageContentType"`, `"messageContentSubtype"`. |
 | `NotificationRecaller` / clear | Hooked via `"UnsendMessage"` clear path; `extractThreadIdFromNotification` walks superclasses to find `ThreadKey` / `Message`. |
+
+### Resilience Checklist for Future Messenger Versions
+1. **Zero hardcoded obfuscated names:** Never hardcode `LX/` / `X.` class, method, or field names; always resolve through `Resolver.resolve` (cached per APK build).
+2. **Main-Looper Msys affinity:** Keep `MailboxThreadDataSource` creation, `addObserver`, `requestFetch(0)`, and `removeObserver` strictly on `mainHandler` with `MAX_CONCURRENT_PUMPS = 1`.
+3. **Separate E2EE vs Group/Open templates:** Keep `threadSourceTemplateE2ee` (`tid < 1e12`) and `threadSourceTemplateOpen` (`tid >= 1e12`) isolated; if a future Messenger changes `ThreadKey` ID ranges, adjust `E2EE_THREAD_ID_CUTOFF`.
+4. **Superclass field walking:** `extractThreadIdFromNotification` walks superclasses for `ThreadKey` / `Message` so new `NewMessageNotification` subclasses keep working.
+5. **Recursion guard:** Keep `inEqualsHook` (`ThreadLocal<Boolean>`) around `baseMsgEqualsHook` so `WeakHashMap.containsKey()` cannot cause `StackOverflowError`.
+6. **If `MailboxThreadDataSource` ctor arity changes:** Search smali for `"MailboxThreadDataSource"` and update the `p.size == 9 && p[4] == Long::class.javaPrimitiveType` check in `installThreadSourcePumpHooks`.
 
 If a future Messenger update breaks a hook, search the extracted DEX smali with:
 ```bash

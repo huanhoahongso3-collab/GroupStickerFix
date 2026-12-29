@@ -123,7 +123,8 @@ Unlocks hidden/subscription-gated custom app icons in Messenger and stops Messen
 Prevents recalled/unsent messages from disappearing in both Open Chats and E2EE Armadillo chats — supporting text, single/multi-photo, video, voice/audio (with waveform), files/documents, stickers/Like 👍, standalone emojis, GIFs, and XMA/links.
 1. Enable **Messenger: keep recalled messages** and force-stop Messenger.
 2. When someone recalls a message (live or while the app was closed after receiving a notification), it remains visible with a `[Recalled]` / `[Đã thu hồi]` prefix on regular text (standalone emojis keep their clean emoji form).
-3. Recalled messages and local media (including `msys://`, `content://`, and `https://` attachments) are archived privately in `filesDir/gsf_recalled_vault/` so they persist across app restarts — even when messages arrive while the chat is closed or the screen is off (via the headless `MailboxThreadDataSource` pump).
+3. Recalled messages and local media (including `msys://`, `content://`, and `https://` attachments) are archived privately in `filesDir/gsf_recalled_vault/` so they persist across app restarts — even when messages arrive while the chat is closed or the screen is off (via the Main-Looper **Smart Background Sync** `MailboxThreadDataSource` pump).
+4. **Cold-start tip:** After force-stopping Messenger or rebooting, open **1 E2EE chat** and **1 Group/Open chat** once to seed the in-memory session templates for both chat types (a one-time toast reminds you when anti-recall is enabled). After that, background capture keeps working automatically for new messages even after leaving the chat or locking the phone.
 
 ### Highlight Recalled Messages with Border (`messenger_anti_recall_border`)
 Separate toggle to visually distinguish recalled messages from normal messages.
