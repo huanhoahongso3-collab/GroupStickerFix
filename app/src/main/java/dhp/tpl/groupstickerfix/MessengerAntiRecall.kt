@@ -1548,7 +1548,7 @@ object MessengerAntiRecall {
                 },
             )
             XposedBridge.log(
-                "$TAG: [msgr-ar] thread source resolved (${srcCls.name}, add=${addObs.name}, rm=${removeObs.name}, fetch=${reqFetch.name})"
+                "$TAG: [msgr-ar] thread source resolved (${srcCls.name}, add=${addObs.name}, rm=${removeObs.name}, fetch=${reqFetch.name}, ctor=(${ctor.parameterTypes.joinToString { it.simpleName }}))"
             )
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [msgr-ar] installThreadSourcePumpHooks failed: $t")
@@ -1855,7 +1855,18 @@ object MessengerAntiRecall {
                 .filter { !Modifier.isStatic(it.modifiers) }
                 .joinToString { f ->
                     val v = runCatching { f.isAccessible = true; f.get(payload) }.getOrNull()
-                    "${f.name}:${f.type.simpleName}=${v?.javaClass?.simpleName ?: "null"}"
+                    if (v != null && !v.javaClass.isPrimitive && !v.javaClass.name.startsWith("java.lang.")) {
+                        val sub = v.javaClass.declaredFields
+                            .filter { !Modifier.isStatic(it.modifiers) }
+                            .joinToString { sf ->
+                                val sv = runCatching { sf.isAccessible = true; sf.get(v) }.getOrNull()
+                                val sz = if (sv is Collection<*>) "(${sv.size})" else ""
+                                "${sf.name}=${sv?.javaClass?.simpleName ?: "null"}$sz"
+                            }
+                        "${f.name}:${f.type.simpleName}=${v.javaClass.simpleName}{$sub}"
+                    } else {
+                        "${f.name}:${f.type.simpleName}=${v?.javaClass?.simpleName ?: "null"}"
+                    }
                 }
             XposedBridge.log("$TAG: [msgr-ar] smart pump($threadId) payload ${payload.javaClass.simpleName} {$summary}")
         }
