@@ -434,8 +434,8 @@ object MessengerAntiRecall {
                                         ctx,
                                         Strings.pick(
                                             vi,
-                                            "Anti-Recall: open 1 E2EE chat & 1 Group/Open chat once to enable background capture for both",
-                                            "Chống thu hồi: mở 1 chat mã hoá & 1 nhóm/chat thường một lần để bật bắt tin nhắn chạy nền",
+                                            "Anti-Recall: open 1 E2EE & 1 Open/Group chat once for background capture",
+                                            "Chống thu hồi: mở 1 chat mã hoá & 1 nhóm/chat thường để bật chạy nền",
                                         ),
                                         android.widget.Toast.LENGTH_LONG,
                                     ).show()
