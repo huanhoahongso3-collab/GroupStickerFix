@@ -135,6 +135,7 @@ object MessengerAntiRecall {
     private val inHook = object : ThreadLocal<Boolean>() {
         override fun initialValue(): Boolean = false
     }
+    private val inEqualsHook = ThreadLocal<Boolean>()
     private val borderRenderStack = object : ThreadLocal<ArrayDeque<BorderRenderFrame>>() {
         override fun initialValue(): ArrayDeque<BorderRenderFrame> = ArrayDeque()
     }
@@ -170,6 +171,7 @@ object MessengerAntiRecall {
     @Volatile private var threadSourceRequestFetch: Method? = null
     @Volatile private var threadSourceObserverIface: Class<*>? = null
     @Volatile private var threadSourceTemplateArgs: Array<Any?>? = null
+    private val threadSourceTemplateByThreadId = ConcurrentHashMap<Long, Array<Any?>>()
     private val activePumps = ConcurrentHashMap<Long, Pair<Any, Any>>()
     private val lastPumpMs = ConcurrentHashMap<Long, Long>()
     private val recentThreadIds: MutableMap<Long, Long> = Collections.synchronizedMap(
@@ -1473,7 +1475,10 @@ object MessengerAntiRecall {
                         val args = param.args ?: return
                         if (args.size == 9 && args[0] != null && args[1] != null && args[2] != null && args[3] != null) {
                             threadSourceTemplateArgs = args.clone()
-                            (args[4] as? Long)?.let { currentOpenThreadId = it }
+                            (args[4] as? Long)?.let { tid ->
+                                currentOpenThreadId = tid
+                                if (tid > 0L) threadSourceTemplateByThreadId[tid] = args.clone()
+                            }
                         }
                     }
                 },
@@ -1653,7 +1658,7 @@ object MessengerAntiRecall {
         val rmObs = threadSourceRemoveObserver ?: return
         val reqFetch = threadSourceRequestFetch ?: return
         val obsIface = threadSourceObserverIface ?: return
-        val tmpl = threadSourceTemplateArgs ?: run {
+        val tmpl = threadSourceTemplateByThreadId[threadId] ?: threadSourceTemplateArgs ?: run {
             XposedBridge.log("$TAG: [msgr-ar] smart pump skipped for $threadId (no template yet)")
             return
         }
@@ -1689,7 +1694,7 @@ object MessengerAntiRecall {
                     inPumpCtor.set(false)
                 } ?: return@post
                 val cl = obsIface.classLoader ?: return@post
-                val detached = java.util.concurrent.atomic.AtomicBoolean(false)
+                val loggedCallback = java.util.concurrent.atomic.AtomicBoolean(false)
                 observer = Proxy.newProxyInstance(cl, arrayOf(obsIface)) { proxy, method, mArgs ->
                     when {
                         method.declaringClass == Any::class.java -> when (method.name) {
@@ -1698,7 +1703,13 @@ object MessengerAntiRecall {
                             "toString" -> "GsfSmartThreadObserver"
                             else -> null
                         }
-                        else -> null
+                        else -> {
+                            if (loggedCallback.compareAndSet(false, true)) {
+                                val argTypes = mArgs?.joinToString { it?.javaClass?.simpleName ?: "null" } ?: ""
+                                XposedBridge.log("$TAG: [msgr-ar] smart pump cb($threadId): ${method.name}($argTypes)")
+                            }
+                            null
+                        }
                     }
                 }
                 activePumps[threadId] = src to observer
@@ -3974,10 +3985,16 @@ object MessengerAntiRecall {
         override fun afterHookedMethod(param: MethodHookParam) {
             if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
             if (param.result != true) return
+            if (inEqualsHook.get() == true) return
             val self = param.thisObject ?: return
             val other = param.args.getOrNull(0) ?: return
-            if (shouldForceRerenderPair(self, other)) {
-                param.result = false
+            inEqualsHook.set(true)
+            try {
+                if (shouldForceRerenderPair(self, other)) {
+                    param.result = false
+                }
+            } finally {
+                inEqualsHook.set(false)
             }
         }
     }
