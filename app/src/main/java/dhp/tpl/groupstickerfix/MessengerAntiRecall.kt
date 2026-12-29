@@ -1781,6 +1781,7 @@ object MessengerAntiRecall {
                         resolveAppContext()?.let { ctx ->
                             archiveMessageAsync(ctx, msg, keys)
                         }
+                        restoreMirroredMediaIfNeeded(keys)
                         val finalMsg = prepareRecalledMessage(msg, forceClone = true)
                         param.result = finalMsg
                         markRecalled(keys, finalMsg, markInstance = true)
@@ -1943,6 +1944,7 @@ object MessengerAntiRecall {
                 val mediaDir = File(root, MEDIA_DIR).apply { mkdirs() }
 
                 val mediaMap = JSONObject()
+                val tamMap = JSONObject()
                 for (path in record.localPaths) {
                     val mirroredName = mirrorLocalFile(mediaDir, path)
                     if (mirroredName != null) {
@@ -1951,6 +1953,21 @@ object MessengerAntiRecall {
                 }
                 for (uriStr in record.downloadUris) {
                     if (mediaMap.has(uriStr)) continue
+                    if (uriStr.startsWith("msys://")) {
+                        val tam = resolveTamMapping(ctx, uriStr) ?: continue
+                        val mirroredName = mirrorLocalFile(mediaDir, tam.localPath) ?: continue
+                        mediaMap.put(uriStr, mirroredName)
+                        tamMap.put(
+                            uriStr,
+                            JSONObject().apply {
+                                put("pref", tam.prefName)
+                                put("key", tam.key)
+                                put("bank", tam.localPath)
+                                put("file", mirroredName)
+                            },
+                        )
+                        continue
+                    }
                     val mirroredName = mirrorUriToVault(ctx, mediaDir, uriStr)
                     if (mirroredName != null) {
                         mediaMap.put(uriStr, mirroredName)
@@ -1958,6 +1975,9 @@ object MessengerAntiRecall {
                 }
                 if (mediaMap.length() > 0) {
                     record.json.put("media", mediaMap)
+                }
+                if (tamMap.length() > 0) {
+                    record.json.put("tam", tamMap)
                 }
 
                 val isText = record.json.optString("type") == TYPE_TEXT
@@ -2213,16 +2233,41 @@ object MessengerAntiRecall {
                 val recFile = keys.asSequence()
                     .map { File(recDir, "${hashKey(it)}.json") }
                     .firstOrNull { it.exists() } ?: return@runCatching
-                val mediaMap = JSONObject(recFile.readText(Charsets.UTF_8)).optJSONObject("media") ?: return@runCatching
-                val it = mediaMap.keys()
-                while (it.hasNext()) {
-                    val origPath = it.next()
-                    val mirroredName = mediaMap.optString(origPath)
-                    val orig = File(origPath)
-                    val mirrored = File(mediaDir, mirroredName)
-                    if (!orig.exists() && mirrored.exists()) {
-                        orig.parentFile?.mkdirs()
-                        mirrored.copyTo(orig, overwrite = true)
+                val recObj = JSONObject(recFile.readText(Charsets.UTF_8))
+                recObj.optJSONObject("media")?.let { mediaMap ->
+                    val it = mediaMap.keys()
+                    while (it.hasNext()) {
+                        val origPath = it.next()
+                        if (isDownloadableUri(origPath)) continue
+                        val mirroredName = mediaMap.optString(origPath)
+                        val orig = File(origPath)
+                        val mirrored = File(mediaDir, mirroredName)
+                        if (!orig.exists() && mirrored.isFile && mirrored.length() > 0L) {
+                            orig.parentFile?.mkdirs()
+                            mirrored.copyTo(orig, overwrite = true)
+                        }
+                    }
+                }
+                recObj.optJSONObject("tam")?.let { tamMap ->
+                    val it = tamMap.keys()
+                    while (it.hasNext()) {
+                        val meta = tamMap.optJSONObject(it.next()) ?: continue
+                        val prefName = meta.optString("pref")
+                        val key = meta.optString("key")
+                        val bankPath = meta.optString("bank")
+                        val fileName = meta.optString("file")
+                        if (prefName.isEmpty() || key.isEmpty() || bankPath.isEmpty() || fileName.isEmpty()) continue
+                        val mirrored = File(mediaDir, fileName)
+                        if (!mirrored.isFile || mirrored.length() <= 0L) continue
+                        val bankFile = File(bankPath)
+                        if (!bankFile.exists() || bankFile.length() == 0L) {
+                            bankFile.parentFile?.mkdirs()
+                            mirrored.copyTo(bankFile, overwrite = true)
+                        }
+                        val sp = ctx.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+                        if (sp.getString(key, null) != bankPath) {
+                            sp.edit().putString(key, bankPath).apply()
+                        }
                     }
                 }
             }
@@ -2500,7 +2545,13 @@ object MessengerAntiRecall {
         }
     }
 
-    private fun resolveTamLocalPath(ctx: Context, uriStr: String): String? {
+    private data class TamMapping(
+        val prefName: String,
+        val key: String,
+        val localPath: String,
+    )
+
+    private fun resolveTamMapping(ctx: Context, uriStr: String): TamMapping? {
         if (!uriStr.startsWith("msys://") && !uriStr.contains(".tam-attachment/")) return null
         val lookupKey = "https://" + uriStr.substringAfter("://").substringBefore('?')
         val prefsDir = File(ctx.applicationInfo.dataDir, "shared_prefs")
@@ -2513,11 +2564,14 @@ object MessengerAntiRecall {
                 ctx.getSharedPreferences(prefName, Context.MODE_PRIVATE).getString(lookupKey, null)
             }.getOrNull()
             if (!path.isNullOrEmpty() && File(path).isFile) {
-                return path
+                return TamMapping(prefName, lookupKey, path)
             }
         }
         return null
     }
+
+    private fun resolveTamLocalPath(ctx: Context, uriStr: String): String? =
+        resolveTamMapping(ctx, uriStr)?.localPath
 
     private fun mirrorUriToVault(ctx: Context, mediaDir: File, uriStr: String): String? {
         if (uriStr.startsWith("msys://")) {
