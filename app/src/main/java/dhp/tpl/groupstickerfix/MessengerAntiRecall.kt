@@ -1695,6 +1695,7 @@ object MessengerAntiRecall {
                 } ?: return@post
                 val cl = obsIface.classLoader ?: return@post
                 val loggedCallback = java.util.concurrent.atomic.AtomicBoolean(false)
+                val loggedDetail = java.util.concurrent.atomic.AtomicBoolean(false)
                 observer = Proxy.newProxyInstance(cl, arrayOf(obsIface)) { proxy, method, mArgs ->
                     when {
                         method.declaringClass == Any::class.java -> when (method.name) {
@@ -1707,6 +1708,9 @@ object MessengerAntiRecall {
                             if (loggedCallback.compareAndSet(false, true)) {
                                 val argTypes = mArgs?.joinToString { it?.javaClass?.simpleName ?: "null" } ?: ""
                                 XposedBridge.log("$TAG: [msgr-ar] smart pump cb($threadId): ${method.name}($argTypes)")
+                            }
+                            runCatching {
+                                archiveFromPumpPayload(threadId, mArgs?.getOrNull(0), loggedDetail)
                             }
                             null
                         }
@@ -1722,6 +1726,70 @@ object MessengerAntiRecall {
                 if (src != null && observer != null) runCatching { rmObs.invoke(src, observer) }
                 XposedBridge.log("$TAG: [msgr-ar] smart pump($threadId) failed: $t")
             }
+        }
+    }
+
+    private fun archiveFromPumpPayload(
+        threadId: Long,
+        payload: Any?,
+        loggedDetail: java.util.concurrent.atomic.AtomicBoolean,
+    ) {
+        if (payload == null) return
+        val ctx = resolveAppContext() ?: return
+        val bCls = baseMsgCls ?: return
+        val seen = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        var archivedCount = 0
+
+        fun scanCollection(col: Collection<*>) {
+            val list = col.filterNotNull()
+            if (list.isEmpty()) return
+            val sample = list.firstOrNull { bCls.isInstance(it) } ?: return
+            if (!bCls.isInstance(sample)) return
+            val candidates = ArrayList<Any>(10)
+            for (i in 0 until minOf(5, list.size)) candidates.add(list[i])
+            for (i in maxOf(0, list.size - 5) until list.size) candidates.add(list[i])
+            for (item in candidates) {
+                if (!seen.add(item)) continue
+                if (!bCls.isInstance(item)) continue
+                if (tombstoneCls?.isInstance(item) == true) continue
+                val keys = extractSa7Keys(item)
+                if (keys.isNotEmpty()) {
+                    archiveMessageAsync(ctx, item, keys)
+                    archivedCount++
+                }
+            }
+        }
+
+        if (payload is Collection<*>) {
+            scanCollection(payload)
+        } else {
+            val pFields = payload.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+            for (f in pFields) {
+                if (f.type.isPrimitive) continue
+                val v = runCatching { f.isAccessible = true; f.get(payload) }.getOrNull() ?: continue
+                if (v is Collection<*>) {
+                    scanCollection(v)
+                } else if (!v.javaClass.isPrimitive && !v.javaClass.name.startsWith("java.lang.")) {
+                    val subFields = v.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+                    for (sf in subFields) {
+                        if (sf.type.isPrimitive) continue
+                        val sv = runCatching { sf.isAccessible = true; sf.get(v) }.getOrNull() ?: continue
+                        if (sv is Collection<*>) scanCollection(sv)
+                    }
+                }
+            }
+        }
+
+        if (archivedCount > 0) {
+            XposedBridge.log("$TAG: [msgr-ar] smart pump($threadId) archived $archivedCount msg(s)")
+        } else if (loggedDetail.compareAndSet(false, true)) {
+            val summary = payload.javaClass.declaredFields
+                .filter { !Modifier.isStatic(it.modifiers) }
+                .joinToString { f ->
+                    val v = runCatching { f.isAccessible = true; f.get(payload) }.getOrNull()
+                    "${f.name}:${f.type.simpleName}=${v?.javaClass?.simpleName ?: "null"}"
+                }
+            XposedBridge.log("$TAG: [msgr-ar] smart pump($threadId) payload ${payload.javaClass.simpleName} {$summary}")
         }
     }
 
