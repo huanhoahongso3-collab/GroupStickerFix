@@ -1501,21 +1501,26 @@ object MessengerAntiRecall {
                 .filter { it > 0L }
                 .maxOrNull()
         }
+        fun findFieldByTypeName(obj: Any, typeName: String): Any? {
+            var cls: Class<*>? = obj.javaClass
+            while (cls != null && cls != Any::class.java) {
+                val f = cls.declaredFields.firstOrNull {
+                    !Modifier.isStatic(it.modifiers) && it.type.name == typeName
+                }
+                if (f != null) {
+                    f.isAccessible = true
+                    return f.get(obj)
+                }
+                cls = cls.superclass
+            }
+            return null
+        }
         return runCatching {
-            val directTk = notif.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == THREAD_KEY }
-                ?.apply { isAccessible = true }
-                ?.get(notif)
+            val directTk = findFieldByTypeName(notif, THREAD_KEY)
             threadKeyLong(directTk)?.let { return@runCatching it }
 
-            val msgObj = notif.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == MSG_MODEL }
-                ?.apply { isAccessible = true }
-                ?.get(notif) ?: return@runCatching null
-            val tkObj = msgObj.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == THREAD_KEY }
-                ?.apply { isAccessible = true }
-                ?.get(msgObj)
+            val msgObj = findFieldByTypeName(notif, MSG_MODEL) ?: return@runCatching null
+            val tkObj = findFieldByTypeName(msgObj, THREAD_KEY)
             threadKeyLong(tkObj)
         }.getOrNull()
     }
@@ -1648,7 +1653,10 @@ object MessengerAntiRecall {
         val rmObs = threadSourceRemoveObserver ?: return
         val reqFetch = threadSourceRequestFetch ?: return
         val obsIface = threadSourceObserverIface ?: return
-        val tmpl = threadSourceTemplateArgs ?: return
+        val tmpl = threadSourceTemplateArgs ?: run {
+            XposedBridge.log("$TAG: [msgr-ar] smart pump skipped for $threadId (no template yet)")
+            return
+        }
         val existing = activePumps[threadId]
         if (existing != null) {
             mainHandler.post { runCatching { reqFetch.invoke(existing.first, 0) } }
