@@ -11,6 +11,8 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Parcel
@@ -399,7 +401,7 @@ object MessengerAntiRecall {
                         if (appContextRef == null) {
                             setAppContext(act.applicationContext ?: act)
                         }
-                        if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) {
+                        if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL) && hasValidatedNetwork(act)) {
                             pumpRecentThreads()
                         }
                     }
@@ -418,8 +420,9 @@ object MessengerAntiRecall {
                         if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
                         val tag = param.args.getOrNull(0) as? String
                         val notif = param.args.getOrNull(2) as? android.app.Notification
+                        if (notif != null && (notif.flags and (android.app.Notification.FLAG_ONGOING_EVENT or android.app.Notification.FLAG_FOREGROUND_SERVICE)) != 0) return
                         val tid = extractThreadIdFromAndroidNotification(tag, notif)
-                        if (tid != null && tid > 0L) {
+                        if (tid != null && tid > 0L && hasValidatedNetwork(resolveAppContext())) {
                             pumpThread(tid)
                         }
                     }
@@ -441,7 +444,6 @@ object MessengerAntiRecall {
         if (notif == null) return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { notif.shortcutId }.getOrNull()?.let { parseDigits(it) }?.let { return it }
-            runCatching { notif.channelId }.getOrNull()?.let { parseDigits(it) }?.let { return it }
         }
         notif.extras?.let { extras ->
             for (k in arrayOf("thread_id", "thread_key", "android.shortcutId")) {
@@ -1259,7 +1261,9 @@ object MessengerAntiRecall {
                                     captureFromNewMessageNotification(notif)
                                     val tid = extractThreadIdFromNotification(notif)
                                     if (tid != null) {
-                                        pumpThread(tid)
+                                        if (hasValidatedNetwork(resolveAppContext())) {
+                                            pumpThread(tid)
+                                        }
                                     } else {
                                         XposedBridge.log("$TAG: [msgr-ar] notif had no threadId (${notif?.javaClass?.simpleName})")
                                     }
@@ -1445,6 +1449,23 @@ object MessengerAntiRecall {
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [msgr-ar] installThreadSourcePumpHooks failed: $t")
         }
+    }
+
+    private fun hasValidatedNetwork(ctx: Context?): Boolean {
+        if (ctx == null) return true
+        return runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return@runCatching false
+                val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        }.getOrDefault(true)
     }
 
     private fun extractThreadIdFromNotification(notif: Any?): Long? {
