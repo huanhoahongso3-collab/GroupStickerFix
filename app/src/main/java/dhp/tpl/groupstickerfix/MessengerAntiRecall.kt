@@ -1754,7 +1754,7 @@ object MessengerAntiRecall {
                 if (tombstoneCls?.isInstance(item) == true) continue
                 val keys = extractSa7Keys(item)
                 if (keys.isNotEmpty()) {
-                    archiveMessageAsync(ctx, item, keys)
+                    archiveMessageAsync(ctx, item, keys.toList())
                     archivedCount++
                 }
             }
