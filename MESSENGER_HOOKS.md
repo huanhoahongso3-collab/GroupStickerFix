@@ -465,7 +465,7 @@ Verified working on `feat/smart-bg-sync` with **100% pure DexKit** (zero hardcod
 - **Recursion guard (`inEqualsHook`):** `baseMsgEqualsHook` wraps `shouldForceRerenderPair` in a `ThreadLocal<Boolean>` guard so `WeakHashMap.containsKey()` cannot trigger infinite `equals()` recursion.
 - **Native E2EE `bankAndEcho` TAM save & restore:** `resolveTamMapping()` parses `shared_prefs/media_platform_tam_uri_local_file_mapping_*.xml`, saves `{ pref, key, bank, file }` under `"tam"` in the vault record JSON, and restores the mirrored file back to `bankAndEcho/media_bank/...` on recall.
 - **Recall alert notifications:** Posts a high-priority notification (`RECALL_ALERT_TAG = "gsf_recalled_alert"`) with the chat name (`threadTitleCache`, deferring `threadId == null` alerts by `350ms` so `clearNotifications(..., ThreadKey, "UnsendMessage")` wins).
-- **Cold-start Toast (`coldStartTipShown`):** When **keep recalled messages** is enabled and neither `threadSourceTemplateE2ee` nor `threadSourceTemplateOpen` is seeded yet, Messenger shows a one-time `Toast.LENGTH_LONG` reminding the user to open 1 E2EE chat and 1 Group/Open chat once per process.
+- **Cold-start Toast & Notification (`coldStartTipShown`):** When **keep recalled messages** is enabled and neither `threadSourceTemplateE2ee` nor `threadSourceTemplateOpen` is seeded yet, Messenger shows both a one-time `Toast.LENGTH_LONG` and a notification (`COLDSTART_TIP_TAG = "gsf_ar_coldstart"`) reminding the user to open an E2EE (DM) & group chat once per process.
 
 ### Pure-DexKit Fingerprints & Porting to Future Messenger Versions
 | Component | Stable DexKit String / Signature Fingerprint |

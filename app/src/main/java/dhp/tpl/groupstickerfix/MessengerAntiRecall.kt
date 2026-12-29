@@ -165,6 +165,7 @@ object MessengerAntiRecall {
     @Volatile private var lastAnyRecallAlertMs = 0L
     private const val RECALL_ALERT_CHANNEL_ID = "gsf_recalled_alerts"
     private const val RECALL_ALERT_TAG = "gsf_recalled_alert"
+    private const val COLDSTART_TIP_TAG = "gsf_ar_coldstart"
 
     @Volatile private var threadSourceCtor: Constructor<*>? = null
     @Volatile private var threadSourceAddObserver: Method? = null
@@ -430,15 +431,45 @@ object MessengerAntiRecall {
                                 runCatching {
                                     val ctx = resolveAppContext() ?: act
                                     val vi = Strings.isVietnamese(ctx)
+                                    val tip = Strings.pick(
+                                        vi,
+                                        "Anti-Recall: open an E2EE (DM) & group chat to activate",
+                                        "Chống thu hồi: mở 1 chat mã hoá & 1 nhóm để kích hoạt",
+                                    )
                                     android.widget.Toast.makeText(
                                         ctx,
-                                        Strings.pick(
-                                            vi,
-                                            "Anti-Recall: open an E2EE (DM) & group chat to activate",
-                                            "Chống thu hồi: mở 1 chat mã hoá & 1 nhóm để kích hoạt",
-                                        ),
+                                        tip,
                                         android.widget.Toast.LENGTH_LONG,
                                     ).show()
+                                    val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                                    if (nm != null) {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            nm.createNotificationChannel(
+                                                android.app.NotificationChannel(
+                                                    RECALL_ALERT_CHANNEL_ID,
+                                                    "Recalled Message Alerts",
+                                                    android.app.NotificationManager.IMPORTANCE_HIGH,
+                                                )
+                                            )
+                                        }
+                                        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            android.app.Notification.Builder(ctx, RECALL_ALERT_CHANNEL_ID)
+                                        } else {
+                                            @Suppress("DEPRECATION")
+                                            android.app.Notification.Builder(ctx)
+                                        }
+                                        b.setSmallIcon(ctx.applicationInfo.icon)
+                                            .setContentTitle(Strings.pick(vi, "Anti-Recall", "Chống thu hồi"))
+                                            .setContentText(
+                                                Strings.pick(
+                                                    vi,
+                                                    "Open an E2EE (DM) & group chat to activate",
+                                                    "Mở 1 chat mã hoá & 1 nhóm để kích hoạt",
+                                                )
+                                            )
+                                            .setAutoCancel(true)
+                                        nm.notify(COLDSTART_TIP_TAG, 9910, b.build())
+                                    }
                                 }
                             }, 1_200L)
                         }
@@ -469,7 +500,7 @@ object MessengerAntiRecall {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
                         val tag = param.args.getOrNull(0) as? String
-                        if (tag == RECALL_ALERT_TAG) return
+                        if (tag == RECALL_ALERT_TAG || tag == COLDSTART_TIP_TAG) return
                         val notif = param.args.getOrNull(2) as? android.app.Notification ?: return
                         val tid = extractThreadIdFromAndroidNotification(tag, notif)
                         val title = notif.extras
