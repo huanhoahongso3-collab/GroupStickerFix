@@ -1330,10 +1330,7 @@ object MessengerAntiRecall {
     private fun captureFromNewMessageNotification(notif: Any?) {
         if (notif == null) return
         runCatching {
-            val msgObj = notif.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == MSG_MODEL }
-                ?.apply { isAccessible = true }
-                ?.get(notif) ?: return
+            val msgObj = findFieldByTypeName(notif, MSG_MODEL) ?: return
 
             val text = unwrapSecretString(notifMsgTextGetter?.invoke(msgObj))
                 ?.takeIf { it.isNotEmpty() }
@@ -1712,6 +1709,23 @@ object MessengerAntiRecall {
         }.getOrDefault(true)
     }
 
+    private fun findFieldByTypeName(obj: Any?, typeName: String): Any? {
+        var cls: Class<*>? = obj?.javaClass ?: return null
+        while (cls != null && cls != Any::class.java) {
+            val f = cls.declaredFields.firstOrNull {
+                !Modifier.isStatic(it.modifiers) && it.type.name == typeName
+            }
+            if (f != null) {
+                return runCatching {
+                    f.isAccessible = true
+                    f.get(obj)
+                }.getOrNull()
+            }
+            cls = cls.superclass
+        }
+        return null
+    }
+
     private fun extractThreadIdFromNotification(notif: Any?): Long? {
         if (notif == null) return null
         fun threadKeyLong(tkObj: Any?): Long? {
@@ -1728,20 +1742,11 @@ object MessengerAntiRecall {
                 .maxOrNull()
         }
         return runCatching {
-            val directTk = notif.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == THREAD_KEY }
-                ?.apply { isAccessible = true }
-                ?.get(notif)
+            val directTk = findFieldByTypeName(notif, THREAD_KEY)
             threadKeyLong(directTk)?.let { return@runCatching it }
 
-            val msgObj = notif.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == MSG_MODEL }
-                ?.apply { isAccessible = true }
-                ?.get(notif) ?: return@runCatching null
-            val tkObj = msgObj.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type.name == THREAD_KEY }
-                ?.apply { isAccessible = true }
-                ?.get(msgObj)
+            val msgObj = findFieldByTypeName(notif, MSG_MODEL) ?: return@runCatching null
+            val tkObj = findFieldByTypeName(msgObj, THREAD_KEY)
             threadKeyLong(tkObj)
         }.getOrNull()
     }
