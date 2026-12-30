@@ -1578,8 +1578,10 @@ object MessengerAntiRecall {
         }
         val now = System.currentTimeMillis()
         val prev = lastPumpMs[threadId] ?: 0L
-        if (now - prev < PUMP_DEBOUNCE_MS) return
-        if (activePumps.size >= MAX_CONCURRENT_PUMPS && !activePumps.containsKey(threadId)) return
+        val hasActive = activePumps.containsKey(threadId)
+        val minGap = if (hasActive) 250L else PUMP_DEBOUNCE_MS
+        if (now - prev < minGap) return
+        if (activePumps.size >= MAX_CONCURRENT_PUMPS && !hasActive) return
         lastPumpMs[threadId] = now
 
         mainHandler.post {
@@ -1587,6 +1589,8 @@ object MessengerAntiRecall {
                 val existing = activePumps[threadId]
                 if (existing != null) {
                     reqFetch.invoke(existing.first, 0)
+                    mainHandler.postDelayed({ if (activePumps[threadId]?.first === existing.first) runCatching { reqFetch.invoke(existing.first, 0) } }, 400L)
+                    mainHandler.postDelayed({ if (activePumps[threadId]?.first === existing.first) runCatching { reqFetch.invoke(existing.first, 0) } }, 900L)
                     return@runCatching
                 }
                 val args = tmpl.clone()
@@ -1644,6 +1648,8 @@ object MessengerAntiRecall {
                 addObs.invoke(src, noOpObserver)
                 activePumps[threadId] = src to noOpObserver
                 reqFetch.invoke(src, 0)
+                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 400L)
+                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 900L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 1_500L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 3_500L)
                 XposedBridge.log("$TAG: [msgr-ar] pumped thread $threadId")
