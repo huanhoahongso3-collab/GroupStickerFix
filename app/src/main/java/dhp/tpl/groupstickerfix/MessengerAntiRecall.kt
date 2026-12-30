@@ -2075,6 +2075,7 @@ object MessengerAntiRecall {
     private fun promoteThumbnailToFullRes(msg: Any) {
         if (photoModel?.msgCls?.isInstance(msg) != true) return
         val list = runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull() ?: return
+        val ctx = resolveAppContext()
         for (item in list) {
             if (item == null) continue
             runCatching {
@@ -2105,17 +2106,28 @@ object MessengerAntiRecall {
                     if (!thumbKey.isNullOrEmpty()) fullKeyField.set(item, thumbKey)
                 }
                 if (strUriFields.size >= 2) {
-                    val preferred = strUriFields.firstOrNull { (_, u) -> u.startsWith("file://") }?.second
-                        ?: strUriFields.last().second
-                    for ((f, v) in strUriFields) {
-                        if (v != preferred) f.set(item, preferred)
+                    val preferred = strUriFields.firstOrNull { (_, u) ->
+                        u.startsWith("file://") && extractLocalFilePath(u)?.let { File(it).let { f -> f.isFile && f.length() > 0L } } == true
+                    }?.second ?: strUriFields.firstOrNull { (_, u) ->
+                        ctx != null && resolveTamMapping(ctx, u) != null
+                    }?.second
+                    if (preferred != null) {
+                        for ((f, v) in strUriFields) {
+                            if (v != preferred) f.set(item, preferred)
+                        }
                     }
                 }
                 if (uriFields.size >= 2) {
-                    val preferred = uriFields.firstOrNull { (_, u) -> u.toString().startsWith("file://") }?.second
-                        ?: uriFields.last().second
-                    for ((f, v) in uriFields) {
-                        if (v != preferred) f.set(item, preferred)
+                    val preferred = uriFields.firstOrNull { (_, u) ->
+                        val s = u.toString()
+                        s.startsWith("file://") && extractLocalFilePath(s)?.let { File(it).let { f -> f.isFile && f.length() > 0L } } == true
+                    }?.second ?: uriFields.firstOrNull { (_, u) ->
+                        ctx != null && resolveTamMapping(ctx, u.toString()) != null
+                    }?.second
+                    if (preferred != null) {
+                        for ((f, v) in uriFields) {
+                            if (v != preferred) f.set(item, preferred)
+                        }
                     }
                 }
             }
