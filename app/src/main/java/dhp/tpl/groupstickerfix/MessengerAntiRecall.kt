@@ -15,6 +15,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Parcel
 import android.os.Parcelable
 import android.text.Spannable
@@ -146,6 +148,11 @@ object MessengerAntiRecall {
     private val contextHookInstalled = AtomicBoolean(false)
     private val pruneScheduled = AtomicBoolean(false)
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val inPumpCtor = object : ThreadLocal<Boolean>() {
+        override fun initialValue(): Boolean = false
+    }
+
     // Headless MailboxThreadDataSource pump state (archives messages even while chat is closed)
     private const val PUMP_DEBOUNCE_MS = 3_000L
     private const val PUMP_TTL_SECONDS = 45L
@@ -157,6 +164,12 @@ object MessengerAntiRecall {
     @Volatile private var threadSourceRequestFetch: Method? = null
     @Volatile private var threadSourceObserverIface: Class<*>? = null
     @Volatile private var threadSourceTemplateArgs: Array<Any?>? = null
+    private val perThreadTemplates: MutableMap<Long, Array<Any?>> = Collections.synchronizedMap(
+        object : LinkedHashMap<Long, Array<Any?>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Array<Any?>>?): Boolean =
+                size > 64
+        }
+    )
     private val activePumps = ConcurrentHashMap<Long, Pair<Any, Any>>()
     private val lastPumpMs = ConcurrentHashMap<Long, Long>()
     private val recentThreadIds: MutableMap<Long, Long> = Collections.synchronizedMap(
@@ -444,6 +457,7 @@ object MessengerAntiRecall {
         if (notif == null) return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { notif.shortcutId }.getOrNull()?.let { parseDigits(it) }?.let { return it }
+            runCatching { notif.channelId }.getOrNull()?.let { parseDigits(it) }?.let { return it }
         }
         notif.extras?.let { extras ->
             for (k in arrayOf("thread_id", "thread_key", "android.shortcutId")) {
@@ -1434,11 +1448,19 @@ object MessengerAntiRecall {
                 ctor,
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        if (threadSourceTemplateArgs != null) return
+                        if (inPumpCtor.get() == true) return
                         val args = param.args ?: return
                         if (args.size == 9 && args[0] != null && args[1] != null && args[2] != null && args[3] != null) {
-                            threadSourceTemplateArgs = args.clone()
-                            XposedBridge.log("$TAG: [msgr-ar] captured thread source template from ${srcCls.name}")
+                            val wasNull = threadSourceTemplateArgs == null
+                            val cloned = args.clone()
+                            threadSourceTemplateArgs = cloned
+                            val tid = args[4] as? Long
+                            if (tid != null && tid > 0L) {
+                                perThreadTemplates[tid] = cloned
+                            }
+                            if (wasNull) {
+                                XposedBridge.log("$TAG: [msgr-ar] captured thread source template from ${srcCls.name}")
+                            }
                         }
                     }
                 },
@@ -1459,8 +1481,7 @@ object MessengerAntiRecall {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 val net = cm.activeNetwork ?: return@runCatching false
                 val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             } else {
                 @Suppress("DEPRECATION")
                 cm.activeNetworkInfo?.isConnected == true
@@ -1517,7 +1538,7 @@ object MessengerAntiRecall {
         val rmObs = threadSourceRemoveObserver ?: return
         val reqFetch = threadSourceRequestFetch ?: return
         val obsIface = threadSourceObserverIface ?: return
-        val tmpl = threadSourceTemplateArgs ?: run {
+        val tmpl = perThreadTemplates[threadId] ?: threadSourceTemplateArgs ?: run {
             XposedBridge.log("$TAG: [msgr-ar] pump skipped for $threadId (no template yet)")
             return
         }
@@ -1527,7 +1548,7 @@ object MessengerAntiRecall {
         if (activePumps.size >= MAX_CONCURRENT_PUMPS && !activePumps.containsKey(threadId)) return
         lastPumpMs[threadId] = now
 
-        pumpExecutor.execute {
+        mainHandler.post {
             runCatching {
                 val existing = activePumps[threadId]
                 if (existing != null) {
@@ -1536,8 +1557,31 @@ object MessengerAntiRecall {
                 }
                 val args = tmpl.clone()
                 args[4] = threadId
-                val src = ctor.newInstance(*args) ?: return@runCatching
+                inPumpCtor.set(true)
+                val src = try {
+                    ctor.newInstance(*args)
+                } finally {
+                    inPumpCtor.set(false)
+                } ?: return@runCatching
                 val cl = obsIface.classLoader ?: return@runCatching
+                val tornDown = AtomicBoolean(false)
+                var observerRef: Any? = null
+                val teardown: () -> Unit = {
+                    if (tornDown.compareAndSet(false, true)) {
+                        val run = {
+                            activePumps.remove(threadId)
+                            val obs = observerRef
+                            if (obs != null) {
+                                runCatching { rmObs.invoke(src, obs) }
+                            }
+                        }
+                        if (Looper.myLooper() == Looper.getMainLooper()) {
+                            run()
+                        } else {
+                            mainHandler.post(run)
+                        }
+                    }
+                }
                 val noOpObserver = Proxy.newProxyInstance(cl, arrayOf(obsIface)) { proxy, method, mArgs ->
                     when {
                         method.declaringClass == Any::class.java -> when (method.name) {
@@ -1546,22 +1590,26 @@ object MessengerAntiRecall {
                             "toString" -> "GsfNoOpThreadObserver"
                             else -> null
                         }
-                        else -> null
+                        else -> when (method.returnType) {
+                            Boolean::class.javaPrimitiveType -> false
+                            Int::class.javaPrimitiveType -> 0
+                            Long::class.javaPrimitiveType -> 0L
+                            Double::class.javaPrimitiveType -> 0.0
+                            Float::class.javaPrimitiveType -> 0f
+                            Short::class.javaPrimitiveType -> 0.toShort()
+                            Byte::class.javaPrimitiveType -> 0.toByte()
+                            Char::class.javaPrimitiveType -> '\u0000'
+                            else -> null
+                        }
                     }
                 }
+                observerRef = noOpObserver
                 addObs.invoke(src, noOpObserver)
                 activePumps[threadId] = src to noOpObserver
                 reqFetch.invoke(src, 0)
                 XposedBridge.log("$TAG: [msgr-ar] pumped thread $threadId")
 
-                pumpExecutor.schedule(
-                    {
-                        val pair = activePumps.remove(threadId) ?: return@schedule
-                        runCatching { rmObs.invoke(pair.first, pair.second) }
-                    },
-                    PUMP_TTL_SECONDS,
-                    TimeUnit.SECONDS,
-                )
+                mainHandler.postDelayed({ teardown() }, TimeUnit.SECONDS.toMillis(PUMP_TTL_SECONDS))
             }.onFailure { t ->
                 XposedBridge.log("$TAG: [msgr-ar] pumpThread($threadId) failed: $t")
             }
