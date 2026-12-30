@@ -1784,7 +1784,7 @@ object MessengerAntiRecall {
         if (now - prev < minGap) return
         if (activePumps.size >= MAX_CONCURRENT_PUMPS && !hasActive) return
         lastPumpMs[threadId] = now
-        acquireBriefWakeLockIfScreenOff(5_000L)
+        acquireBriefWakeLockIfScreenOff(10_000L)
 
         mainHandler.post {
             runCatching {
@@ -1856,6 +1856,7 @@ object MessengerAntiRecall {
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 400L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 900L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 1_500L)
+                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 2_200L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 3_500L)
                 XposedBridge.log("$TAG: [msgr-ar] pumped thread $threadId")
 
@@ -2140,6 +2141,7 @@ object MessengerAntiRecall {
     private fun archiveMessageAsync(ctx: Context, msg: Any, keys: List<String>) {
         if (keys.isEmpty()) return
         val record = runCatching { buildSnapshotInMemory(msg) }.getOrNull() ?: return
+        acquireBriefWakeLockIfScreenOff(10_000L)
         ioExecutor.execute {
             runCatching {
                 val root = File(ctx.filesDir, VAULT_DIR)
