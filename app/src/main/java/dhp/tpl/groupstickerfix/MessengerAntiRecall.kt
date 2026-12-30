@@ -1454,7 +1454,7 @@ object MessengerAntiRecall {
                             val wasNull = threadSourceTemplateArgs == null
                             val cloned = args.clone()
                             threadSourceTemplateArgs = cloned
-                            val tid = args[4] as? Long
+                            val tid = extractMsysThreadIdFromConfig(args[2])
                             if (tid != null && tid > 0L) {
                                 perThreadTemplates[tid] = cloned
                             }
@@ -1471,6 +1471,40 @@ object MessengerAntiRecall {
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [msgr-ar] installThreadSourcePumpHooks failed: $t")
         }
+    }
+
+    private fun extractMsysThreadIdFromConfig(cfg: Any?): Long? {
+        if (cfg == null) return null
+        return runCatching {
+            val f = cfg.javaClass.declaredFields.firstOrNull {
+                !Modifier.isStatic(it.modifiers) && it.type == String::class.java
+            } ?: return@runCatching null
+            f.isAccessible = true
+            (f.get(cfg) as? String)?.toLongOrNull()?.takeIf { it > 0L }
+        }.getOrNull()
+    }
+
+    private fun cloneConfigWithThreadId(cfg: Any, threadId: Long): Any? {
+        return runCatching {
+            val unsafeCls = Class.forName("sun.misc.Unsafe")
+            val theUnsafeField = unsafeCls.getDeclaredField("theUnsafe").apply { isAccessible = true }
+            val unsafe = theUnsafeField.get(null)
+            val allocate = unsafeCls.getMethod("allocateInstance", Class::class.java)
+            val copy = allocate.invoke(unsafe, cfg.javaClass) ?: return@runCatching null
+            var stringSet = false
+            for (f in cfg.javaClass.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                f.isAccessible = true
+                if (!stringSet && f.type == String::class.java) {
+                    f.set(copy, threadId.toString())
+                    stringSet = true
+                } else {
+                    f.set(copy, f.get(cfg))
+                }
+            }
+            if (!stringSet) return@runCatching null
+            copy
+        }.getOrNull()
     }
 
     private fun hasValidatedNetwork(ctx: Context?): Boolean {
@@ -1556,7 +1590,10 @@ object MessengerAntiRecall {
                     return@runCatching
                 }
                 val args = tmpl.clone()
-                args[4] = threadId
+                if (perThreadTemplates[threadId] == null) {
+                    val baseCfg = args[2] ?: return@runCatching
+                    args[2] = cloneConfigWithThreadId(baseCfg, threadId) ?: return@runCatching
+                }
                 inPumpCtor.set(true)
                 val src = try {
                     ctor.newInstance(*args)
