@@ -1607,6 +1607,8 @@ object MessengerAntiRecall {
                 addObs.invoke(src, noOpObserver)
                 activePumps[threadId] = src to noOpObserver
                 reqFetch.invoke(src, 0)
+                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 1_500L)
+                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 3_500L)
                 XposedBridge.log("$TAG: [msgr-ar] pumped thread $threadId")
 
                 mainHandler.postDelayed({ teardown() }, TimeUnit.SECONDS.toMillis(PUMP_TTL_SECONDS))
