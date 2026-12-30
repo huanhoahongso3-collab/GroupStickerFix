@@ -156,6 +156,7 @@ object MessengerAntiRecall {
     @Volatile private var lastNotifChatName: String? = null
     private val lastRecallAlertMs = ConcurrentHashMap<Long, Long>()
     @Volatile private var lastAnyRecallAlertMs = 0L
+    @Volatile private var pumpWakeLock: android.os.PowerManager.WakeLock? = null
     private const val RECALL_ALERT_CHANNEL_ID = "gsf_recalled_alerts"
     private const val RECALL_ALERT_TAG = "gsf_recalled_alert"
 
@@ -449,9 +450,7 @@ object MessengerAntiRecall {
                                 threadTitleCache[tid] = title
                                 lastNotifChatName = title
                             }
-                            if (hasValidatedNetwork(resolveAppContext())) {
-                                pumpThread(tid)
-                            }
+                            pumpThread(tid)
                         }
                     }
                 },
@@ -1292,9 +1291,7 @@ object MessengerAntiRecall {
                                     captureFromNewMessageNotification(notif)
                                     val tid = extractThreadIdFromNotification(notif)
                                     if (tid != null) {
-                                        if (hasValidatedNetwork(resolveAppContext())) {
-                                            pumpThread(tid)
-                                        }
+                                        pumpThread(tid)
                                     } else {
                                         XposedBridge.log("$TAG: [msgr-ar] notif had no threadId (${notif?.javaClass?.simpleName})")
                                     }
@@ -1756,6 +1753,18 @@ object MessengerAntiRecall {
         }
     }
 
+    private fun acquireBriefWakeLockIfScreenOff(durationMs: Long = 5_000L) {
+        val ctx = resolveAppContext() ?: return
+        runCatching {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return
+            if (pm.isInteractive) return
+            val wl = pumpWakeLock ?: pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "gsf:ar-pump").apply {
+                setReferenceCounted(false)
+            }.also { pumpWakeLock = it }
+            wl.acquire(durationMs)
+        }
+    }
+
     private fun pumpThread(threadId: Long) {
         if (threadId <= 0L) return
         recentThreadIds[threadId] = System.currentTimeMillis()
@@ -1775,6 +1784,7 @@ object MessengerAntiRecall {
         if (now - prev < minGap) return
         if (activePumps.size >= MAX_CONCURRENT_PUMPS && !hasActive) return
         lastPumpMs[threadId] = now
+        acquireBriefWakeLockIfScreenOff(5_000L)
 
         mainHandler.post {
             runCatching {
