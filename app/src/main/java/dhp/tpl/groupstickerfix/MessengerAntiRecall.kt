@@ -1672,22 +1672,20 @@ object MessengerAntiRecall {
         }
         if (toWrite.isEmpty()) return
         val ctx = resolveAppContext() ?: return
-        ioExecutor.execute {
-            runCatching {
-                val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR).apply { mkdirs() }
-                for ((keys, text) in toWrite) {
-                    if (keys.any { File(recDir, "${hashKey(it)}.json").exists() }) continue
-                    val obj = JSONObject().apply {
-                        put("type", TYPE_TEXT)
-                        put("ver", appVersionCode)
-                        put("ts", System.currentTimeMillis())
-                        put("text", text)
-                        put("source", "pump")
-                    }
-                    val bytes = obj.toString().toByteArray(Charsets.UTF_8)
-                    for (k in keys) {
-                        File(recDir, "${hashKey(k)}.json").writeBytes(bytes)
-                    }
+        runCatching {
+            val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR).apply { mkdirs() }
+            for ((keys, text) in toWrite) {
+                if (keys.any { File(recDir, "${hashKey(it)}.json").exists() }) continue
+                val obj = JSONObject().apply {
+                    put("type", TYPE_TEXT)
+                    put("ver", appVersionCode)
+                    put("ts", System.currentTimeMillis())
+                    put("text", text)
+                    put("source", "pump")
+                }
+                val bytes = obj.toString().toByteArray(Charsets.UTF_8)
+                for (k in keys) {
+                    File(recDir, "${hashKey(k)}.json").writeBytes(bytes)
                 }
             }
         }
@@ -1817,7 +1815,7 @@ object MessengerAntiRecall {
         val now = System.currentTimeMillis()
         val prev = lastPumpMs[threadId] ?: 0L
         val hasActive = activePumps.containsKey(threadId)
-        val minGap = if (hasActive) 250L else PUMP_DEBOUNCE_MS
+        val minGap = if (hasActive) 100L else PUMP_DEBOUNCE_MS
         if (now - prev < minGap) return
         if (activePumps.size >= MAX_CONCURRENT_PUMPS && !hasActive) return
         lastPumpMs[threadId] = now
@@ -1828,6 +1826,7 @@ object MessengerAntiRecall {
                 val existing = activePumps[threadId]
                 if (existing != null) {
                     reqFetch.invoke(existing.first, 0)
+                    mainHandler.postDelayed({ if (activePumps[threadId]?.first === existing.first) runCatching { reqFetch.invoke(existing.first, 0) } }, 150L)
                     mainHandler.postDelayed({ if (activePumps[threadId]?.first === existing.first) runCatching { reqFetch.invoke(existing.first, 0) } }, 400L)
                     mainHandler.postDelayed({ if (activePumps[threadId]?.first === existing.first) runCatching { reqFetch.invoke(existing.first, 0) } }, 900L)
                     return@runCatching
@@ -1890,6 +1889,7 @@ object MessengerAntiRecall {
                 addObs.invoke(src, noOpObserver)
                 activePumps[threadId] = src to noOpObserver
                 reqFetch.invoke(src, 0)
+                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 150L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 400L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 900L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 1_500L)
