@@ -1952,6 +1952,9 @@ object MessengerAntiRecall {
                 recalledKeys.addAll(keys)
                 val cached = keys.firstNotNullOfOrNull { liveCache[it] }
                 if (cached != null) {
+                    resolveAppContext()?.let { ctx ->
+                        archiveMessageAsync(ctx, cached, keys)
+                    }
                     restoreMirroredMediaIfNeeded(keys)
                     val finalMsg = prepareRecalledMessage(cached, forceClone = true)
                     param.result = finalMsg
@@ -2377,7 +2380,10 @@ object MessengerAntiRecall {
 
         val recFile = keys.asSequence()
             .map { File(recDir, "${hashKey(it)}.json") }
-            .firstOrNull { it.exists() } ?: return null
+            .firstOrNull { it.exists() } ?: run {
+                XposedBridge.log("$TAG: [msgr-ar] restoreFromDiskVault miss for ${keys.joinToString(",")}")
+                return null
+            }
         runCatching { recFile.setLastModified(System.currentTimeMillis()) }
 
         return runCatching {
@@ -2414,7 +2420,7 @@ object MessengerAntiRecall {
             }
 
             val savedVer = json.optLong("ver", -1L)
-            val sameVersion = savedVer == appVersionCode && appVersionCode > 0L
+            val sameVersion = (savedVer <= 0L) || (savedVer == appVersionCode && appVersionCode > 0L)
             val type = json.optString("type")
             val fallbackSummary = json.optString("summary", json.optString("text", ""))
 
@@ -2424,7 +2430,10 @@ object MessengerAntiRecall {
                     if (text.isNotEmpty()) buildTextMessageFromTombstone(tombstone, text, json) else null
                 }
                 TYPE_PHOTO -> if (sameVersion) {
-                    rebuildPhotoMessage(tombstone, json, remappedPaths) ?: fallbackText(tombstone, fallbackSummary)
+                    rebuildPhotoMessage(tombstone, json, remappedPaths) ?: run {
+                        XposedBridge.log("$TAG: [msgr-ar] restoreFromDiskVault rebuildPhotoMessage failed for ${keys.firstOrNull()}")
+                        fallbackText(tombstone, fallbackSummary)
+                    }
                 } else fallbackText(tombstone, fallbackSummary)
                 TYPE_VIDEO -> if (sameVersion) {
                     rebuildVideoMessage(tombstone, json, remappedPaths) ?: fallbackText(tombstone, fallbackSummary)
@@ -2539,7 +2548,7 @@ object MessengerAntiRecall {
         return runCatching {
             val srcBuilder = toBuilderMethod?.invoke(tombstone) ?: return false
             for (f in baseBuilderFields) {
-                f.set(targetBuilder, f.get(srcBuilder))
+                runCatching { f.set(targetBuilder, f.get(srcBuilder)) }
             }
             sanitizeBuilderMetadataMaps(targetBuilder, stripSpannable = true)
             true
