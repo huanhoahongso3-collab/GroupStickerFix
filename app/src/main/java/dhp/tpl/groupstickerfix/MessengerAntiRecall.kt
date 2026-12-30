@@ -2199,29 +2199,29 @@ object MessengerAntiRecall {
             XposedBridge.log("$TAG: [msgr-ar] buildSnapshotInMemory null for ${msg.javaClass.name} keys=${keys.firstOrNull()}")
             return
         }
+        val root = File(ctx.filesDir, VAULT_DIR)
+        val recDir = File(root, RECORDS_DIR).apply { mkdirs() }
+        val isText = record.json.optString("type") == TYPE_TEXT
+        val writeRecord: () -> Unit = {
+            val bytes = record.json.toString().toByteArray(Charsets.UTF_8)
+            for (k in keys) {
+                val target = File(recDir, "${hashKey(k)}.json")
+                if (isText && target.exists()) {
+                    val existingType = runCatching {
+                        JSONObject(target.readText(Charsets.UTF_8)).optString("type")
+                    }.getOrDefault("")
+                    if (existingType in RICHER_RECORD_TYPES) continue
+                }
+                target.writeBytes(bytes)
+            }
+        }
+        // Phase 1: write JSON record synchronously so it can never be lost in ioExecutor's queue on restart
+        runCatching { writeRecord() }
+
         acquireBriefWakeLockIfScreenOff(10_000L)
         ioExecutor.execute {
             runCatching {
-                val root = File(ctx.filesDir, VAULT_DIR)
-                val recDir = File(root, RECORDS_DIR).apply { mkdirs() }
                 val mediaDir = File(root, MEDIA_DIR).apply { mkdirs() }
-
-                val isText = record.json.optString("type") == TYPE_TEXT
-                val writeRecord: () -> Unit = {
-                    val bytes = record.json.toString().toByteArray(Charsets.UTF_8)
-                    for (k in keys) {
-                        val target = File(recDir, "${hashKey(k)}.json")
-                        if (isText && target.exists()) {
-                            val existingType = runCatching {
-                                JSONObject(target.readText(Charsets.UTF_8)).optString("type")
-                            }.getOrDefault("")
-                            if (existingType in RICHER_RECORD_TYPES) continue
-                        }
-                        target.writeBytes(bytes)
-                    }
-                }
-                // Phase 1: persist record immediately before any slow file mirroring / HTTP / TAM scan
-                writeRecord()
 
                 val mediaMap = JSONObject()
                 val tamMap = JSONObject()
