@@ -152,6 +152,12 @@ object MessengerAntiRecall {
     private val inPumpCtor = object : ThreadLocal<Boolean>() {
         override fun initialValue(): Boolean = false
     }
+    private val threadTitleCache = ConcurrentHashMap<Long, String>()
+    @Volatile private var lastNotifChatName: String? = null
+    private val lastRecallAlertMs = ConcurrentHashMap<Long, Long>()
+    @Volatile private var lastAnyRecallAlertMs = 0L
+    private const val RECALL_ALERT_CHANNEL_ID = "gsf_recalled_alerts"
+    private const val RECALL_ALERT_TAG = "gsf_recalled_alert"
 
     // Headless MailboxThreadDataSource pump state (archives messages even while chat is closed)
     private const val PUMP_DEBOUNCE_MS = 3_000L
@@ -432,11 +438,20 @@ object MessengerAntiRecall {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
                         val tag = param.args.getOrNull(0) as? String
+                        if (tag == RECALL_ALERT_TAG) return
                         val notif = param.args.getOrNull(2) as? android.app.Notification
                         if (notif != null && (notif.flags and (android.app.Notification.FLAG_ONGOING_EVENT or android.app.Notification.FLAG_FOREGROUND_SERVICE)) != 0) return
                         val tid = extractThreadIdFromAndroidNotification(tag, notif)
-                        if (tid != null && tid > 0L && hasValidatedNetwork(resolveAppContext())) {
-                            pumpThread(tid)
+                        if (tid != null && tid > 0L) {
+                            val title = notif?.extras?.getCharSequence(android.app.Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.takeIf { it.isNotBlank() }
+                                ?: notif?.extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }
+                            if (title != null) {
+                                threadTitleCache[tid] = title
+                                lastNotifChatName = title
+                            }
+                            if (hasValidatedNetwork(resolveAppContext())) {
+                                pumpThread(tid)
+                            }
                         }
                     }
                 },
@@ -1257,6 +1272,8 @@ object MessengerAntiRecall {
                                     if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
                                     if (param.args.getOrNull(2) == "UnsendMessage") {
                                         param.result = null
+                                        val tid = extractThreadIdFromThreadKey(param.args.getOrNull(1))
+                                        notifyRecalledMessage(tid)
                                         XposedBridge.log("$TAG: [msgr-ar] blocked UnsendMessage notification clear")
                                     }
                                 }
@@ -1294,6 +1311,7 @@ object MessengerAntiRecall {
                                 override fun beforeHookedMethod(param: MethodHookParam) {
                                     if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
                                     param.result = false
+                                    notifyRecalledMessage(null)
                                     XposedBridge.log("$TAG: [msgr-ar] blocked notification retraction")
                                 }
                             },
@@ -1486,6 +1504,7 @@ object MessengerAntiRecall {
 
     private fun cloneConfigWithThreadId(cfg: Any, threadId: Long): Any? {
         return runCatching {
+            val oldTid = extractMsysThreadIdFromConfig(cfg)
             val unsafeCls = Class.forName("sun.misc.Unsafe")
             val theUnsafeField = unsafeCls.getDeclaredField("theUnsafe").apply { isAccessible = true }
             val unsafe = theUnsafeField.get(null)
@@ -1495,16 +1514,189 @@ object MessengerAntiRecall {
             for (f in cfg.javaClass.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 f.isAccessible = true
-                if (!stringSet && f.type == String::class.java) {
-                    f.set(copy, threadId.toString())
-                    stringSet = true
-                } else {
-                    f.set(copy, f.get(cfg))
+                when {
+                    !stringSet && f.type == String::class.java -> {
+                        f.set(copy, threadId.toString())
+                        stringSet = true
+                    }
+                    f.type == Long::class.javaPrimitiveType && oldTid != null && f.getLong(cfg) == oldTid -> {
+                        f.setLong(copy, threadId)
+                    }
+                    else -> {
+                        f.set(copy, f.get(cfg))
+                    }
                 }
             }
             if (!stringSet) return@runCatching null
             copy
         }.getOrNull()
+    }
+
+    private fun extractThreadIdFromThreadKey(tkObj: Any?): Long? {
+        if (tkObj == null) return null
+        return tkObj.javaClass.declaredFields
+            .filter { !Modifier.isStatic(it.modifiers) && it.type == Long::class.javaPrimitiveType }
+            .mapNotNull { f ->
+                runCatching {
+                    f.isAccessible = true
+                    f.getLong(tkObj)
+                }.getOrNull()
+            }
+            .filter { it > 0L }
+            .maxOrNull()
+    }
+
+    private fun notifyRecalledMessage(threadId: Long?) {
+        if (threadId == null) {
+            mainHandler.postDelayed({
+                if (System.currentTimeMillis() - lastAnyRecallAlertMs < 3_000L) return@postDelayed
+                postRecallAlert(null)
+            }, 350L)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val prev = lastRecallAlertMs[threadId] ?: 0L
+        if (now - prev < 3_000L) return
+        lastRecallAlertMs[threadId] = now
+        postRecallAlert(threadId)
+    }
+
+    private fun postRecallAlert(threadId: Long?) {
+        lastAnyRecallAlertMs = System.currentTimeMillis()
+        val ctx = resolveAppContext() ?: return
+        runCatching {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = android.app.NotificationChannel(
+                    RECALL_ALERT_CHANNEL_ID,
+                    "Recalled Message Alerts",
+                    android.app.NotificationManager.IMPORTANCE_HIGH,
+                )
+                nm.createNotificationChannel(ch)
+            }
+            val vi = Strings.isVietnamese(ctx)
+            val chatName = when {
+                threadId != null -> threadTitleCache[threadId]
+                    ?: if (threadTitleCache.size <= 1) lastNotifChatName else null
+                threadTitleCache.size <= 1 -> lastNotifChatName
+                else -> null
+            }
+            val title = if (!chatName.isNullOrEmpty()) {
+                Strings.pick(vi, "Message recalled in $chatName", "Tin nhắn bị thu hồi trong $chatName")
+            } else {
+                Strings.pick(vi, "Message recalled", "Tin nhắn bị thu hồi")
+            }
+            val body = Strings.pick(
+                vi,
+                "New recalled message — open chat & save media fast before it expires!",
+                "Có tin nhắn mới bị thu hồi — mở chat & lưu ảnh/video ngay trước khi hết hạn!",
+            )
+            mainHandler.post {
+                runCatching {
+                    android.widget.Toast.makeText(ctx, title, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            val launchIntent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+            val pi = if (launchIntent != null) {
+                android.app.PendingIntent.getActivity(
+                    ctx,
+                    (threadId?.hashCode() ?: 9911) and 0x7FFFFFFF,
+                    launchIntent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else null
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.app.Notification.Builder(ctx, RECALL_ALERT_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                android.app.Notification.Builder(ctx)
+            }
+            builder.setSmallIcon(ctx.applicationInfo.icon)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setAutoCancel(true)
+            if (pi != null) builder.setContentIntent(pi)
+            val nid = (threadId?.hashCode() ?: 9911) and 0x7FFFFFFF
+            nm.notify(RECALL_ALERT_TAG, nid, builder.build())
+        }
+    }
+
+    private fun archiveFromObserverCallback(args: Array<out Any?>?) {
+        if (args.isNullOrEmpty()) return
+        val msgListCls = id1Method?.declaringClass ?: textMethod?.declaringClass ?: return
+        fun findMsgList(obj: Any?, depth: Int, seen: MutableSet<Any>): Any? {
+            if (obj == null || depth > 3) return null
+            if (!seen.add(obj)) return null
+            if (msgListCls.isInstance(obj)) return obj
+            val cls = obj.javaClass
+            if (cls.isPrimitive || cls == String::class.java || cls.name.startsWith("java.")) return null
+            for (f in cls.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                val ft = f.type
+                if (ft.isPrimitive || ft == String::class.java || ft.name.startsWith("java.")) continue
+                val v = runCatching {
+                    f.isAccessible = true
+                    f.get(obj)
+                }.getOrNull() ?: continue
+                findMsgList(v, depth + 1, seen)?.let { return it }
+            }
+            return null
+        }
+        val seen = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        val msgList = args.firstNotNullOfOrNull { findMsgList(it, 0, seen) } ?: return
+        val count = runCatching {
+            val m = msgList.javaClass.methods.firstOrNull { it.name == "getCount" && it.parameterCount == 0 && it.returnType == Int::class.javaPrimitiveType }
+            if (m != null) {
+                m.invoke(msgList) as? Int
+            } else {
+                val rsField = msgList.javaClass.declaredFields.firstOrNull { !Modifier.isStatic(it.modifiers) && it.name == "mResultSet" }
+                val rs = rsField?.apply { isAccessible = true }?.get(msgList)
+                rs?.javaClass?.methods?.firstOrNull { it.name == "getCount" && it.parameterCount == 0 && it.returnType == Int::class.javaPrimitiveType }
+                    ?.invoke(rs) as? Int
+            }
+        }.getOrNull() ?: return
+        if (count <= 0) return
+
+        val rows = LinkedHashSet<Int>()
+        for (i in 0 until minOf(8, count)) rows.add(i)
+        for (i in (count - 8).coerceAtLeast(0) until count) rows.add(i)
+
+        val toWrite = ArrayList<Pair<List<String>, String>>()
+        for (row in rows) {
+            runCatching {
+                if (isUnsentIfaceMethod?.invoke(msgList, row) as? Boolean == true) return@runCatching
+                val text = (textMethod?.invoke(msgList, row) as? String)?.takeIf { it.isNotEmpty() } ?: return@runCatching
+                val keys = extractRowKeys(msgList, row, msg = null)
+                if (keys.isEmpty()) return@runCatching
+                for (k in keys) {
+                    if (!notifTextFallback.containsKey(k)) {
+                        notifTextFallback[k] = text
+                    }
+                }
+                toWrite.add(keys to text)
+            }
+        }
+        if (toWrite.isEmpty()) return
+        val ctx = resolveAppContext() ?: return
+        ioExecutor.execute {
+            runCatching {
+                val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR).apply { mkdirs() }
+                for ((keys, text) in toWrite) {
+                    if (keys.any { File(recDir, "${hashKey(it)}.json").exists() }) continue
+                    val obj = JSONObject().apply {
+                        put("type", TYPE_TEXT)
+                        put("ver", appVersionCode)
+                        put("ts", System.currentTimeMillis())
+                        put("text", text)
+                        put("source", "pump")
+                    }
+                    val bytes = obj.toString().toByteArray(Charsets.UTF_8)
+                    for (k in keys) {
+                        File(recDir, "${hashKey(k)}.json").writeBytes(bytes)
+                    }
+                }
+            }
+        }
     }
 
     private fun hasValidatedNetwork(ctx: Context?): Boolean {
@@ -1631,16 +1823,19 @@ object MessengerAntiRecall {
                             "toString" -> "GsfNoOpThreadObserver"
                             else -> null
                         }
-                        else -> when (method.returnType) {
-                            Boolean::class.javaPrimitiveType -> false
-                            Int::class.javaPrimitiveType -> 0
-                            Long::class.javaPrimitiveType -> 0L
-                            Double::class.javaPrimitiveType -> 0.0
-                            Float::class.javaPrimitiveType -> 0f
-                            Short::class.javaPrimitiveType -> 0.toShort()
-                            Byte::class.javaPrimitiveType -> 0.toByte()
-                            Char::class.javaPrimitiveType -> '\u0000'
-                            else -> null
+                        else -> {
+                            runCatching { archiveFromObserverCallback(mArgs) }
+                            when (method.returnType) {
+                                Boolean::class.javaPrimitiveType -> false
+                                Int::class.javaPrimitiveType -> 0
+                                Long::class.javaPrimitiveType -> 0L
+                                Double::class.javaPrimitiveType -> 0.0
+                                Float::class.javaPrimitiveType -> 0f
+                                Short::class.javaPrimitiveType -> 0.toShort()
+                                Byte::class.javaPrimitiveType -> 0.toByte()
+                                Char::class.javaPrimitiveType -> '\u0000'
+                                else -> null
+                            }
                         }
                     }
                 }
