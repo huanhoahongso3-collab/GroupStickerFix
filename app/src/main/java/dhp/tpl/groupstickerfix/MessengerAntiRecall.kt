@@ -2375,15 +2375,19 @@ object MessengerAntiRecall {
                     if (mirroredName.isNotEmpty()) {
                         val mirrored = File(mediaDir, mirroredName)
                         if (mirrored.exists()) {
-                            val orig = File(origPath)
-                            if (!orig.exists()) {
-                                val copiedBack = runCatching {
-                                    orig.parentFile?.mkdirs()
-                                    mirrored.copyTo(orig, overwrite = true)
-                                    true
-                                }.getOrDefault(false)
-                                if (!copiedBack) {
-                                    remappedPaths[origPath] = mirrored.absolutePath
+                            if (isDownloadableUri(origPath)) {
+                                remappedPaths[origPath] = mirrored.absolutePath
+                            } else {
+                                val orig = File(origPath)
+                                if (!orig.exists()) {
+                                    val copiedBack = runCatching {
+                                        orig.parentFile?.mkdirs()
+                                        mirrored.copyTo(orig, overwrite = true)
+                                        true
+                                    }.getOrDefault(false)
+                                    if (!copiedBack) {
+                                        remappedPaths[origPath] = mirrored.absolutePath
+                                    }
                                 }
                             }
                         }
@@ -2402,10 +2406,10 @@ object MessengerAntiRecall {
                     if (text.isNotEmpty()) buildTextMessageFromTombstone(tombstone, text, json) else null
                 }
                 TYPE_PHOTO -> if (sameVersion) {
-                    rebuildPhotoMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
+                    rebuildPhotoMessage(tombstone, json, remappedPaths) ?: fallbackText(tombstone, fallbackSummary)
                 } else fallbackText(tombstone, fallbackSummary)
                 TYPE_VIDEO -> if (sameVersion) {
-                    rebuildVideoMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
+                    rebuildVideoMessage(tombstone, json, remappedPaths) ?: fallbackText(tombstone, fallbackSummary)
                 } else fallbackText(tombstone, fallbackSummary)
                 TYPE_AUDIO -> if (sameVersion) {
                     rebuildAudioMessage(tombstone, json, remappedPaths) ?: fallbackText(tombstone, fallbackSummary)
@@ -2568,7 +2572,26 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
-    private fun rebuildPhotoMessage(tombstone: Any, json: JSONObject): Any? {
+    private fun remapMediaUrisOnObject(obj: Any, remappedPaths: Map<String, String>) {
+        if (remappedPaths.isEmpty()) return
+        for (f in obj.javaClass.declaredFields) {
+            if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+            runCatching {
+                f.isAccessible = true
+                when (val v = f.get(obj)) {
+                    is String -> remappedPaths[v]?.let { mirrored ->
+                        f.set(obj, Uri.fromFile(File(mirrored)).toString())
+                    }
+                    is Uri -> remappedPaths[v.toString()]?.let { mirrored ->
+                        f.set(obj, Uri.fromFile(File(mirrored)))
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun rebuildPhotoMessage(tombstone: Any, json: JSONObject, remappedPaths: Map<String, String>): Any? {
         val model = photoModel ?: return null
         val bList = photoBuilderListField ?: return null
         val buildM = model.buildMethod ?: return null
@@ -2577,7 +2600,10 @@ object MessengerAntiRecall {
         val arr = json.optJSONArray("items") ?: return null
         val items = ArrayList<Any>(arr.length())
         for (i in 0 until arr.length()) {
-            unmarshalParcelableBase64(arr.optString(i), PHOTO_CLS, cl)?.let(items::add)
+            unmarshalParcelableBase64(arr.optString(i), PHOTO_CLS, cl)?.let { item ->
+                remapMediaUrisOnObject(item, remappedPaths)
+                items.add(item)
+            }
         }
         if (items.isEmpty()) return null
         val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
@@ -2588,12 +2614,13 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
-    private fun rebuildVideoMessage(tombstone: Any, json: JSONObject): Any? {
+    private fun rebuildVideoMessage(tombstone: Any, json: JSONObject, remappedPaths: Map<String, String>): Any? {
         val model = videoModel ?: return null
         val bField = videoBuilderField ?: return null
         val buildM = model.buildMethod ?: return null
         val cl = model.msgCls.classLoader ?: return null
         val vid = unmarshalParcelableBase64(json.optString("item"), VIDEO_CLS, cl) ?: return null
+        remapMediaUrisOnObject(vid, remappedPaths)
         val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
         if (!copyBaseBuilderFields(tombstone, builder)) return null
         return runCatching {
