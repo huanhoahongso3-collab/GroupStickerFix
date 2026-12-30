@@ -1934,6 +1934,7 @@ object MessengerAntiRecall {
                         resolveAppContext()?.let { ctx ->
                             archiveMessageAsync(ctx, msg, keys)
                         }
+                        restoreMirroredMediaIfNeeded(keys)
                         val finalMsg = prepareRecalledMessage(msg, forceClone = true)
                         param.result = finalMsg
                         markRecalled(keys, finalMsg, markInstance = true)
@@ -2149,6 +2150,7 @@ object MessengerAntiRecall {
                 val mediaDir = File(root, MEDIA_DIR).apply { mkdirs() }
 
                 val mediaMap = JSONObject()
+                val tamMap = JSONObject()
                 for (path in record.localPaths) {
                     val mirroredName = mirrorLocalFile(mediaDir, path)
                     if (mirroredName != null) {
@@ -2157,6 +2159,21 @@ object MessengerAntiRecall {
                 }
                 for (uriStr in record.downloadUris) {
                     if (mediaMap.has(uriStr)) continue
+                    if (uriStr.startsWith("msys://")) {
+                        val tam = resolveTamMapping(ctx, uriStr) ?: continue
+                        val mirroredName = mirrorLocalFile(mediaDir, tam.localPath) ?: continue
+                        mediaMap.put(uriStr, mirroredName)
+                        tamMap.put(
+                            uriStr,
+                            JSONObject().apply {
+                                put("pref", tam.prefName)
+                                put("key", tam.key)
+                                put("bank", tam.localPath)
+                                put("file", mirroredName)
+                            },
+                        )
+                        continue
+                    }
                     val mirroredName = mirrorUriToVault(ctx, mediaDir, uriStr)
                     if (mirroredName != null) {
                         mediaMap.put(uriStr, mirroredName)
@@ -2164,6 +2181,9 @@ object MessengerAntiRecall {
                 }
                 if (mediaMap.length() > 0) {
                     record.json.put("media", mediaMap)
+                }
+                if (tamMap.length() > 0) {
+                    record.json.put("tam", tamMap)
                 }
 
                 val isText = record.json.optString("type") == TYPE_TEXT
@@ -2344,6 +2364,7 @@ object MessengerAntiRecall {
 
         return runCatching {
             val json = JSONObject(recFile.readText(Charsets.UTF_8))
+            restoreTamEntries(ctx, mediaDir, json.optJSONObject("tam"))
             val mediaMap = json.optJSONObject("media")
             val remappedPaths = HashMap<String, String>()
             if (mediaMap != null) {
@@ -2401,6 +2422,55 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
+    private fun restoreTamEntries(ctx: Context, mediaDir: File, tamMap: JSONObject?) {
+        if (tamMap == null) return
+        val it = tamMap.keys()
+        while (it.hasNext()) {
+            val meta = tamMap.optJSONObject(it.next()) ?: continue
+            val prefName = meta.optString("pref")
+            val key = meta.optString("key")
+            val bankPath = meta.optString("bank")
+            val fileName = meta.optString("file")
+            if (prefName.isEmpty() || key.isEmpty() || bankPath.isEmpty() || fileName.isEmpty()) continue
+            val mirrored = File(mediaDir, fileName)
+            if (!mirrored.isFile || mirrored.length() <= 0L) continue
+            runCatching {
+                val bankFile = File(bankPath)
+                if (!bankFile.exists() || bankFile.length() == 0L) {
+                    bankFile.parentFile?.mkdirs()
+                    mirrored.copyTo(bankFile, overwrite = true)
+                }
+                val sp = ctx.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+                if (sp.getString(key, null) != bankPath) {
+                    sp.edit().putString(key, bankPath).apply()
+                }
+            }
+        }
+    }
+
+    private data class TamMapping(
+        val prefName: String,
+        val key: String,
+        val localPath: String,
+    )
+
+    private fun resolveTamMapping(ctx: Context, uriStr: String): TamMapping? {
+        if (!uriStr.startsWith("msys://") && !uriStr.contains(".tam-attachment/")) return null
+        val lookupKey = "https://" + uriStr.substringAfter("://").substringBefore('?')
+        val prefsDir = File(ctx.applicationInfo.dataDir, "shared_prefs")
+        val xmlFiles = prefsDir.listFiles { f -> f.isFile && f.name.endsWith(".xml") } ?: return null
+        for (xml in xmlFiles) {
+            val prefName = xml.name.removeSuffix(".xml")
+            val path = runCatching {
+                ctx.getSharedPreferences(prefName, Context.MODE_PRIVATE).getString(lookupKey, null)
+            }.getOrNull()
+            if (!path.isNullOrEmpty() && File(path).isFile) {
+                return TamMapping(prefName, lookupKey, path)
+            }
+        }
+        return null
+    }
+
     private fun restoreMirroredMediaIfNeeded(keys: List<String>) {
         val ctx = resolveAppContext() ?: return
         ioExecutor.execute {
@@ -2411,18 +2481,22 @@ object MessengerAntiRecall {
                 val recFile = keys.asSequence()
                     .map { File(recDir, "${hashKey(it)}.json") }
                     .firstOrNull { it.exists() } ?: return@runCatching
-                val mediaMap = JSONObject(recFile.readText(Charsets.UTF_8)).optJSONObject("media") ?: return@runCatching
-                val it = mediaMap.keys()
-                while (it.hasNext()) {
-                    val origPath = it.next()
-                    val mirroredName = mediaMap.optString(origPath)
-                    val orig = File(origPath)
-                    val mirrored = File(mediaDir, mirroredName)
-                    if (!orig.exists() && mirrored.exists()) {
-                        orig.parentFile?.mkdirs()
-                        mirrored.copyTo(orig, overwrite = true)
+                val recObj = JSONObject(recFile.readText(Charsets.UTF_8))
+                recObj.optJSONObject("media")?.let { mediaMap ->
+                    val it = mediaMap.keys()
+                    while (it.hasNext()) {
+                        val origPath = it.next()
+                        if (isDownloadableUri(origPath)) continue
+                        val mirroredName = mediaMap.optString(origPath)
+                        val orig = File(origPath)
+                        val mirrored = File(mediaDir, mirroredName)
+                        if (!orig.exists() && mirrored.isFile && mirrored.length() > 0L) {
+                            orig.parentFile?.mkdirs()
+                            mirrored.copyTo(orig, overwrite = true)
+                        }
                     }
                 }
+                restoreTamEntries(ctx, mediaDir, recObj.optJSONObject("tam"))
             }
         }
     }
