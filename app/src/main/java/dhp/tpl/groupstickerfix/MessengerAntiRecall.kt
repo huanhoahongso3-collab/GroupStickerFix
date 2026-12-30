@@ -2139,6 +2139,8 @@ object MessengerAntiRecall {
     // Disk Vault: Snapshot, Local File Mirroring & Reconstruction
     // ------------------------------------------------------------------------------------------
 
+    @Volatile private var cachedTamPrefName: String? = null
+
     private fun archiveMessageAsync(ctx: Context, msg: Any, keys: List<String>) {
         if (keys.isEmpty()) return
         val record = runCatching { buildSnapshotInMemory(msg) }.getOrNull() ?: return
@@ -2148,6 +2150,23 @@ object MessengerAntiRecall {
                 val root = File(ctx.filesDir, VAULT_DIR)
                 val recDir = File(root, RECORDS_DIR).apply { mkdirs() }
                 val mediaDir = File(root, MEDIA_DIR).apply { mkdirs() }
+
+                val isText = record.json.optString("type") == TYPE_TEXT
+                val writeRecord: () -> Unit = {
+                    val bytes = record.json.toString().toByteArray(Charsets.UTF_8)
+                    for (k in keys) {
+                        val target = File(recDir, "${hashKey(k)}.json")
+                        if (isText && target.exists()) {
+                            val existingType = runCatching {
+                                JSONObject(target.readText(Charsets.UTF_8)).optString("type")
+                            }.getOrDefault("")
+                            if (existingType in RICHER_RECORD_TYPES) continue
+                        }
+                        target.writeBytes(bytes)
+                    }
+                }
+                // Phase 1: persist record immediately before any slow file mirroring / HTTP / TAM scan
+                writeRecord()
 
                 val mediaMap = JSONObject()
                 val tamMap = JSONObject()
@@ -2179,24 +2198,11 @@ object MessengerAntiRecall {
                         mediaMap.put(uriStr, mirroredName)
                     }
                 }
-                if (mediaMap.length() > 0) {
-                    record.json.put("media", mediaMap)
-                }
-                if (tamMap.length() > 0) {
-                    record.json.put("tam", tamMap)
-                }
-
-                val isText = record.json.optString("type") == TYPE_TEXT
-                val bytes = record.json.toString().toByteArray(Charsets.UTF_8)
-                for (k in keys) {
-                    val target = File(recDir, "${hashKey(k)}.json")
-                    if (isText && target.exists()) {
-                        val existingType = runCatching {
-                            JSONObject(target.readText(Charsets.UTF_8)).optString("type")
-                        }.getOrDefault("")
-                        if (existingType in RICHER_RECORD_TYPES) continue
-                    }
-                    target.writeBytes(bytes)
+                // Phase 2: update record with mirrored media / TAM mappings
+                if (mediaMap.length() > 0 || tamMap.length() > 0) {
+                    if (mediaMap.length() > 0) record.json.put("media", mediaMap)
+                    if (tamMap.length() > 0) record.json.put("tam", tamMap)
+                    writeRecord()
                 }
                 schedulePrune(root)
             }
@@ -2461,6 +2467,14 @@ object MessengerAntiRecall {
     private fun resolveTamMapping(ctx: Context, uriStr: String): TamMapping? {
         if (!uriStr.startsWith("msys://") && !uriStr.contains(".tam-attachment/")) return null
         val lookupKey = "https://" + uriStr.substringAfter("://").substringBefore('?')
+        cachedTamPrefName?.let { prefName ->
+            val path = runCatching {
+                ctx.getSharedPreferences(prefName, Context.MODE_PRIVATE).getString(lookupKey, null)
+            }.getOrNull()
+            if (!path.isNullOrEmpty() && File(path).isFile) {
+                return TamMapping(prefName, lookupKey, path)
+            }
+        }
         val prefsDir = File(ctx.applicationInfo.dataDir, "shared_prefs")
         val xmlFiles = prefsDir.listFiles { f -> f.isFile && f.name.endsWith(".xml") } ?: return null
         for (xml in xmlFiles) {
@@ -2469,6 +2483,7 @@ object MessengerAntiRecall {
                 ctx.getSharedPreferences(prefName, Context.MODE_PRIVATE).getString(lookupKey, null)
             }.getOrNull()
             if (!path.isNullOrEmpty() && File(path).isFile) {
+                cachedTamPrefName = prefName
                 return TamMapping(prefName, lookupKey, path)
             }
         }
