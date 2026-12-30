@@ -1710,16 +1710,48 @@ object MessengerAntiRecall {
     }
 
     private fun findFieldByTypeName(obj: Any?, typeName: String): Any? {
-        var cls: Class<*>? = obj?.javaClass ?: return null
+        val root = obj ?: return null
+        var cls: Class<*>? = root.javaClass
         while (cls != null && cls != Any::class.java) {
             val f = cls.declaredFields.firstOrNull {
                 !Modifier.isStatic(it.modifiers) && it.type.name == typeName
             }
             if (f != null) {
-                return runCatching {
+                runCatching {
                     f.isAccessible = true
-                    f.get(obj)
-                }.getOrNull()
+                    f.get(root)
+                }.getOrNull()?.let { return it }
+            }
+            cls = cls.superclass
+        }
+        // Fallback: 0-arg public method returning typeName
+        root.javaClass.methods.firstOrNull {
+            !Modifier.isStatic(it.modifiers) && it.parameterCount == 0 && it.returnType.name == typeName
+        }?.let { m ->
+            runCatching { m.invoke(root) }.getOrNull()?.let { return it }
+        }
+        // Fallback: 1-level nested com.facebook.* field containing typeName
+        cls = root.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (f in cls.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || !f.type.name.startsWith("com.facebook.")) continue
+                val nested = runCatching {
+                    f.isAccessible = true
+                    f.get(root)
+                }.getOrNull() ?: continue
+                var nCls: Class<*>? = nested.javaClass
+                while (nCls != null && nCls != Any::class.java) {
+                    val nf = nCls.declaredFields.firstOrNull {
+                        !Modifier.isStatic(it.modifiers) && it.type.name == typeName
+                    }
+                    if (nf != null) {
+                        runCatching {
+                            nf.isAccessible = true
+                            nf.get(nested)
+                        }.getOrNull()?.let { return it }
+                    }
+                    nCls = nCls.superclass
+                }
             }
             cls = cls.superclass
         }
@@ -2163,7 +2195,10 @@ object MessengerAntiRecall {
 
     private fun archiveMessageAsync(ctx: Context, msg: Any, keys: List<String>) {
         if (keys.isEmpty()) return
-        val record = runCatching { buildSnapshotInMemory(msg) }.getOrNull() ?: return
+        val record = runCatching { buildSnapshotInMemory(msg) }.getOrNull() ?: run {
+            XposedBridge.log("$TAG: [msgr-ar] buildSnapshotInMemory null for ${msg.javaClass.name} keys=${keys.firstOrNull()}")
+            return
+        }
         acquireBriefWakeLockIfScreenOff(10_000L)
         ioExecutor.execute {
             runCatching {
@@ -2798,7 +2833,8 @@ object MessengerAntiRecall {
         return try {
             p.writeToParcel(parcel, 0)
             Base64.encodeToString(parcel.marshall(), Base64.NO_WRAP)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] marshalParcelableBase64 failed (${p.javaClass.simpleName}): $t")
             null
         } finally {
             parcel.recycle()
@@ -2816,7 +2852,8 @@ object MessengerAntiRecall {
             @Suppress("UNCHECKED_CAST")
             val creator = cls.getField("CREATOR").get(null) as Parcelable.Creator<Any>
             creator.createFromParcel(parcel)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] unmarshalParcelableBase64 failed ($className): $t")
             null
         } finally {
             parcel.recycle()
