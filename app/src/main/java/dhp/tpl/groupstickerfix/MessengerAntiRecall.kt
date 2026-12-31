@@ -409,9 +409,6 @@ object MessengerAntiRecall {
 
         // 6) Resolve and hook native Litho border overlay around recalled messages & media
         installBorderHooks(lp, modulePath, cl)
-
-        // 7) Proactive MailboxSDKJNI dispatch capture trigger
-        installMailboxSdkJniCaptureHooks(cl)
     }
 
     private fun ensureAppContextHook() {
@@ -1725,7 +1722,10 @@ object MessengerAntiRecall {
             return null
         }
         val seen = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
-        val msgList = args.firstNotNullOfOrNull { findMsgList(it, 0, seen) } ?: return
+        val msgList = args.firstNotNullOfOrNull { findMsgList(it, 0, seen) } ?: run {
+            XposedBridge.log("$TAG: [msgr-ar] observer callback had no msgList (args=${args.joinToString { it?.javaClass?.simpleName ?: "null" }})")
+            return
+        }
         val count = runCatching {
             val m = msgList.javaClass.methods.firstOrNull { it.name == "getCount" && it.parameterCount == 0 && it.returnType == Int::class.javaPrimitiveType }
             if (m != null) {
@@ -1759,6 +1759,7 @@ object MessengerAntiRecall {
             }
         }
         if (toWrite.isEmpty()) return
+        XposedBridge.log("$TAG: [msgr-ar] observer archiving ${toWrite.size}/$count row(s)")
         val ctx = resolveAppContext() ?: return
         recordIoExecutor.execute {
             runCatching {
@@ -1992,7 +1993,11 @@ object MessengerAntiRecall {
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 1_500L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 2_200L)
                 mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 3_500L)
-                XposedBridge.log("$TAG: [msgr-ar] pumped thread $threadId")
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] pumped thread $threadId " +
+                        "(e2ee=$isE2ee perThread=${perThreadTemplates.containsKey(threadId)} " +
+                        "e2eeTmpl=${threadSourceTemplateE2ee != null} openTmpl=${threadSourceTemplateOpen != null})"
+                )
 
                 mainHandler.postDelayed({ teardown() }, TimeUnit.SECONDS.toMillis(PUMP_TTL_SECONDS))
             }.onFailure { t ->
@@ -4489,56 +4494,5 @@ object MessengerAntiRecall {
             canvas.drawRoundRect(rect, radius, radius, strokePaint)
             param.result = null
         }
-    }
-
-    private val sdkJniHookInstalled = AtomicBoolean(false)
-    private val sdkJniLastTriggerMs = ConcurrentHashMap<Long, Long>()
-
-    private fun installMailboxSdkJniCaptureHooks(cl: ClassLoader) {
-        if (!sdkJniHookInstalled.compareAndSet(false, true)) return
-        val cls = XposedHelpers.findClassIfExists("com.facebook.sdk.mca.MailboxSDKJNI", cl) ?: run {
-            XposedBridge.log("$TAG: [msgr-ar] MailboxSDKJNI not found")
-            return
-        }
-        val dispatchHook = object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
-                if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
-                if (threadSourceTemplateArgs == null && threadSourceTemplateE2ee == null &&
-                    threadSourceTemplateOpen == null && perThreadTemplates.isEmpty()
-                ) return
-                val args = param.args ?: return
-                val now = System.currentTimeMillis()
-                for (i in 1 until args.size) {
-                    val v = args[i] ?: continue
-                    val tid = when (v) {
-                        is Long -> if (v in 100_000_000L..9_999_999_999_999_999L) v else 0L
-                        is String -> if (v.length in 9..16 && v.all { it in '0'..'9' }) v.toLongOrNull() ?: 0L else 0L
-                        else -> 0L
-                    }
-                    if (tid <= 0L) continue
-                    val prev = sdkJniLastTriggerMs[tid] ?: 0L
-                    if (now - prev >= 3_000L) {
-                        sdkJniLastTriggerMs[tid] = now
-                        pumpThread(tid)
-                    }
-                }
-            }
-        }
-        var hooked = 0
-        try {
-            for (m in cls.declaredMethods) {
-                if (!Modifier.isStatic(m.modifiers) || !m.name.startsWith("dispatch")) continue
-                val p = m.parameterTypes
-                if (p.size < 2 || p[0] != Int::class.javaPrimitiveType) continue
-                try {
-                    XposedBridge.hookMethod(m, dispatchHook)
-                    hooked++
-                } catch (_: Throwable) {
-                }
-            }
-        } catch (t: Throwable) {
-            XposedBridge.log("$TAG: [msgr-ar] MailboxSDKJNI hook error: $t")
-        }
-        XposedBridge.log("$TAG: [msgr-ar] hooked $hooked MailboxSDKJNI dispatch method(s) for proactive capture")
     }
 }
