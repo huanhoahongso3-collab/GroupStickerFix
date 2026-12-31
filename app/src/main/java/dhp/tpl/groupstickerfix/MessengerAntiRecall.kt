@@ -1990,12 +1990,10 @@ object MessengerAntiRecall {
                         val finalMsg = prepareRecalledMessage(msg, forceClone = true)
                         param.result = finalMsg
                         markRecalled(keys, finalMsg, markInstance = true)
-                        if (audioModel?.msgCls?.isInstance(finalMsg) == true || docModel?.msgCls?.isInstance(finalMsg) == true) {
-                            XposedBridge.log(
-                                "$TAG: [msgr-ar] recalled(A) ${finalMsg.javaClass.simpleName} " +
-                                    "poison=$hasPoison unsent=$rawUnsent del=$rawDeleted1/$rawDeleted2 key=$keyHit cloned=${finalMsg !== msg}"
-                            )
-                        }
+                        XposedBridge.log(
+                            "$TAG: [msgr-ar] recalled(A) ${finalMsg.javaClass.simpleName} k=${keys.firstOrNull()} " +
+                                "poison=$hasPoison unsent=$rawUnsent del=$rawDeleted1/$rawDeleted2 key=$keyHit cloned=${finalMsg !== msg}"
+                        )
                     }
                     return
                 }
@@ -2011,12 +2009,10 @@ object MessengerAntiRecall {
                     val finalMsg = prepareRecalledMessage(cached, forceClone = true)
                     param.result = finalMsg
                     markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
-                    if (audioModel?.msgCls?.isInstance(finalMsg) == true || docModel?.msgCls?.isInstance(finalMsg) == true) {
-                        XposedBridge.log(
-                            "$TAG: [msgr-ar] recalled(B-cache) ${finalMsg.javaClass.simpleName} " +
-                                "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== cached}"
-                        )
-                    }
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] recalled(B-cache) ${finalMsg.javaClass.simpleName} k=${keys.firstOrNull()} " +
+                            "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== cached}"
+                    )
                     return
                 }
 
@@ -2028,12 +2024,10 @@ object MessengerAntiRecall {
                         val finalMsg = prepareRecalledMessage(restored, forceClone = true)
                         param.result = finalMsg
                         markRecalled(keys, finalMsg, markInstance = (finalMsg !== restored))
-                        if (audioModel?.msgCls?.isInstance(finalMsg) == true || docModel?.msgCls?.isInstance(finalMsg) == true) {
-                            XposedBridge.log(
-                                "$TAG: [msgr-ar] recalled(B-disk) ${finalMsg.javaClass.simpleName} " +
-                                    "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== restored}"
-                            )
-                        }
+                        XposedBridge.log(
+                            "$TAG: [msgr-ar] recalled(B-disk) ${finalMsg.javaClass.simpleName} k=${keys.firstOrNull()} " +
+                                "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== restored}"
+                        )
                         return
                     }
                 }
@@ -2046,8 +2040,13 @@ object MessengerAntiRecall {
                         cacheLive(keys, rebuilt)
                         param.result = rebuilt
                         markRecalled(keys, rebuilt)
+                        return
                     }
                 }
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] recalled(B-MISS) ${msg.javaClass.simpleName} keys=${keys.joinToString(",")} " +
+                        "tomb=$isTombstone e2ee=$isE2eeUnsend poison=$hasPoison unsent=$rawUnsent del=$rawDeleted1/$rawDeleted2"
+                )
             } catch (_: Throwable) {
             } finally {
                 inHook.set(false)
