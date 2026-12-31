@@ -202,8 +202,10 @@ object MessengerAntiRecall {
     private const val PHOTO_TEMPLATE_FILE = "photo_template.json"
     private const val CHILD_RESULT_SET_UTILS = "com.facebook.messenger.orca.ChildResultSetUtils"
     private const val CQL_RESULT_SET_IMPL = "com.facebook.msys.mci.CQLResultSetImpl"
+    private const val JQL_RESULT_SET_CLS = "com.facebook.msys.mci.JQLResultSet"
     private const val COLD_ATTACH_METHOD_NAME = "getOrcaTempMessageAttachmentListFromOrcaTempMessageListNative"
     private val photoTemplateSaved = AtomicBoolean(false)
+    @Volatile private var coldAttachWrapperMethod: Method? = null
     @Volatile private var coldAttachMethod: Method? = null
     @Volatile private var cqlGetCountMethod: Method? = null
     @Volatile private var cqlGetStringMethod: Method? = null
@@ -1619,6 +1621,24 @@ object MessengerAntiRecall {
             XposedBridge.log(
                 "$TAG: [msgr-ar] thread source resolved (${srcCls.name}, add=${addObs.name}, rm=${removeObs.name}, fetch=${reqFetch.name})"
             )
+            // Also resolve ChildResultSetUtils attachment wrapper via pure DexKit (works on JQLResultSet & CQLResultSetImpl)
+            runCatching {
+                val wrap = Resolver.resolve(lp, modulePath, 1, "msgr_ar_cold_attach_v1") { bridge ->
+                    bridge.findMethod(
+                        FindMethod.create().matcher(
+                            MethodMatcher.create()
+                                .declaredClass(CHILD_RESULT_SET_UTILS)
+                                .paramCount(2)
+                                .addInvoke {
+                                    declaredClass(CHILD_RESULT_SET_UTILS)
+                                    name(COLD_ATTACH_METHOD_NAME)
+                                }
+                        )
+                    ).firstOrNull()?.let { listOf(it) }
+                }?.firstOrNull()?.apply { runCatching { isAccessible = true } }
+                coldAttachWrapperMethod = wrap
+                XposedBridge.log("$TAG: [msgr-ar] cold-start attach wrapper -> ${wrap?.name ?: "NULL"}")
+            }
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [msgr-ar] installThreadSourcePumpHooks failed: $t")
         }
@@ -2777,6 +2797,7 @@ object MessengerAntiRecall {
 
     private fun findCqlResultSet(obj: Any): Any? {
         var c: Class<*>? = obj.javaClass
+        var namedFallback: Any? = null
         while (c != null && c != Any::class.java) {
             for (f in c.declaredFields) {
                 if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
@@ -2784,11 +2805,13 @@ object MessengerAntiRecall {
                     f.isAccessible = true
                     f.get(obj)
                 }.getOrNull() ?: continue
-                if (v.javaClass.name == CQL_RESULT_SET_IMPL) return v
+                val vn = v.javaClass.name
+                if (vn == CQL_RESULT_SET_IMPL || vn == JQL_RESULT_SET_CLS) return v
+                if (f.name == "mResultSet" && namedFallback == null) namedFallback = v
             }
             c = c.superclass
         }
-        return null
+        return namedFallback
     }
 
     private fun ensureColdAttachMethods(cl: ClassLoader): Triple<Method, Method, Method>? {
@@ -2870,11 +2893,39 @@ object MessengerAntiRecall {
         }
 
         val cl = msgList.javaClass.classLoader ?: return false
-        val (attM, cntM, strM) = ensureColdAttachMethods(cl) ?: return false
-        val msgRs = findCqlResultSet(msgList) ?: return false
-        val attRs = runCatching { attM.invoke(null, msgRs, row) }.getOrNull() ?: return false
+        val primaryKey = keys.first()
+        val msgRs = findCqlResultSet(msgList)
+        val attRs: Any = run {
+            val wrap = coldAttachWrapperMethod
+            val fromWrap = if (wrap != null) {
+                val w = runCatching { wrap.invoke(null, msgList, row) }.getOrNull()
+                if (w != null) findCqlResultSet(w) ?: w else null
+            } else null
+            if (fromWrap != null) {
+                fromWrap
+            } else if (msgRs != null && msgRs.javaClass.name == CQL_RESULT_SET_IMPL) {
+                val attM = ensureColdAttachMethods(cl)?.first ?: return false
+                runCatching { attM.invoke(null, msgRs, row) }.getOrNull() ?: return false
+            } else {
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] cold-start attach skip k=$primaryKey reason=noAttRs msgRs=${msgRs?.javaClass?.simpleName ?: "null"} wrap=${wrap?.name ?: "null"}"
+                )
+                return false
+            }
+        }
+        val cntM = runCatching { attRs.javaClass.getMethod("getCount") }.getOrNull() ?: return false
+        val strM = runCatching {
+            attRs.javaClass.getMethod("getString", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        }.getOrNull() ?: return false
         val attCount = runCatching { cntM.invoke(attRs) as? Int }.getOrNull() ?: return false
-        if (attCount <= 0) return false
+        if (attCount <= 0) {
+            XposedBridge.log("$TAG: [msgr-ar] cold-start attach skip k=$primaryKey reason=zeroCount rs=${attRs.javaClass.simpleName}")
+            return false
+        }
+        val colLimit = runCatching {
+            val f = attRs.javaClass.getDeclaredField("mColumnCount").apply { isAccessible = true }
+            (f.getShort(attRs)).toInt().coerceIn(1, 128)
+        }.getOrDefault(120)
 
         val templateFile = File(File(ctx.filesDir, VAULT_DIR), PHOTO_TEMPLATE_FILE)
         val templateObj = if (templateFile.isFile) runCatching { JSONObject(templateFile.readText(Charsets.UTF_8)) }.getOrNull() else null
@@ -2886,7 +2937,6 @@ object MessengerAntiRecall {
 
         val allUris = LinkedHashSet<String>()
         val itemsArr = JSONArray()
-        val primaryKey = keys.first()
 
         for (aRow in 0 until attCount) {
             var fullUri: String? = null
@@ -2895,7 +2945,7 @@ object MessengerAntiRecall {
             val rowUris = LinkedHashSet<String>()
             var skipNonPhoto = false
 
-            for (col in 0 until 120) {
+            for (col in 0 until colLimit) {
                 val s = try {
                     strM.invoke(attRs, aRow, col) as? String
                 } catch (e: java.lang.reflect.InvocationTargetException) {
