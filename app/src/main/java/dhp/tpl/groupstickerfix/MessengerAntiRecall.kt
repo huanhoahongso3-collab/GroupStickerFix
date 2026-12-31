@@ -139,12 +139,19 @@ object MessengerAntiRecall {
         override fun initialValue(): ArrayDeque<BorderRenderFrame> = ArrayDeque()
     }
 
-    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "gsf-anti-recall-io").apply { isDaemon = true }
+    private val ioExecutor = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "gsf-anti-recall-io").apply {
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY - 1
+        }
     }
     private val recordIoExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "gsf-ar-rec-io").apply { isDaemon = true }
+        Thread(r, "gsf-ar-rec-io").apply {
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY
+        }
     }
+    private val vaultKeyTypes = ConcurrentHashMap<String, String>()
     private val pumpExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "gsf-anti-recall-pump").apply { isDaemon = true }
     }
@@ -1679,7 +1686,9 @@ object MessengerAntiRecall {
             runCatching {
                 val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR).apply { mkdirs() }
                 for ((keys, text) in toWrite) {
-                    if (keys.any { File(recDir, "${hashKey(it)}.json").exists() }) continue
+                    val hashes = keys.map { hashKey(it) }
+                    if (hashes.any { vaultKeyTypes.containsKey(it) }) continue
+                    if (hashes.any { File(recDir, "$it.json").exists() }) continue
                     val obj = JSONObject().apply {
                         put("type", TYPE_TEXT)
                         put("ver", appVersionCode)
@@ -1688,8 +1697,9 @@ object MessengerAntiRecall {
                         put("source", "pump")
                     }
                     val bytes = obj.toString().toByteArray(Charsets.UTF_8)
-                    for (k in keys) {
-                        File(recDir, "${hashKey(k)}.json").writeBytes(bytes)
+                    for (h in hashes) {
+                        File(recDir, "$h.json").writeBytes(bytes)
+                        vaultKeyTypes[h] = TYPE_TEXT
                     }
                 }
             }
@@ -2205,19 +2215,26 @@ object MessengerAntiRecall {
             return
         }
         val root = File(ctx.filesDir, VAULT_DIR)
-        val recDir = File(root, RECORDS_DIR).apply { mkdirs() }
-        val isText = record.json.optString("type") == TYPE_TEXT
+        val recDir = File(root, RECORDS_DIR)
+        val recType = record.json.optString("type")
+        val isText = recType == TYPE_TEXT
         val writeRecord: () -> Unit = {
+            recDir.mkdirs()
             val bytes = record.json.toString().toByteArray(Charsets.UTF_8)
             for (k in keys) {
-                val target = File(recDir, "${hashKey(k)}.json")
-                if (isText && target.exists()) {
+                val h = hashKey(k)
+                val cachedType = vaultKeyTypes[h]
+                if (isText && cachedType != null && cachedType in RICHER_RECORD_TYPES) continue
+                val target = File(recDir, "$h.json")
+                if (isText && cachedType == null && target.exists()) {
                     val existingType = runCatching {
                         JSONObject(target.readText(Charsets.UTF_8)).optString("type")
                     }.getOrDefault("")
+                    vaultKeyTypes[h] = existingType
                     if (existingType in RICHER_RECORD_TYPES) continue
                 }
                 target.writeBytes(bytes)
+                vaultKeyTypes[h] = recType
             }
         }
         // Phase 1: write JSON record on dedicated fast recordIoExecutor so it neither blocks UI/adapter nor waits on slow media mirroring
