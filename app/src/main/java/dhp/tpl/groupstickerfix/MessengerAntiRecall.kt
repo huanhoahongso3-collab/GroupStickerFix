@@ -139,16 +139,16 @@ object MessengerAntiRecall {
         override fun initialValue(): ArrayDeque<BorderRenderFrame> = ArrayDeque()
     }
 
-    private val ioExecutor = Executors.newFixedThreadPool(4) { r ->
+    private val ioExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "gsf-anti-recall-io").apply {
             isDaemon = true
-            priority = Thread.MAX_PRIORITY - 1
+            priority = Thread.NORM_PRIORITY
         }
     }
     private val recordIoExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gsf-ar-rec-io").apply {
             isDaemon = true
-            priority = Thread.MAX_PRIORITY
+            priority = Thread.NORM_PRIORITY
         }
     }
     private val vaultKeyTypes = ConcurrentHashMap<String, String>()
@@ -2275,11 +2275,11 @@ object MessengerAntiRecall {
                         mediaMap.put(uriStr, mirroredName)
                     }
                 }
-                // Phase 2: update record with mirrored media / TAM mappings
+                // Phase 2: update record with mirrored media / TAM mappings on recordIoExecutor (single writer)
                 if (mediaMap.length() > 0 || tamMap.length() > 0) {
                     if (mediaMap.length() > 0) record.json.put("media", mediaMap)
                     if (tamMap.length() > 0) record.json.put("tam", tamMap)
-                    writeRecord()
+                    recordIoExecutor.execute { runCatching { writeRecord() } }
                 }
                 schedulePrune(root)
             }
