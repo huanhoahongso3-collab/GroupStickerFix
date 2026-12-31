@@ -183,6 +183,8 @@ object MessengerAntiRecall {
     @Volatile private var threadSourceRequestFetch: Method? = null
     @Volatile private var threadSourceObserverIface: Class<*>? = null
     @Volatile private var threadSourceTemplateArgs: Array<Any?>? = null
+    @Volatile private var lastAdapterMethod: Method? = null
+    @Volatile private var lastAdapterArgs: Array<Any?>? = null
     @Volatile private var threadSourceTemplateE2ee: Array<Any?>? = null
     @Volatile private var threadSourceTemplateOpen: Array<Any?>? = null
     private const val E2EE_THREAD_ID_CUTOFF = 1_000_000_000_000L
@@ -1703,21 +1705,21 @@ object MessengerAntiRecall {
     private fun archiveFromObserverCallback(args: Array<out Any?>?) {
         if (args.isNullOrEmpty()) return
         val msgListCls = id1Method?.declaringClass ?: textMethod?.declaringClass ?: return
-        fun findMsgList(obj: Any?, depth: Int, seen: MutableSet<Any>): Any? {
+        fun findInstanceOf(targetCls: Class<*>, obj: Any?, depth: Int, seen: MutableSet<Any>): Any? {
             if (obj == null || depth > 5) return null
             if (!seen.add(obj)) return null
-            if (msgListCls.isInstance(obj)) return obj
+            if (targetCls.isInstance(obj)) return obj
             if (obj is Iterable<*>) {
                 var i = 0
                 for (el in obj) {
                     if (i++ >= 16) break
-                    findMsgList(el, depth + 1, seen)?.let { return it }
+                    findInstanceOf(targetCls, el, depth + 1, seen)?.let { return it }
                 }
                 return null
             }
             if (obj is Array<*>) {
                 for (i in 0 until minOf(obj.size, 16)) {
-                    findMsgList(obj[i], depth + 1, seen)?.let { return it }
+                    findInstanceOf(targetCls, obj[i], depth + 1, seen)?.let { return it }
                 }
                 return null
             }
@@ -1733,14 +1735,14 @@ object MessengerAntiRecall {
                         f.isAccessible = true
                         f.get(obj)
                     }.getOrNull() ?: continue
-                    findMsgList(v, depth + 1, seen)?.let { return it }
+                    findInstanceOf(targetCls, v, depth + 1, seen)?.let { return it }
                 }
                 c = c.superclass
             }
             return null
         }
         val seen = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
-        val msgList = args.firstNotNullOfOrNull { findMsgList(it, 0, seen) } ?: run {
+        val msgList = args.firstNotNullOfOrNull { findInstanceOf(msgListCls, it, 0, seen) } ?: run {
             XposedBridge.log("$TAG: [msgr-ar] observer callback had no msgList (args=${args.joinToString { it?.javaClass?.simpleName ?: "null" }})")
             return
         }
@@ -1760,6 +1762,34 @@ object MessengerAntiRecall {
         val rows = LinkedHashSet<Int>()
         for (i in 0 until minOf(8, count)) rows.add(i)
         for (i in (count - 8).coerceAtLeast(0) until count) rows.add(i)
+
+        val adapterM = lastAdapterMethod
+        val adapterTmpl = lastAdapterArgs
+        if (adapterM != null && adapterTmpl != null && adapterTmpl.size >= 8) {
+            val callArgs = adapterTmpl.clone()
+            callArgs[0] = msgList
+            val pTypes = adapterM.parameterTypes
+            for (i in 1..6) {
+                if (i >= pTypes.size) break
+                val pt = pTypes[i]
+                if (pt.isPrimitive || pt == String::class.java || pt.name == CAPABILITIES) continue
+                val argSeen = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+                val fresh = args.firstNotNullOfOrNull { findInstanceOf(pt, it, 0, argSeen) }
+                if (fresh != null) callArgs[i] = fresh
+            }
+            var adapted = 0
+            for (row in rows) {
+                runCatching {
+                    if (isUnsentIfaceMethod?.invoke(msgList, row) as? Boolean == true) return@runCatching
+                    callArgs[7] = row
+                    adapterM.invoke(null, *callArgs)
+                    adapted++
+                }
+            }
+            if (adapted > 0) {
+                XposedBridge.log("$TAG: [msgr-ar] observer adapted $adapted/$count row(s)")
+            }
+        }
 
         val toWrite = ArrayList<Pair<List<String>, String>>()
         for (row in rows) {
@@ -2061,6 +2091,12 @@ object MessengerAntiRecall {
             val msg = param.result ?: return
             val msgList = param.args.getOrNull(0) ?: return
             val row = param.args.getOrNull(7) as? Int ?: return
+            if (lastAdapterMethod == null) {
+                lastAdapterMethod = (param.method as? Method)?.apply { runCatching { isAccessible = true } }
+            }
+            if (lastAdapterArgs == null && param.args != null && param.args.size >= 8) {
+                lastAdapterArgs = param.args.clone()
+            }
             inHook.set(true)
             try {
                 val keys = extractRowKeys(msgList, row, msg)
