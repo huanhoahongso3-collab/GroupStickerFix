@@ -199,6 +199,14 @@ object MessengerAntiRecall {
     @Volatile private var lastFbUserSession: Any? = null
     private val lastThreadKeyById = ConcurrentHashMap<Long, Any>()
     private const val PUMP_TEMPLATE_FILE = "pump_template.json"
+    private const val PHOTO_TEMPLATE_FILE = "photo_template.json"
+    private const val CHILD_RESULT_SET_UTILS = "com.facebook.messenger.orca.ChildResultSetUtils"
+    private const val CQL_RESULT_SET_IMPL = "com.facebook.msys.mci.CQLResultSetImpl"
+    private const val COLD_ATTACH_METHOD_NAME = "getOrcaTempMessageAttachmentListFromOrcaTempMessageListNative"
+    private val photoTemplateSaved = AtomicBoolean(false)
+    @Volatile private var coldAttachMethod: Method? = null
+    @Volatile private var cqlGetCountMethod: Method? = null
+    @Volatile private var cqlGetStringMethod: Method? = null
     private val pumpBgExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gsf-ar-pump-bg").apply {
             isDaemon = true
@@ -1981,9 +1989,21 @@ object MessengerAntiRecall {
                 XposedBridge.log("$TAG: [msgr-ar] observer adapted $adapted/$count row(s)")
             }
         } else {
+            val ctx = resolveAppContext()
+            var coldPhotos = 0
+            if (ctx != null) {
+                for (row in rows) {
+                    runCatching {
+                        if (isRowRecalledOrDeleted(row)) return@runCatching
+                        if (extractColdStartPhotosFromRow(ctx, msgList, row)) {
+                            coldPhotos++
+                        }
+                    }
+                }
+            }
             XposedBridge.log(
                 "$TAG: [msgr-ar] cold-start observer (no adapterArgs yet) msgList=${msgList.javaClass.simpleName} count=$count " +
-                    "args=${args.joinToString { it?.javaClass?.simpleName ?: "null" }}"
+                    "coldPhotos=$coldPhotos args=${args.joinToString { it?.javaClass?.simpleName ?: "null" }}"
             )
         }
 
@@ -2755,6 +2775,221 @@ object MessengerAntiRecall {
 
     @Volatile private var cachedTamPrefName: String? = null
 
+    private fun findCqlResultSet(obj: Any): Any? {
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                val v = runCatching {
+                    f.isAccessible = true
+                    f.get(obj)
+                }.getOrNull() ?: continue
+                if (v.javaClass.name == CQL_RESULT_SET_IMPL) return v
+            }
+            c = c.superclass
+        }
+        return null
+    }
+
+    private fun ensureColdAttachMethods(cl: ClassLoader): Triple<Method, Method, Method>? {
+        val m1 = coldAttachMethod
+        val m2 = cqlGetCountMethod
+        val m3 = cqlGetStringMethod
+        if (m1 != null && m2 != null && m3 != null) return Triple(m1, m2, m3)
+        return runCatching {
+            val cqlCls = cl.loadClass(CQL_RESULT_SET_IMPL)
+            val utilsCls = cl.loadClass(CHILD_RESULT_SET_UTILS)
+            val attM = utilsCls.getDeclaredMethod(COLD_ATTACH_METHOD_NAME, cqlCls, Int::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+            val cntM = cqlCls.getMethod("getCount").apply { isAccessible = true }
+            val strM = cqlCls.getMethod("getString", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+            coldAttachMethod = attM
+            cqlGetCountMethod = cntM
+            cqlGetStringMethod = strM
+            Triple(attM, cntM, strM)
+        }.onFailure { t ->
+            XposedBridge.log("$TAG: [msgr-ar] cold-start attach resolver failed: $t")
+        }.getOrNull()
+    }
+
+    private fun persistPhotoTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
+        if (photoTemplateSaved.get()) return
+        val items = json.optJSONArray("items") ?: return
+        if (items.length() == 0) return
+        val b64 = items.optString(0).takeIf { it.isNotEmpty() } ?: return
+        val raw = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
+        val ascii = raw.replace(0.toByte()).decodeToString()
+        if (!ascii.contains("tam-photo:") || !ascii.contains("tam-thumbnail:") || ascii.contains("file://")) return
+        if (!photoTemplateSaved.compareAndSet(false, true)) return
+        val payload = JSONObject().apply {
+            put("ver", appVersionCode)
+            put("item", b64)
+            if (!msgId.isNullOrEmpty()) put("msgId", msgId)
+        }.toString()
+        recordIoExecutor.execute {
+            runCatching {
+                val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
+                val target = File(root, PHOTO_TEMPLATE_FILE)
+                val tmp = File(root, "$PHOTO_TEMPLATE_FILE.tmp")
+                tmp.writeText(payload, Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    private fun ByteArray.replace(target: Byte): ByteArray {
+        val out = ByteArray(size)
+        var j = 0
+        for (b in this) {
+            if (b != target) out[j++] = b
+        }
+        return out.copyOf(j)
+    }
+
+    private fun extractColdStartPhotosFromRow(ctx: Context, msgList: Any, row: Int): Boolean {
+        if (runCatching { hasAttachmentsMethod?.invoke(msgList, row) as? Boolean }.getOrNull() != true) {
+            return false
+        }
+        val keys = extractRowKeys(msgList, row, msg = null)
+        if (keys.isEmpty()) return false
+        val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+        for (k in keys) {
+            val h = hashKey(k)
+            val ct = vaultKeyTypes[h]
+            if (ct != null && ct in RICHER_RECORD_TYPES) return false
+            val rf = File(recDir, "$h.json")
+            if (rf.isFile && rf.length() > 500L) {
+                val existingType = runCatching { JSONObject(rf.readText(Charsets.UTF_8)).optString("type") }.getOrDefault("")
+                if (existingType.isNotEmpty()) vaultKeyTypes[h] = existingType
+                if (existingType in RICHER_RECORD_TYPES) return false
+            }
+        }
+
+        val cl = msgList.javaClass.classLoader ?: return false
+        val (attM, cntM, strM) = ensureColdAttachMethods(cl) ?: return false
+        val msgRs = findCqlResultSet(msgList) ?: return false
+        val attRs = runCatching { attM.invoke(null, msgRs, row) }.getOrNull() ?: return false
+        val attCount = runCatching { cntM.invoke(attRs) as? Int }.getOrNull() ?: return false
+        if (attCount <= 0) return false
+
+        val templateFile = File(File(ctx.filesDir, VAULT_DIR), PHOTO_TEMPLATE_FILE)
+        val templateObj = if (templateFile.isFile) runCatching { JSONObject(templateFile.readText(Charsets.UTF_8)) }.getOrNull() else null
+        val canBuildPhoto = templateObj != null &&
+            templateObj.optLong("ver", -1L) == appVersionCode &&
+            templateObj.optString("item").isNotEmpty()
+        val templateB64 = templateObj?.optString("item").orEmpty()
+        val templateMsgId = templateObj?.optString("msgId").orEmpty()
+
+        val allUris = LinkedHashSet<String>()
+        val itemsArr = JSONArray()
+        val primaryKey = keys.first()
+
+        for (aRow in 0 until attCount) {
+            var fullUri: String? = null
+            var thumbUri: String? = null
+            var mime: String? = null
+            val rowUris = LinkedHashSet<String>()
+            var skipNonPhoto = false
+
+            for (col in 0 until 120) {
+                val s = try {
+                    strM.invoke(attRs, aRow, col) as? String
+                } catch (e: java.lang.reflect.InvocationTargetException) {
+                    val cause = e.cause
+                    if (cause is IndexOutOfBoundsException || cause is ArrayIndexOutOfBoundsException) break
+                    null
+                } catch (_: IndexOutOfBoundsException) {
+                    break
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                if (s.startsWith("video/") || s.startsWith("audio/")) {
+                    skipNonPhoto = true
+                } else if (s.startsWith("image/") && mime == null) {
+                    mime = s
+                } else if (s.startsWith("msys://") && s.contains(".tam-attachment/")) {
+                    rowUris.add(s)
+                    val pathPart = s.substringAfter(".tam-attachment/").substringBefore('?')
+                    val segs = pathPart.split('/').size
+                    if (segs == 2 && fullUri == null) {
+                        fullUri = s
+                    } else if (segs == 3 && thumbUri == null) {
+                        thumbUri = s
+                    }
+                }
+            }
+            if (rowUris.isEmpty() || (skipNonPhoto && mime == null)) continue
+            allUris.addAll(rowUris)
+
+            if (canBuildPhoto) {
+                val photoItem = unmarshalParcelableBase64(templateB64, PHOTO_CLS, cl)
+                if (photoItem != null) {
+                    val chosenFull = fullUri ?: thumbUri ?: rowUris.first()
+                    val chosenThumb = thumbUri ?: fullUri ?: chosenFull
+                    for (f in photoItem.javaClass.declaredFields) {
+                        if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                        runCatching {
+                            f.isAccessible = true
+                            when (val v = f.get(photoItem)) {
+                                is String -> when {
+                                    v.startsWith("tam-photo:") -> f.set(photoItem, "tam-photo:$primaryKey:$aRow")
+                                    v.startsWith("tam-thumbnail:") -> f.set(photoItem, "tam-thumbnail:$primaryKey:$aRow")
+                                    v.startsWith("msys://") || v.startsWith("file://") || v.startsWith("https://") || v.startsWith("http://") -> {
+                                        val isTwoUuid = v.contains(".tam-attachment/") &&
+                                            v.substringAfter(".tam-attachment/").substringBefore('?').split('/').size == 3
+                                        f.set(photoItem, if (isTwoUuid) chosenThumb else chosenFull)
+                                    }
+                                    v.startsWith("image/") -> f.set(photoItem, mime ?: "image/jpeg")
+                                    templateMsgId.length >= 4 && v == templateMsgId -> f.set(photoItem, primaryKey)
+                                    v.startsWith("$") && v.length in 32..40 -> f.set(photoItem, java.util.UUID.randomUUID().toString())
+                                }
+                                is Uri -> {
+                                    val vs = v.toString()
+                                    if (vs.startsWith("msys://") || vs.startsWith("file://") || vs.startsWith("https://") || vs.startsWith("http://")) {
+                                        val isTwoUuid = vs.contains(".tam-attachment/") &&
+                                            vs.substringAfter(".tam-attachment/").substringBefore('?').split('/').size == 3
+                                        f.set(photoItem, Uri.parse(if (isTwoUuid) chosenThumb else chosenFull))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    marshalParcelableBase64(photoItem)?.let(itemsArr::put)
+                }
+            }
+        }
+
+        if (allUris.isEmpty()) return false
+        if (itemsArr.length() == 0) {
+            // No photo template yet: still kick off TAM mirroring + 1-UUID backfill for every URI!
+            val dummyJson = JSONObject().apply {
+                put("ver", appVersionCode)
+                put("ts", System.currentTimeMillis())
+                put("type", TYPE_OTHER)
+            }
+            archiveSnapshotAsync(ctx, MemorySnapshot(dummyJson, emptyList(), allUris.toList()), keys, saveRecord = false)
+            XposedBridge.log("$TAG: [msgr-ar] cold-start mirrored ${allUris.size} URI(s) k=$primaryKey (no photo_template yet)")
+            return true
+        }
+
+        val json = JSONObject().apply {
+            put("ver", appVersionCode)
+            put("ts", System.currentTimeMillis())
+            put("type", TYPE_PHOTO)
+            put("items", itemsArr)
+            put("summary", "[Photo x${itemsArr.length()}]")
+        }
+        archiveSnapshotAsync(ctx, MemorySnapshot(json, emptyList(), allUris.toList()), keys)
+        XposedBridge.log(
+            "$TAG: [msgr-ar] cold-start archived PHOTO k=$primaryKey items=${itemsArr.length()} uris=${allUris.size}"
+        )
+        return true
+    }
+
     private fun archiveMessageAsync(ctx: Context, msg: Any, keys: List<String>) {
         if (keys.isEmpty()) return
         val snapRes = runCatching { buildSnapshotInMemory(msg) }
@@ -2771,6 +3006,18 @@ object MessengerAntiRecall {
             XposedBridge.log("$TAG: [msgr-ar] buildSnapshotInMemory null for ${msg.javaClass.name} keys=${keys.firstOrNull()} ($detail)")
             return
         }
+        if (record.json.optString("type") == TYPE_PHOTO) {
+            persistPhotoTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
+        }
+        archiveSnapshotAsync(ctx, record, keys)
+    }
+
+    private fun archiveSnapshotAsync(
+        ctx: Context,
+        record: MemorySnapshot,
+        keys: List<String>,
+        saveRecord: Boolean = true,
+    ) {
         val root = File(ctx.filesDir, VAULT_DIR)
         val recDir = File(root, RECORDS_DIR)
         val mediaDir = File(root, MEDIA_DIR)
@@ -2837,7 +3084,7 @@ object MessengerAntiRecall {
             }
         }
         val scheduleMediaFlush: () -> Unit = {
-            if (flushQueued.compareAndSet(false, true)) {
+            if (saveRecord && flushQueued.compareAndSet(false, true)) {
                 recordIoExecutor.execute {
                     flushQueued.set(false)
                     runCatching { writeRecord(true) }
@@ -2846,7 +3093,9 @@ object MessengerAntiRecall {
         }
 
         // Phase 1: write JSON record immediately on dedicated single-writer recordIoExecutor
-        recordIoExecutor.execute { runCatching { writeRecord(false) } }
+        if (saveRecord) {
+            recordIoExecutor.execute { runCatching { writeRecord(false) } }
+        }
 
         val hasMedia = record.localPaths.isNotEmpty() || record.downloadUris.isNotEmpty()
         if (!hasMedia) {
