@@ -1763,6 +1763,15 @@ object MessengerAntiRecall {
         for (i in 0 until minOf(8, count)) rows.add(i)
         for (i in (count - 8).coerceAtLeast(0) until count) rows.add(i)
 
+        val isRowRecalledOrDeleted: (Int) -> Boolean = { row ->
+            val u = runCatching { isUnsentIfaceMethod?.invoke(msgList, row) as? Boolean }.getOrNull() == true
+            val cType = runCatching { contentTypeMethod?.invoke(msgList, row) as? Int }.getOrNull()
+            val cSubType = runCatching { contentSubtypeMethod?.invoke(msgList, row) as? Int }.getOrNull()
+            val d1 = runCatching { deletedBool1Method?.invoke(msgList, row) as? Boolean }.getOrNull() == true
+            val d2 = runCatching { deletedBool2Method?.invoke(msgList, row) as? Boolean }.getOrNull() == true
+            u || (cType == 5 && cSubType == 1) || d1 || d2
+        }
+
         val adapterM = lastAdapterMethod
         val adapterTmpl = lastAdapterArgs
         if (adapterM != null && adapterTmpl != null && adapterTmpl.size >= 8) {
@@ -1780,7 +1789,7 @@ object MessengerAntiRecall {
             var adapted = 0
             for (row in rows) {
                 runCatching {
-                    if (isUnsentIfaceMethod?.invoke(msgList, row) as? Boolean == true) return@runCatching
+                    if (isRowRecalledOrDeleted(row)) return@runCatching
                     callArgs[7] = row
                     adapterM.invoke(null, *callArgs)
                     adapted++
@@ -1794,8 +1803,9 @@ object MessengerAntiRecall {
         val toWrite = ArrayList<Pair<List<String>, String>>()
         for (row in rows) {
             runCatching {
-                if (isUnsentIfaceMethod?.invoke(msgList, row) as? Boolean == true) return@runCatching
+                if (isRowRecalledOrDeleted(row)) return@runCatching
                 val text = (textMethod?.invoke(msgList, row) as? String)?.takeIf { it.isNotEmpty() } ?: return@runCatching
+                if (isPlaceholderTombstoneText(text)) return@runCatching
                 val keys = extractRowKeys(msgList, row, msg = null)
                 if (keys.isEmpty()) return@runCatching
                 for (k in keys) {
@@ -2124,11 +2134,8 @@ object MessengerAntiRecall {
                             archiveMessageAsync(ctx, msg, keys)
                         }
                     } else {
-                        resolveAppContext()?.let { ctx ->
-                            archiveMessageAsync(ctx, msg, keys)
-                        }
                         restoreMirroredMediaIfNeeded(keys)
-                        val finalMsg = prepareRecalledMessage(msg, forceClone = true)
+                        val finalMsg = prepareRecalledMessage(msg, forceClone = true, keys = keys)
                         param.result = finalMsg
                         markRecalled(keys, finalMsg, markInstance = true)
                         XposedBridge.log(
@@ -2143,11 +2150,8 @@ object MessengerAntiRecall {
                 recalledKeys.addAll(keys)
                 val cached = keys.firstNotNullOfOrNull { liveCache[it] }
                 if (cached != null) {
-                    resolveAppContext()?.let { ctx ->
-                        archiveMessageAsync(ctx, cached, keys)
-                    }
                     restoreMirroredMediaIfNeeded(keys)
-                    val finalMsg = prepareRecalledMessage(cached, forceClone = true)
+                    val finalMsg = prepareRecalledMessage(cached, forceClone = true, keys = keys)
                     param.result = finalMsg
                     markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
                     XposedBridge.log(
@@ -2162,7 +2166,7 @@ object MessengerAntiRecall {
                     val restored = restoreFromDiskVault(ctx, msg, keys)
                     if (restored != null) {
                         cacheLive(keys, restored)
-                        val finalMsg = prepareRecalledMessage(restored, forceClone = true)
+                        val finalMsg = prepareRecalledMessage(restored, forceClone = true, keys = keys)
                         param.result = finalMsg
                         markRecalled(keys, finalMsg, markInstance = (finalMsg !== restored))
                         XposedBridge.log(
@@ -2267,7 +2271,65 @@ object MessengerAntiRecall {
         return runCatching { textMsgBoolField?.getBoolean(msg) == true }.getOrDefault(false)
     }
 
-    private fun promoteThumbnailToFullRes(msg: Any) {
+    private val tombstoneTextRegex = Regex(
+        "(deleted|unsent|removed)\\s+(a|an|this)\\s+(message|photo|video|voice message|attachment|sticker)|đã\\s+(gỡ|xóa|xoá|thu hồi)\\s+(một\\s+)?(tin nhắn|ảnh|hình ảnh|video|tệp|nhãn dán)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isPlaceholderTombstoneText(s: String?): Boolean {
+        if (s.isNullOrBlank()) return false
+        val t = s.trim()
+        if (t.length > 140) return false
+        if (t.startsWith("[Recalled]", ignoreCase = true) || t.startsWith("[Đã thu hồi]", ignoreCase = true)) {
+            return true
+        }
+        return tombstoneTextRegex.containsMatchIn(t)
+    }
+
+    private fun resolveLocalUriForPhoto(ctx: Context?, keys: List<String>, rawUri: String): String? {
+        if (rawUri.startsWith("file://")) {
+            val p = extractLocalFilePath(rawUri)
+            if (p != null && File(p).let { it.isFile && it.length() > 0L }) return rawUri
+        }
+        if (ctx == null) return null
+        val mediaDir = File(File(ctx.filesDir, VAULT_DIR), MEDIA_DIR)
+        // 1) Fast path: check TAM mapping -> prefer mirrored vault copy if present, else bank file
+        if (rawUri.startsWith("msys://")) {
+            val tam = resolveTamMapping(ctx, rawUri)
+            if (tam != null) {
+                val safeName = File(tam.localPath).name.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(48)
+                val vaultFile = File(mediaDir, "${hashKey(tam.localPath).take(24)}_$safeName")
+                if (vaultFile.isFile && vaultFile.length() > 0L) {
+                    return Uri.fromFile(vaultFile).toString()
+                }
+                val bankFile = File(tam.localPath)
+                if (bankFile.isFile && bankFile.length() > 0L) {
+                    return Uri.fromFile(bankFile).toString()
+                }
+            }
+        }
+        // 2) Fallback: check vault record JSON for this message's keys
+        if (keys.isNotEmpty()) {
+            val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+            for (k in keys) {
+                val rf = File(recDir, "${hashKey(k)}.json")
+                if (!rf.isFile) continue
+                val mediaMap = runCatching { JSONObject(rf.readText(Charsets.UTF_8)).optJSONObject("media") }.getOrNull() ?: continue
+                val fileName = mediaMap.optString(rawUri).takeIf { it.isNotEmpty() }
+                    ?: run {
+                        val it = mediaMap.keys()
+                        if (it.hasNext()) mediaMap.optString(it.next()) else ""
+                    }
+                if (fileName.isNotEmpty()) {
+                    val vf = File(mediaDir, fileName)
+                    if (vf.isFile && vf.length() > 0L) return Uri.fromFile(vf).toString()
+                }
+            }
+        }
+        return null
+    }
+
+    private fun promoteThumbnailToFullRes(msg: Any, keys: List<String> = emptyList()) {
         if (photoModel?.msgCls?.isInstance(msg) != true) return
         val list = runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull() ?: return
         val ctx = resolveAppContext()
@@ -2300,28 +2362,36 @@ object MessengerAntiRecall {
                     val thumbKey = thumbKeyField.get(item) as? String
                     if (!thumbKey.isNullOrEmpty()) fullKeyField.set(item, thumbKey)
                 }
-                if (strUriFields.size >= 2) {
-                    val preferred = strUriFields.firstOrNull { (_, u) ->
-                        u.startsWith("file://") && extractLocalFilePath(u)?.let { File(it).let { f -> f.isFile && f.length() > 0L } } == true
-                    }?.second ?: strUriFields.firstOrNull { (_, u) ->
-                        ctx != null && resolveTamMapping(ctx, u) != null
-                    }?.second
-                    if (preferred != null) {
-                        for ((f, v) in strUriFields) {
-                            if (v != preferred) f.set(item, preferred)
+                // Resolve ANY local file:// URI (even when there is only 1 URI field, and even for B-cache msys:// URIs!)
+                val preferredStr = strUriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u) }
+                    ?: uriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u.toString()) }
+                if (preferredStr != null) {
+                    for ((f, v) in strUriFields) {
+                        if (v != preferredStr) f.set(item, preferredStr)
+                    }
+                    val preferredUri = Uri.parse(preferredStr)
+                    for ((f, v) in uriFields) {
+                        if (v.toString() != preferredStr) f.set(item, preferredUri)
+                    }
+                } else {
+                    if (strUriFields.size >= 2) {
+                        val fallback = strUriFields.firstOrNull { (_, u) ->
+                            ctx != null && resolveTamMapping(ctx, u) != null
+                        }?.second
+                        if (fallback != null) {
+                            for ((f, v) in strUriFields) {
+                                if (v != fallback) f.set(item, fallback)
+                            }
                         }
                     }
-                }
-                if (uriFields.size >= 2) {
-                    val preferred = uriFields.firstOrNull { (_, u) ->
-                        val s = u.toString()
-                        s.startsWith("file://") && extractLocalFilePath(s)?.let { File(it).let { f -> f.isFile && f.length() > 0L } } == true
-                    }?.second ?: uriFields.firstOrNull { (_, u) ->
-                        ctx != null && resolveTamMapping(ctx, u.toString()) != null
-                    }?.second
-                    if (preferred != null) {
-                        for ((f, v) in uriFields) {
-                            if (v != preferred) f.set(item, preferred)
+                    if (uriFields.size >= 2) {
+                        val fallback = uriFields.firstOrNull { (_, u) ->
+                            ctx != null && resolveTamMapping(ctx, u.toString()) != null
+                        }?.second
+                        if (fallback != null) {
+                            for ((f, v) in uriFields) {
+                                if (v != fallback) f.set(item, fallback)
+                            }
                         }
                     }
                 }
@@ -2329,7 +2399,7 @@ object MessengerAntiRecall {
         }
     }
 
-    private fun prepareRecalledMessage(msg: Any, forceClone: Boolean): Any {
+    private fun prepareRecalledMessage(msg: Any, forceClone: Boolean, keys: List<String> = emptyList()): Any {
         if (textModel?.msgCls?.isInstance(msg) == true && !isEmojiOnlyText(msg)) {
             return withRecalledPrefix(msg)
         }
@@ -2338,7 +2408,7 @@ object MessengerAntiRecall {
         } else {
             msg
         }
-        promoteThumbnailToFullRes(out)
+        promoteThumbnailToFullRes(out, keys)
         return out
     }
 
@@ -2443,7 +2513,7 @@ object MessengerAntiRecall {
         when {
             textModel?.msgCls?.isInstance(msg) == true -> {
                 val text = (textMsgCharField?.get(msg) as? CharSequence)?.toString()
-                if (text.isNullOrEmpty()) return null
+                if (text.isNullOrEmpty() || isPlaceholderTombstoneText(text)) return null
                 json.put("type", TYPE_TEXT)
                 json.put("text", text)
                 textMsgIntField?.let { f ->
@@ -2629,7 +2699,7 @@ object MessengerAntiRecall {
             when (type) {
                 TYPE_TEXT, TYPE_XMA -> {
                     val text = json.optString("text")
-                    if (text.isNotEmpty()) buildTextMessageFromTombstone(tombstone, text, json) else null
+                    if (text.isNotEmpty() && !isPlaceholderTombstoneText(text)) buildTextMessageFromTombstone(tombstone, text, json) else null
                 }
                 TYPE_PHOTO -> if (sameVersion) {
                     rebuildPhotoMessage(tombstone, json, remappedPaths) ?: run {
@@ -3113,6 +3183,7 @@ object MessengerAntiRecall {
         return runCatching {
             val src = File(origPath)
             if (!src.isFile || !src.canRead() || src.length() !in 1..MAX_SINGLE_MEDIA_BYTES) return null
+            if (src.parentFile?.absolutePath == mediaDir.absolutePath) return src.name
             val safeName = src.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(48)
             val dstName = "${hashKey(origPath).take(24)}_$safeName"
             val dst = File(mediaDir, dstName)
