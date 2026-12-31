@@ -47,6 +47,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                     MessengerNativePicker.install(lpparam, modulePath)
                     MessengerInstants.install(lpparam, modulePath)
                     MessengerNotes.install(lpparam, modulePath)
+                    MessengerRecall.install(lpparam, modulePath)
                     AppIconsUnlock.installMessenger(lpparam, modulePath)
                 }
                 InstagramInstants.TARGET -> {

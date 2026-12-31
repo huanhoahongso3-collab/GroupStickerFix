@@ -18,6 +18,7 @@ object Prefs {
     const val MESSENGER_VIEW_ONCE_DOWNLOAD = "messenger_view_once_download"
     const val MESSENGER_NOTES_DOWNLOAD = "messenger_notes_download"
     const val MESSENGER_UNLOCK_APP_ICONS = "messenger_unlock_app_icons"
+    const val MESSENGER_RECALL = "messenger_recall"
     const val INSTAGRAM_INSTANTS_DOWNLOAD = "instagram_instants_download"
     const val INSTAGRAM_INSTANTS_UPLOAD = "instagram_instants_upload"
     const val INSTAGRAM_INSTANTS_VAULT = "instagram_instants_vault"
@@ -56,6 +57,7 @@ object Prefs {
         Tweak(MESSENGER_VIEW_ONCE_DOWNLOAD, "Messenger: download View-Once media", "Add a download button when viewing View-Once photos and videos in chat", PKG_MESSENGER),
         Tweak(MESSENGER_NOTES_DOWNLOAD, "Messenger: download Note photos", "Add a download button when viewing someone else's Note with a photo", PKG_MESSENGER),
         Tweak(MESSENGER_UNLOCK_APP_ICONS, "Messenger: unlock app icons", "Unlock hidden/subscription-gated custom app icons and prevent auto-revert", PKG_MESSENGER),
+        Tweak(MESSENGER_RECALL, "Messenger: keep recalled messages", "Prevent unsent/recalled messages from being deleted locally", PKG_MESSENGER),
         Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, "Instagram: download Instants", "Add a download button when viewing someone's Instant on Instagram", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_UPLOAD, "Instagram: upload Instant from gallery", "Add a gallery button in Instagram's Instant camera to pick and upload a photo", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_VAULT, "Instagram: Instants vault (keep forever)", "Automatically archive other people's Instagram Instants locally and add a Vault button", PKG_INSTAGRAM),
