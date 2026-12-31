@@ -409,6 +409,9 @@ object MessengerAntiRecall {
 
         // 6) Resolve and hook native Litho border overlay around recalled messages & media
         installBorderHooks(lp, modulePath, cl)
+
+        // 7) Proactive MailboxSDKJNI dispatch capture trigger
+        installMailboxSdkJniCaptureHooks(cl)
     }
 
     private fun ensureAppContextHook() {
@@ -492,6 +495,26 @@ object MessengerAntiRecall {
             )
         }
         runCatching {
+            val handleAndroidNotif: (String?, android.app.Notification?) -> Unit = { tag, notif ->
+                if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL) &&
+                    tag != RECALL_ALERT_TAG && tag != COLDSTART_TIP_TAG &&
+                    (notif == null || (notif.flags and (android.app.Notification.FLAG_ONGOING_EVENT or android.app.Notification.FLAG_FOREGROUND_SERVICE)) == 0)
+                ) {
+                    val tid = extractThreadIdFromAndroidNotification(tag, notif)
+                    if (tid != null && tid > 0L) {
+                        val title = notif?.extras?.getCharSequence(android.app.Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.takeIf { it.isNotBlank() }
+                            ?: notif?.extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }
+                        if (title != null) {
+                            threadTitleCache[tid] = title
+                            lastNotifChatName = title
+                        }
+                        pumpThread(tid)
+                    } else if (notif != null) {
+                        val sc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) notif.shortcutId else null
+                        XposedBridge.log("$TAG: [msgr-ar] android notif had no threadId (tag=$tag, shortcut=$sc)")
+                    }
+                }
+            }
             XposedHelpers.findAndHookMethod(
                 android.app.NotificationManager::class.java,
                 "notify",
@@ -500,21 +523,18 @@ object MessengerAntiRecall {
                 android.app.Notification::class.java,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
-                        val tag = param.args.getOrNull(0) as? String
-                        if (tag == RECALL_ALERT_TAG || tag == COLDSTART_TIP_TAG) return
-                        val notif = param.args.getOrNull(2) as? android.app.Notification
-                        if (notif != null && (notif.flags and (android.app.Notification.FLAG_ONGOING_EVENT or android.app.Notification.FLAG_FOREGROUND_SERVICE)) != 0) return
-                        val tid = extractThreadIdFromAndroidNotification(tag, notif)
-                        if (tid != null && tid > 0L) {
-                            val title = notif?.extras?.getCharSequence(android.app.Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.takeIf { it.isNotBlank() }
-                                ?: notif?.extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }
-                            if (title != null) {
-                                threadTitleCache[tid] = title
-                                lastNotifChatName = title
-                            }
-                            pumpThread(tid)
-                        }
+                        handleAndroidNotif(param.args.getOrNull(0) as? String, param.args.getOrNull(2) as? android.app.Notification)
+                    }
+                },
+            )
+            XposedHelpers.findAndHookMethod(
+                android.app.NotificationManager::class.java,
+                "notify",
+                Int::class.javaPrimitiveType,
+                android.app.Notification::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        handleAndroidNotif(null, param.args.getOrNull(1) as? android.app.Notification)
                     }
                 },
             )
@@ -4469,5 +4489,56 @@ object MessengerAntiRecall {
             canvas.drawRoundRect(rect, radius, radius, strokePaint)
             param.result = null
         }
+    }
+
+    private val sdkJniHookInstalled = AtomicBoolean(false)
+    private val sdkJniLastTriggerMs = ConcurrentHashMap<Long, Long>()
+
+    private fun installMailboxSdkJniCaptureHooks(cl: ClassLoader) {
+        if (!sdkJniHookInstalled.compareAndSet(false, true)) return
+        val cls = XposedHelpers.findClassIfExists("com.facebook.sdk.mca.MailboxSDKJNI", cl) ?: run {
+            XposedBridge.log("$TAG: [msgr-ar] MailboxSDKJNI not found")
+            return
+        }
+        val dispatchHook = object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                if (threadSourceTemplateArgs == null && threadSourceTemplateE2ee == null &&
+                    threadSourceTemplateOpen == null && perThreadTemplates.isEmpty()
+                ) return
+                val args = param.args ?: return
+                val now = System.currentTimeMillis()
+                for (i in 1 until args.size) {
+                    val v = args[i] ?: continue
+                    val tid = when (v) {
+                        is Long -> if (v in 100_000_000L..9_999_999_999_999_999L) v else 0L
+                        is String -> if (v.length in 9..16 && v.all { it in '0'..'9' }) v.toLongOrNull() ?: 0L else 0L
+                        else -> 0L
+                    }
+                    if (tid <= 0L) continue
+                    val prev = sdkJniLastTriggerMs[tid] ?: 0L
+                    if (now - prev >= 3_000L) {
+                        sdkJniLastTriggerMs[tid] = now
+                        pumpThread(tid)
+                    }
+                }
+            }
+        }
+        var hooked = 0
+        try {
+            for (m in cls.declaredMethods) {
+                if (!Modifier.isStatic(m.modifiers) || !m.name.startsWith("dispatch")) continue
+                val p = m.parameterTypes
+                if (p.size < 2 || p[0] != Int::class.javaPrimitiveType) continue
+                try {
+                    XposedBridge.hookMethod(m, dispatchHook)
+                    hooked++
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] MailboxSDKJNI hook error: $t")
+        }
+        XposedBridge.log("$TAG: [msgr-ar] hooked $hooked MailboxSDKJNI dispatch method(s) for proactive capture")
     }
 }
