@@ -2,7 +2,7 @@
 
 This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) implements Messenger Anti-Recall (pure Kotlin + **100% pure DexKit**, zero hardcoded obfuscated names, zero bundled third-party `.so` libraries) and how to diagnose or redo any piece of it on future Messenger versions.
 
-> **Branch note:** `main` uses pure Kotlin/DexKit only. All line references below correspond to `main` at commit `ffc21a4`.
+> **Branch note:** `main` uses pure Kotlin/DexKit only. All line references below correspond to `main` at commit `2ae93d9`.
 
 ---
 
@@ -119,7 +119,29 @@ A single E2EE photo message record in the vault can contain **both**:
 > ```kotlin
 > val lookupKey = "https://" + uriStr.substringAfter("://").substringBefore('?')
 > ```
-> Because Messenger strips the query string when keying its SharedPreferences TAM mapping, `content_type=1` and `content_type=0` URIs share the same `lookupKey` prefix. That is why ranking by **both** `content_type` score and actual on-disk byte size is essential.
+> Because Messenger strips the query string when keying `media_platform_tam_uri_local_file_mapping_<UID>.xml`, `content_type=1` and `content_type=0` share the same `lookupKey` prefix. Ranking by **both** `content_type` score and actual on-disk byte size handles both cases cleanly.
+
+### E2EE `att.*` vs `prev.*` Files & `1-UUID` vs `2-UUID` TAM Mappings (Screen-Off Discovery)
+
+In `files/bankAndEcho/media_bank/AdvancedCrypto/<UID>/persistent/`, Messenger separates full-res and thumbnail files by filename prefix:
+- `att.<hash>.jpg` — full-resolution photo attachment (e.g. `720×1280`, `147,648 B`)
+- `prev.<hash>.jpg` — preview/thumbnail file (e.g. `77,704 B`)
+
+In `shared_prefs/media_platform_tam_uri_local_file_mapping_<UID>.xml`, each `Photo` (`is_decouple_tam=true`) uses two distinct path shapes:
+- **1-UUID full-res key:** `https://com.facebook.orca.tam-attachment/<pk>/<uuid>`
+- **2-UUID thumbnail key:** `https://com.facebook.orca.tam-attachment/<pk>/<preview_uuid>/<uuid>`
+
+On-device verification showed that when photos arrive with the **screen off**, Messenger frequently downloads the full-res `att.<hash>.jpg` file **but only registers the 2-UUID key**, leaving the **1-UUID full-res key missing** (`410901226`, `410901227`, `410901229`). On restore, those recalled photos stalled as thumbnails with a loading animation.
+
+Fixes implemented:
+1. **`upgradePrevToAttPath(localPath)`:** When `resolveTamMapping()` sees `prev.<rest>`, it checks whether sibling `att.<rest>` already exists and is non-empty in the same directory and immediately upgrades to it.
+2. **`deriveFullResTamKey(key)`:** Converts `.../.tam-attachment/<pk>/<preview_uuid>/<uuid>` → `.../.tam-attachment/<pk>/<uuid>`.
+3. **Automatic `1-UUID` backfill:** Whenever either `attemptTamMirror()` (live background capture) or `restoreTamEntries()` (healing existing vault records) handles a non-`prev.` (`att.*`) file for a `2-UUID` key and the derived `1-UUID` key is missing from `SharedPreferences`, it writes `1-UUID -> att.<hash>.jpg` and logs:
+   ```text
+   [msgr-ar] tam-backfill 1-uuid -> 0iSKlVv7ZD8sQ1LD1n_L67BkdERs.jpg
+   ```
+   *(Never backfills from `prev.*` files.)*
+4. **`.takeLast(48)` truncation caveat:** `mirrorLocalFile()` truncates `src.name.takeLast(48)`, which cuts off `att.`/`prev.` on long filenames. Always check `File(tam.localPath).name.startsWith("prev.")` against the original bank path, never the mirrored vault filename.
 
 ### How `uriQualityScore()` & `resolveLocalPhotoCandidate()` Rank Candidates
 
@@ -184,14 +206,57 @@ If a future update stops showing `score=2` or changes how E2EE photos are tagged
 
 ---
 
-## 4. Resilience Fixes for Fast Sends, Bursts & Background Capture
+## 4. Current Background Capture Implementation & Known Limits
+
+When the chat (or Messenger UI) is closed or the screen is off, `adapterHook` does not run naturally. Background capture bridges this gap with a headless `MailboxThreadDataSource` pump:
+
+### How Background Capture Currently Works
+1. **Triggers (`pumpThread(threadId)`):**
+   - `NotificationManager.notify(String, int, Notification)` and `NotificationManager.notify(int, Notification)` (parses numeric thread IDs from `tag`, `shortcutId`, `channelId`, or extras)
+   - `MessagesNotificationManager` new-message notification hook (extracts `ThreadKey` directly or from nested `Message.threadKey`)
+   - `Activity.onResume` for recently notified threads
+2. **Template Capture (`installThreadSourcePumpHooks`):**
+   - Resolves `MailboxThreadDataSource` via `msgr_ar_thread_source_v1` (`usingStrings("MailboxThreadDataSource", "addObserver: ")`).
+   - Hooks its 9-arg constructor (`p[4] == long threadId`) and clones the constructor args into:
+     - `perThreadTemplates[tid]`
+     - `threadSourceTemplateE2ee` (`tid < E2EE_THREAD_ID_CUTOFF`)
+     - `threadSourceTemplateOpen` (`tid >= E2EE_THREAD_ID_CUTOFF`)
+3. **Headless Pumping (`pumpThread`):**
+   - Debounced `3s` per thread (`100ms` while already active), max `8` concurrent pumps, `45s` TTL.
+   - Acquires a brief `PARTIAL_WAKE_LOCK` (`gsf:ar-pump`) when `!pm.isInteractive`.
+   - Clones the config object with `Unsafe.allocateInstance()` swapping `threadId` (`String` + matching `long` field), instantiates `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer, calls `addObserver`, and fires staggered `requestFetch(0)` calls (`0, 150, 400, 900, 1500, 2200, 3500` ms).
+4. **Media Archiving (`archiveFromObserverCallback`):**
+   - Uses `findInstanceOf(targetCls, obj, depth, seen)` (depth 5, traversing superclasses, fields, `Iterable`, and arrays) to find the `MessageList` and fresh adapter arguments.
+   - Invokes `lastAdapterMethod` on the top 16 and bottom 16 non-recalled rows so photos/videos/voice/docs/stickers are archived in the background (not just text).
+   - Also writes raw text fallback rows directly to `recordIoExecutor` (filtering out tombstone text).
+5. **Screen-Off TAM Mirroring (`attemptTamMirror`):**
+   - Deduplicated per `"${keys.firstOrNull()}|$uriStr"` via `activeTamRetries` (prevents duplicate retry storms from repeated observer callbacks).
+   - Bounded non-blocking retry schedule: `tamRetryDelaysMs = [250, 600, 1200, 2500, 5000, 8000, 12000]` ms (~29.5 s total).
+   - Re-acquires `PARTIAL_WAKE_LOCK` (`delay + 5_000L`) before each screen-off retry.
+   - Keeps retrying if only `prev.*` was mapped until `att.*` appears (via `upgradePrevToAttPath()`), and backfills missing `1-UUID` full-res TAM mappings (`deriveFullResTamKey()`).
+
+### Current Limitation: In-RAM Template Lost on `LOW_MEMORY` Kills
+Because `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` live **only in RAM** and are only populated the first time a real chat opens in a Messenger process:
+- Even without force-stopping Messenger, Android's Low Memory Killer (`reason=3 (LOW_MEMORY)` in `dumpsys activity exit-info com.facebook.orca`) routinely kills background Messenger processes (verified: 6 kills in 8 minutes at 125–355 MB RSS).
+- When FCM wakes a fresh Messenger process for a new message, `pumpThread()` skips it with:
+  ```text
+  [msgr-ar] pump skipped for 410775048 (no template yet)
+  ```
+- Any photo arriving and recalled before a chat is opened once in that fresh process (`410807699`, `410807703`, `410807705`, `410807709`) becomes a `recalled(B-MISS)`.
+
+*(The fix removing the requirement to open a chat first is implemented in the follow-up commit after this doc update.)*
+
+---
+
+## 5. Resilience Fixes for Fast Sends, Bursts & Background Capture
 
 Every one of these addresses a real failure mode verified on-device:
 
 | Failure Mode | Fix in `MessengerAntiRecall.kt` |
 | --- | --- |
 | **Infinite `baseMsg.equals` recursion** (`WeakHashMap.containsKey` called `X.5na.equals` -> `baseMsgEqualsHook` -> `StackOverflowError`, rotating 4 MB logs every ~15 s) | Replaced `WeakHashMap` with lock-free identity-only `WeakIdentityKey` (`System.identityHashCode` + `===`) + `ReferenceQueue` inside `ConcurrentHashMap`, plus `inBaseMsgEqualsHook` `ThreadLocal` guard. |
-| **Second image in a fast burst not yet in TAM on arrival** | Bounded non-blocking retries on `msys://` URIs via `pumpExecutor.schedule(..., delayMs)` dispatching to `ioExecutor`: `tamRetryDelaysMs = [250, 600, 1200, 2500, 5000]` ms. Logs `[msgr-ar] tam-retry ok k=... try=... bytes=...`. |
+| **Second image in a fast burst / screen-off Doze not yet in TAM on arrival** | Deduplicated non-blocking retries (`activeTamRetries`) via `pumpExecutor.schedule(..., delayMs)` dispatching to `ioExecutor`: `tamRetryDelaysMs = [250, 600, 1200, 2500, 5000, 8000, 12000]` ms with per-retry `PARTIAL_WAKE_LOCK` (`delay + 5_000L`). Logs `[msgr-ar] tam-retry ok k=... try=... kind=prev\|att bytes=...`. |
+| **Screen-off photo missing `1-UUID` full-res TAM mapping (`<pk>/<uuid>`)** | `upgradePrevToAttPath()` prefers sibling `att.*` over `prev.*`, and `deriveFullResTamKey()` backfills missing `1-UUID` keys from `2-UUID` `att.*` entries in both `attemptTamMirror()` and `restoreTamEntries()`. |
 | **Later retry or Phase 1 overwriting a saved full-res entry** | Phase 1 skips writing if the file already contains `"media":{"`. Phase 2 reads and **merges** existing `"media"` and `"tam"` maps on disk before writing (never drops an already-mirrored `content_type=1` entry). |
 | **Truncated JPEG visible to Fresco during concurrent copy** | `mirrorLocalFile()` copies to `<dstName>.tmp-<threadId>` and atomically renames to `<dstName>`. |
 | **Empty/unhydrated `PhotoMessage` (`X.5na`) poisoning `liveCache`** (causing `recalled(B-cache)` to skip `restoreFromDiskVault` and show blank with zero `photo-fix` log) | Added `isUsableMessageForCache()` (checks non-null item in `photoMsgListField`, non-null video, non-empty/non-tombstone text). `cacheLive()` refuses unusable messages, and `Case B` falls straight through to `restoreFromDiskVault()` if a cached object is unusable before or after cloning. |
@@ -202,7 +267,7 @@ Every one of these addresses a real failure mode verified on-device:
 
 ---
 
-## 5. Step-by-Step Guide to Redo / Port on a Later Messenger Version
+## 6. Step-by-Step Guide to Redo / Port on a Later Messenger Version
 
 ### 1. Pull Messenger APK & Extract DEX Files
 ```bash
@@ -247,12 +312,14 @@ If any single line is missing, check the corresponding **Cache Key** row in Sect
 
 ### 4. Verify Live Photo Capture & Recall Behavior
 ```bash
-adb -s 127.0.0.1:5555 shell "su -c 'f=\$(ls -t /data/adb/lspd/log/modules_*.log | head -n 1); grep -E \"photo-fix|tam-retry|recalled\\(|buildSnapshotInMemory\" \"\$f\" | tail -n 40'"
+adb -s 127.0.0.1:5555 shell "su -c 'f=\$(ls -t /data/adb/lspd/log/modules_*.log | head -n 1); grep -E \"photo-fix|tam-retry|tam-backfill|pump skipped|recalled\\(|buildSnapshotInMemory\" \"\$f\" | tail -n 40'"
 ```
 What healthy output looks like:
-- Fast background send: `tam-retry ok k=<id> try=1..4 bytes=<size>`
+- Fast background send: `tam-retry ok k=<id> try=1..7 kind=att bytes=<size>`
+- Missing 1-UUID key healed: `tam-backfill k=<id> 1-uuid -> <name>.jpg`
 - Recalled photo restore: `photo-fix k=<id> strUris=2 pref=<name>.jpg score=2 bytes=<fullres> rw=1..2 keyRw=2`
 - **Red flags to investigate:**
+  - `pump skipped for <tid> (no template yet)` → Android likely killed Messenger via `LOW_MEMORY`; verify with `adb shell dumpsys activity exit-info com.facebook.orca | head -n 30`.
   - `photo-fix EMPTY k=<id> list=null|0` → `PhotoMessage` had an empty list field; check `photoMsgListField` resolution in `msgr_ar_models_v1`.
   - `recalled(B-cache-empty)` → `liveCache` or clone returned an empty model; check whether `restoreFromDiskVault` succeeded on the next line.
   - `buildSnapshotInMemory null ... (list=... first=... parcel=...)` → shows exact reason (`list=null`, `list=0`, non-`Parcelable` item, or exception).
