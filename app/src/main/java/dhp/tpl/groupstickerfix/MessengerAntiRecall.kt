@@ -2013,11 +2013,13 @@ object MessengerAntiRecall {
             var coldPhotos = 0
             if (ctx != null) {
                 for (row in rows) {
-                    runCatching {
-                        if (isRowRecalledOrDeleted(row)) return@runCatching
+                    try {
+                        if (isRowRecalledOrDeleted(row)) continue
                         if (extractColdStartPhotosFromRow(ctx, msgList, row)) {
                             coldPhotos++
                         }
+                    } catch (t: Throwable) {
+                        XposedBridge.log("$TAG: [msgr-ar] cold-start row=$row error: $t")
                     }
                 }
             }
@@ -2874,11 +2876,16 @@ object MessengerAntiRecall {
     }
 
     private fun extractColdStartPhotosFromRow(ctx: Context, msgList: Any, row: Int): Boolean {
-        if (runCatching { hasAttachmentsMethod?.invoke(msgList, row) as? Boolean }.getOrNull() != true) {
+        val hasAttach = runCatching { hasAttachmentsMethod?.invoke(msgList, row) as? Boolean }.getOrNull() == true
+        val wrapEarly = coldAttachWrapperMethod
+        if (!hasAttach && wrapEarly == null) {
             return false
         }
         val keys = extractRowKeys(msgList, row, msg = null)
-        if (keys.isEmpty()) return false
+        if (keys.isEmpty()) {
+            if (hasAttach) XposedBridge.log("$TAG: [msgr-ar] cold-start attach skip row=$row reason=noKeys")
+            return false
+        }
         val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
         for (k in keys) {
             val h = hashKey(k)
@@ -2896,36 +2903,54 @@ object MessengerAntiRecall {
         val primaryKey = keys.first()
         val msgRs = findCqlResultSet(msgList)
         val attRs: Any = run {
-            val wrap = coldAttachWrapperMethod
-            val fromWrap = if (wrap != null) {
-                val w = runCatching { wrap.invoke(null, msgList, row) }.getOrNull()
+            val fromWrap = if (wrapEarly != null) {
+                val w = runCatching { wrapEarly.invoke(null, msgList, row) }
+                    .onFailure { t ->
+                        if (hasAttach) {
+                            XposedBridge.log("$TAG: [msgr-ar] cold-start wrap err k=$primaryKey: $t")
+                        }
+                    }
+                    .getOrNull()
                 if (w != null) findCqlResultSet(w) ?: w else null
             } else null
             if (fromWrap != null) {
                 fromWrap
-            } else if (msgRs != null && msgRs.javaClass.name == CQL_RESULT_SET_IMPL) {
+            } else if (hasAttach && msgRs != null && msgRs.javaClass.name == CQL_RESULT_SET_IMPL) {
                 val attM = ensureColdAttachMethods(cl)?.first ?: return false
                 runCatching { attM.invoke(null, msgRs, row) }.getOrNull() ?: return false
             } else {
-                XposedBridge.log(
-                    "$TAG: [msgr-ar] cold-start attach skip k=$primaryKey reason=noAttRs msgRs=${msgRs?.javaClass?.simpleName ?: "null"} wrap=${wrap?.name ?: "null"}"
-                )
+                if (hasAttach) {
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] cold-start attach skip k=$primaryKey eq8=true reason=noAttRs " +
+                            "msgRs=${msgRs?.javaClass?.simpleName ?: "null"} wrap=${wrapEarly?.name ?: "null"}"
+                    )
+                }
                 return false
             }
         }
-        val cntM = runCatching { attRs.javaClass.getMethod("getCount") }.getOrNull() ?: return false
+        val cntM = runCatching { attRs.javaClass.getMethod("getCount") }.getOrNull()
         val strM = runCatching {
             attRs.javaClass.getMethod("getString", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-        }.getOrNull() ?: return false
-        val attCount = runCatching { cntM.invoke(attRs) as? Int }.getOrNull() ?: return false
-        if (attCount <= 0) {
-            XposedBridge.log("$TAG: [msgr-ar] cold-start attach skip k=$primaryKey reason=zeroCount rs=${attRs.javaClass.simpleName}")
+        }.getOrNull()
+        if (cntM == null || strM == null) {
+            XposedBridge.log(
+                "$TAG: [msgr-ar] cold-start attach skip k=$primaryKey eq8=$hasAttach reason=noMethods rs=${attRs.javaClass.name}"
+            )
+            return false
+        }
+        val attCount = runCatching { cntM.invoke(attRs) as? Int }.getOrNull()
+        if (attCount == null || attCount <= 0) {
+            if (hasAttach) {
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] cold-start attach skip k=$primaryKey eq8=true reason=zeroCount cnt=$attCount rs=${attRs.javaClass.simpleName}"
+                )
+            }
             return false
         }
         val colLimit = runCatching {
             val f = attRs.javaClass.getDeclaredField("mColumnCount").apply { isAccessible = true }
-            (f.getShort(attRs)).toInt().coerceIn(1, 128)
-        }.getOrDefault(120)
+            (f.get(attRs) as? Number)?.toInt()?.coerceIn(1, 200)
+        }.getOrNull() ?: 128
 
         val templateFile = File(File(ctx.filesDir, VAULT_DIR), PHOTO_TEMPLATE_FILE)
         val templateObj = if (templateFile.isFile) runCatching { JSONObject(templateFile.readText(Charsets.UTF_8)) }.getOrNull() else null
@@ -2937,6 +2962,7 @@ object MessengerAntiRecall {
 
         val allUris = LinkedHashSet<String>()
         val itemsArr = JSONArray()
+        val diagTokens = ArrayList<String>()
 
         for (aRow in 0 until attCount) {
             var fullUri: String? = null
@@ -2959,20 +2985,40 @@ object MessengerAntiRecall {
                 } ?: continue
                 if (s.startsWith("video/") || s.startsWith("audio/")) {
                     skipNonPhoto = true
+                    if (diagTokens.size < 8) diagTokens.add("c$col:$s")
                 } else if (s.startsWith("image/") && mime == null) {
                     mime = s
-                } else if (s.startsWith("msys://") && s.contains(".tam-attachment/")) {
-                    rowUris.add(s)
-                    val pathPart = s.substringAfter(".tam-attachment/").substringBefore('?')
+                    if (diagTokens.size < 8) diagTokens.add("c$col:$s")
+                } else if ((s.startsWith("msys://") || s.startsWith("https://") || s.startsWith("http://")) &&
+                    s.contains(".tam-attachment/")
+                ) {
+                    val normalized = if (s.startsWith("msys://")) s else "msys://" + s.substringAfter("://")
+                    rowUris.add(normalized)
+                    val pathPart = normalized.substringAfter(".tam-attachment/").substringBefore('?')
                     val segs = pathPart.split('/').size
                     if (segs == 2 && fullUri == null) {
-                        fullUri = s
+                        fullUri = normalized
                     } else if (segs == 3 && thumbUri == null) {
-                        thumbUri = s
+                        thumbUri = normalized
                     }
+                } else if (diagTokens.size < 10 &&
+                    (s.contains("tam") || s.contains("://") || s.contains("/") || s.startsWith("att.") || s.startsWith("prev."))
+                ) {
+                    val tag = when {
+                        s.contains("://") -> s.substringBefore("://") + "://" + s.substringAfter("://").substringBefore('/').take(24)
+                        s.startsWith("tam-") -> s.substringBefore(':').take(20)
+                        else -> "str(len=${s.length})"
+                    }
+                    diagTokens.add("c$col:$tag")
                 }
             }
-            if (rowUris.isEmpty() || (skipNonPhoto && mime == null)) continue
+            if (rowUris.isEmpty() || (skipNonPhoto && mime == null)) {
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] cold-start attach noUri k=$primaryKey eq8=$hasAttach aRow=$aRow/$attCount " +
+                        "cols=$colLimit skipNonPhoto=$skipNonPhoto mime=$mime diag=$diagTokens"
+                )
+                continue
+            }
             allUris.addAll(rowUris)
 
             if (canBuildPhoto) {
@@ -3022,7 +3068,7 @@ object MessengerAntiRecall {
                 put("type", TYPE_OTHER)
             }
             archiveSnapshotAsync(ctx, MemorySnapshot(dummyJson, emptyList(), allUris.toList()), keys, saveRecord = false)
-            XposedBridge.log("$TAG: [msgr-ar] cold-start mirrored ${allUris.size} URI(s) k=$primaryKey (no photo_template yet)")
+            XposedBridge.log("$TAG: [msgr-ar] cold-start mirrored ${allUris.size} URI(s) k=$primaryKey eq8=$hasAttach (no photo_template yet)")
             return true
         }
 
@@ -3035,7 +3081,7 @@ object MessengerAntiRecall {
         }
         archiveSnapshotAsync(ctx, MemorySnapshot(json, emptyList(), allUris.toList()), keys)
         XposedBridge.log(
-            "$TAG: [msgr-ar] cold-start archived PHOTO k=$primaryKey items=${itemsArr.length()} uris=${allUris.size}"
+            "$TAG: [msgr-ar] cold-start archived PHOTO k=$primaryKey eq8=$hasAttach items=${itemsArr.length()} uris=${allUris.size}"
         )
         return true
     }
