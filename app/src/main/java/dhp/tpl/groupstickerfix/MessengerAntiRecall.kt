@@ -2365,14 +2365,16 @@ object MessengerAntiRecall {
                 // Resolve ANY local file:// URI (even when there is only 1 URI field, and even for B-cache msys:// URIs!)
                 val preferredStr = strUriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u) }
                     ?: uriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u.toString()) }
-                if (preferredStr != null) {
+                val rewrittenCount = if (preferredStr != null) {
+                    var cnt = 0
                     for ((f, v) in strUriFields) {
-                        if (v != preferredStr) f.set(item, preferredStr)
+                        if (v != preferredStr) { f.set(item, preferredStr); cnt++ }
                     }
                     val preferredUri = Uri.parse(preferredStr)
                     for ((f, v) in uriFields) {
-                        if (v.toString() != preferredStr) f.set(item, preferredUri)
+                        if (v.toString() != preferredStr) { f.set(item, preferredUri); cnt++ }
                     }
+                    cnt
                 } else {
                     if (strUriFields.size >= 2) {
                         val fallback = strUriFields.firstOrNull { (_, u) ->
@@ -2394,7 +2396,17 @@ object MessengerAntiRecall {
                             }
                         }
                     }
+                    -1
                 }
+                val metaSummary = runCatching {
+                    val m = baseMsgMapField?.get(msg) as? Map<*, *>
+                    m?.entries?.joinToString(",") { (k, v) -> "${k?.javaClass?.simpleName}:${v?.javaClass?.simpleName}" } ?: "none"
+                }.getOrDefault("err")
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] photo-fix k=${keys.firstOrNull()} strUris=${strUriFields.size} " +
+                        "pref=${preferredStr?.takeLast(40) ?: "NULL"} rw=$rewrittenCount " +
+                        "in=${strUriFields.firstOrNull()?.second?.take(45)} meta=[$metaSummary]"
+                )
             }
         }
     }
