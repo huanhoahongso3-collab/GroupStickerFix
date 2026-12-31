@@ -196,6 +196,15 @@ object MessengerAntiRecall {
     @Volatile private var lastAdapterArgs: Array<Any?>? = null
     @Volatile private var threadSourceTemplateE2ee: Array<Any?>? = null
     @Volatile private var threadSourceTemplateOpen: Array<Any?>? = null
+    @Volatile private var lastFbUserSession: Any? = null
+    private val lastThreadKeyById = ConcurrentHashMap<Long, Any>()
+    private const val PUMP_TEMPLATE_FILE = "pump_template.json"
+    private val pumpBgExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gsf-ar-pump-bg").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY
+        }
+    }
     private const val E2EE_THREAD_ID_CUTOFF = 1_000_000_000_000L
     private val perThreadTemplates: MutableMap<Long, Array<Any?>> = Collections.synchronizedMap(
         object : LinkedHashMap<Long, Array<Any?>>(64, 0.75f, true) {
@@ -1376,9 +1385,12 @@ object MessengerAntiRecall {
                             object : XC_MethodHook() {
                                 override fun beforeHookedMethod(param: MethodHookParam) {
                                     if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                                    param.args.getOrNull(0)?.let { lastFbUserSession = it }
+                                    val tk = param.args.getOrNull(1)
+                                    val tid = extractThreadIdFromThreadKey(tk)
+                                    if (tid != null && tk != null) lastThreadKeyById[tid] = tk
                                     if (param.args.getOrNull(2) == "UnsendMessage") {
                                         param.result = null
-                                        val tid = extractThreadIdFromThreadKey(param.args.getOrNull(1))
                                         notifyRecalledMessage(tid)
                                         XposedBridge.log("$TAG: [msgr-ar] blocked UnsendMessage notification clear")
                                     }
@@ -1394,10 +1406,12 @@ object MessengerAntiRecall {
                             object : XC_MethodHook() {
                                 override fun beforeHookedMethod(param: MethodHookParam) {
                                     if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                                    param.args.getOrNull(0)?.let { lastFbUserSession = it }
                                     val notif = param.args.getOrNull(1)
                                     captureFromNewMessageNotification(notif)
                                     val tid = extractThreadIdFromNotification(notif)
                                     if (tid != null) {
+                                        extractThreadKeyObjectFromNotification(notif)?.let { lastThreadKeyById[tid] = it }
                                         pumpThread(tid)
                                     } else {
                                         XposedBridge.log("$TAG: [msgr-ar] notif had no threadId (${notif?.javaClass?.simpleName})")
@@ -1570,16 +1584,21 @@ object MessengerAntiRecall {
                         if (inPumpCtor.get() == true) return
                         val args = param.args ?: return
                         if (args.size == 9 && args[0] != null && args[1] != null && args[2] != null && args[3] != null) {
+                            lastFbUserSession = args[0]
                             val wasNull = threadSourceTemplateArgs == null
                             val cloned = args.clone()
                             threadSourceTemplateArgs = cloned
                             val tid = extractMsysThreadIdFromConfig(args[2])
                             if (tid != null && tid > 0L) {
+                                findFieldByTypeName(args[1]!!, THREAD_KEY)?.let { lastThreadKeyById[tid] = it }
                                 perThreadTemplates[tid] = cloned
                                 if (tid < E2EE_THREAD_ID_CUTOFF) {
                                     threadSourceTemplateE2ee = cloned
                                 } else {
                                     threadSourceTemplateOpen = cloned
+                                }
+                                resolveAppContext()?.let { ctx ->
+                                    persistPumpTemplateAsync(ctx, tid, args[2]!!, args)
                                 }
                             }
                             if (wasNull) {
@@ -1595,6 +1614,144 @@ object MessengerAntiRecall {
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [msgr-ar] installThreadSourcePumpHooks failed: $t")
         }
+    }
+
+    private fun extractThreadKeyObjectFromNotification(notif: Any?): Any? {
+        if (notif == null) return null
+        findFieldByTypeName(notif, THREAD_KEY)?.let { return it }
+        val msgObj = findFieldByTypeName(notif, MSG_MODEL) ?: return null
+        return findFieldByTypeName(msgObj, THREAD_KEY)
+    }
+
+    private fun persistPumpTemplateAsync(ctx: Context, tid: Long, cfg: Any, args: Array<Any?>) {
+        val bucket = if (tid < E2EE_THREAD_ID_CUTOFF) "e2ee" else "open"
+        val snapshot = runCatching {
+            val fieldsObj = JSONObject()
+            for (f in cfg.javaClass.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                f.isAccessible = true
+                val v = f.get(cfg)
+                when {
+                    f.type == Int::class.javaPrimitiveType -> fieldsObj.put(f.name, JSONObject().put("t", "I").put("v", v as Int))
+                    f.type == Long::class.javaPrimitiveType -> fieldsObj.put(f.name, JSONObject().put("t", "J").put("v", v as Long))
+                    f.type == Boolean::class.javaPrimitiveType -> fieldsObj.put(f.name, JSONObject().put("t", "Z").put("v", v as Boolean))
+                    f.type == Double::class.javaPrimitiveType -> fieldsObj.put(f.name, JSONObject().put("t", "D").put("v", v as Double))
+                    f.type == Float::class.javaPrimitiveType -> fieldsObj.put(f.name, JSONObject().put("t", "F").put("v", (v as Float).toDouble()))
+                    f.type == Short::class.javaPrimitiveType -> fieldsObj.put(f.name, JSONObject().put("t", "S").put("v", (v as Short).toInt()))
+                    f.type == Byte::class.javaPrimitiveType -> fieldsObj.put(f.name, JSONObject().put("t", "B").put("v", (v as Byte).toInt()))
+                    f.type == Char::class.javaPrimitiveType -> fieldsObj.put(f.name, JSONObject().put("t", "C").put("v", (v as Char).code))
+                    f.type == String::class.java && v is String -> fieldsObj.put(f.name, JSONObject().put("t", "Str").put("v", v))
+                    f.type == java.lang.Integer::class.java && v is Int -> fieldsObj.put(f.name, JSONObject().put("t", "BI").put("v", v))
+                    f.type == java.lang.Long::class.java && v is Long -> fieldsObj.put(f.name, JSONObject().put("t", "BL").put("v", v))
+                    f.type == java.lang.Boolean::class.java && v is Boolean -> fieldsObj.put(f.name, JSONObject().put("t", "BZ").put("v", v))
+                }
+            }
+            val bools = JSONArray()
+            for (i in 5..8) bools.put(args.getOrNull(i) as? Boolean ?: false)
+            JSONObject().apply {
+                put("cfgClass", cfg.javaClass.name)
+                put("oldTid", tid)
+                put("fields", fieldsObj)
+                put("bools", bools)
+            }
+        }.getOrNull() ?: return
+        recordIoExecutor.execute {
+            runCatching {
+                val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
+                val f = File(root, PUMP_TEMPLATE_FILE)
+                val doc = if (f.isFile) runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject()) else JSONObject()
+                doc.put(bucket, snapshot)
+                val tmp = File(root, "$PUMP_TEMPLATE_FILE.tmp")
+                tmp.writeText(doc.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(f)) {
+                    tmp.copyTo(f, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    private fun buildColdStartTemplateArgs(ctx: Context, ctor: Constructor<*>, threadId: Long, isE2ee: Boolean): Array<Any?>? {
+        val session = lastFbUserSession ?: return null
+        val tk = lastThreadKeyById[threadId] ?: return null
+        val pTypes = ctor.parameterTypes
+        if (pTypes.size != 9) return null
+        val f = File(File(ctx.filesDir, VAULT_DIR), PUMP_TEMPLATE_FILE)
+        if (!f.isFile) return null
+        val doc = runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrNull() ?: return null
+        val entry = doc.optJSONObject(if (isE2ee) "e2ee" else "open")
+            ?: doc.optJSONObject(if (isE2ee) "open" else "e2ee")
+            ?: return null
+        val cfgClassName = entry.optString("cfgClass").takeIf { it.isNotEmpty() } ?: return null
+        val oldTid = entry.optLong("oldTid", -1L)
+        val fieldsObj = entry.optJSONObject("fields") ?: return null
+        val boolsArr = entry.optJSONArray("bools") ?: return null
+        return runCatching {
+            val cl = ctor.declaringClass.classLoader ?: return@runCatching null
+            val arg1Ctor = pTypes[1].declaredConstructors.firstOrNull { c ->
+                val cp = c.parameterTypes
+                cp.size == 2 && cp[0].isAssignableFrom(session.javaClass) && cp[1].isAssignableFrom(tk.javaClass)
+            }?.apply { isAccessible = true } ?: return@runCatching null
+            val arg1 = arg1Ctor.newInstance(session, tk) ?: return@runCatching null
+
+            val cfgCls = cl.loadClass(cfgClassName)
+            val unsafeCls = Class.forName("sun.misc.Unsafe")
+            val unsafe = unsafeCls.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+            val cfg = unsafeCls.getMethod("allocateInstance", Class::class.java).invoke(unsafe, cfgCls) ?: return@runCatching null
+            val it = fieldsObj.keys()
+            var stringSet = false
+            while (it.hasNext()) {
+                val fname = it.next()
+                val spec = fieldsObj.optJSONObject(fname) ?: continue
+                val field = runCatching { cfgCls.getDeclaredField(fname).apply { isAccessible = true } }.getOrNull() ?: continue
+                when (spec.optString("t")) {
+                    "I" -> field.setInt(cfg, spec.optInt("v"))
+                    "J" -> {
+                        val lv = spec.optLong("v")
+                        field.setLong(cfg, if (oldTid > 0L && lv == oldTid) threadId else lv)
+                    }
+                    "Z" -> field.setBoolean(cfg, spec.optBoolean("v"))
+                    "D" -> field.setDouble(cfg, spec.optDouble("v"))
+                    "F" -> field.setFloat(cfg, spec.optDouble("v").toFloat())
+                    "S" -> field.setShort(cfg, spec.optInt("v").toShort())
+                    "B" -> field.setByte(cfg, spec.optInt("v").toByte())
+                    "C" -> field.setChar(cfg, spec.optInt("v").toChar())
+                    "Str" -> {
+                        val sv = spec.optString("v")
+                        if (!stringSet && oldTid > 0L && sv == oldTid.toString()) {
+                            field.set(cfg, threadId.toString())
+                            stringSet = true
+                        } else {
+                            field.set(cfg, sv)
+                        }
+                    }
+                    "BI" -> field.set(cfg, Integer.valueOf(spec.optInt("v")))
+                    "BL" -> {
+                        val lv = spec.optLong("v")
+                        field.set(cfg, java.lang.Long.valueOf(if (oldTid > 0L && lv == oldTid) threadId else lv))
+                    }
+                    "BZ" -> field.set(cfg, java.lang.Boolean.valueOf(spec.optBoolean("v")))
+                }
+            }
+            if (!stringSet) {
+                cfgCls.declaredFields.firstOrNull { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+                    ?.apply { isAccessible = true }
+                    ?.set(cfg, threadId.toString())
+            }
+            arrayOf<Any?>(
+                session,
+                arg1,
+                cfg,
+                pumpBgExecutor,
+                threadId,
+                boolsArr.optBoolean(0, false),
+                boolsArr.optBoolean(1, false),
+                boolsArr.optBoolean(2, false),
+                boolsArr.optBoolean(3, false),
+            )
+        }.onFailure { t ->
+            XposedBridge.log("$TAG: [msgr-ar] cold-start template build failed: $t")
+        }.getOrNull()
     }
 
     private fun extractMsysThreadIdFromConfig(cfg: Any?): Long? {
@@ -1823,6 +1980,11 @@ object MessengerAntiRecall {
             if (adapted > 0) {
                 XposedBridge.log("$TAG: [msgr-ar] observer adapted $adapted/$count row(s)")
             }
+        } else {
+            XposedBridge.log(
+                "$TAG: [msgr-ar] cold-start observer (no adapterArgs yet) msgList=${msgList.javaClass.simpleName} count=$count " +
+                    "args=${args.joinToString { it?.javaClass?.simpleName ?: "null" }}"
+            )
         }
 
         val toWrite = ArrayList<Pair<List<String>, String>>()
@@ -1986,11 +2148,17 @@ object MessengerAntiRecall {
         val reqFetch = threadSourceRequestFetch ?: return
         val obsIface = threadSourceObserverIface ?: return
         val isE2ee = threadId < E2EE_THREAD_ID_CUTOFF
+        var usedColdStart = false
         val tmpl = perThreadTemplates[threadId]
             ?: (if (isE2ee) threadSourceTemplateE2ee else threadSourceTemplateOpen)
             ?: threadSourceTemplateArgs
+            ?: resolveAppContext()?.let { ctx ->
+                buildColdStartTemplateArgs(ctx, ctor, threadId, isE2ee)?.also { usedColdStart = true }
+            }
             ?: run {
-                XposedBridge.log("$TAG: [msgr-ar] pump skipped for $threadId (no template yet)")
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] pump skipped for $threadId (no template yet; sess=${lastFbUserSession != null} tk=${lastThreadKeyById.containsKey(threadId)})"
+                )
                 return
             }
         val now = System.currentTimeMillis()
@@ -2013,9 +2181,12 @@ object MessengerAntiRecall {
                     return@runCatching
                 }
                 val args = tmpl.clone()
-                if (perThreadTemplates[threadId] == null) {
+                if (!usedColdStart && perThreadTemplates[threadId] == null) {
                     val baseCfg = args[2] ?: return@runCatching
                     args[2] = cloneConfigWithThreadId(baseCfg, threadId) ?: return@runCatching
+                }
+                if (usedColdStart) {
+                    XposedBridge.log("$TAG: [msgr-ar] pump using cold-start template for $threadId (e2ee=$isE2ee)")
                 }
                 inPumpCtor.set(true)
                 val src = try {
