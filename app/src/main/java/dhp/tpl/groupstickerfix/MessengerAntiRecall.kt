@@ -1704,20 +1704,38 @@ object MessengerAntiRecall {
         if (args.isNullOrEmpty()) return
         val msgListCls = id1Method?.declaringClass ?: textMethod?.declaringClass ?: return
         fun findMsgList(obj: Any?, depth: Int, seen: MutableSet<Any>): Any? {
-            if (obj == null || depth > 3) return null
+            if (obj == null || depth > 5) return null
             if (!seen.add(obj)) return null
             if (msgListCls.isInstance(obj)) return obj
+            if (obj is Iterable<*>) {
+                var i = 0
+                for (el in obj) {
+                    if (i++ >= 16) break
+                    findMsgList(el, depth + 1, seen)?.let { return it }
+                }
+                return null
+            }
+            if (obj is Array<*>) {
+                for (i in 0 until minOf(obj.size, 16)) {
+                    findMsgList(obj[i], depth + 1, seen)?.let { return it }
+                }
+                return null
+            }
             val cls = obj.javaClass
-            if (cls.isPrimitive || cls == String::class.java || cls.name.startsWith("java.")) return null
-            for (f in cls.declaredFields) {
-                if (Modifier.isStatic(f.modifiers)) continue
-                val ft = f.type
-                if (ft.isPrimitive || ft == String::class.java || ft.name.startsWith("java.")) continue
-                val v = runCatching {
-                    f.isAccessible = true
-                    f.get(obj)
-                }.getOrNull() ?: continue
-                findMsgList(v, depth + 1, seen)?.let { return it }
+            if (cls.isPrimitive || cls == String::class.java || cls == Class::class.java || cls.name.startsWith("android.")) return null
+            var c: Class<*>? = cls
+            while (c != null && c != Any::class.java) {
+                for (f in c.declaredFields) {
+                    if (Modifier.isStatic(f.modifiers)) continue
+                    val ft = f.type
+                    if (ft.isPrimitive || ft == String::class.java || ft == Class::class.java || ft.name.startsWith("android.")) continue
+                    val v = runCatching {
+                        f.isAccessible = true
+                        f.get(obj)
+                    }.getOrNull() ?: continue
+                    findMsgList(v, depth + 1, seen)?.let { return it }
+                }
+                c = c.superclass
             }
             return null
         }
