@@ -3195,8 +3195,15 @@ object MessengerAntiRecall {
                         collectTamUrisRecursive(vItem, tmplUris, scanVisited)
                         val pk = rowPks.first()
                         val uList = rowUuids.toList()
-                        val newVideoUri = "msys://com.facebook.orca.tam-attachment/$pk/${uList[0]}"
-                        val newThumbUri = "msys://com.facebook.orca.tam-attachment/$pk/${uList.getOrElse(1) { uList[0] }}"
+                        val matchedUuid = uList.firstOrNull { u ->
+                            resolveTamMapping(ctx, "msys://com.facebook.orca.tam-attachment/$pk/$u") != null
+                        }
+                        // On E2EE video rows, c174 (uList[1]) is the UUID Messenger's TAM/ExoPlayer fetches first
+                        // when present; fall back to any shared_prefs-matched UUID or uList[0].
+                        val videoUuid = matchedUuid ?: uList.getOrElse(1) { uList[0] }
+                        val thumbUuid = uList.firstOrNull { it != videoUuid } ?: videoUuid
+                        val newVideoUri = "msys://com.facebook.orca.tam-attachment/$pk/$videoUuid"
+                        val newThumbUri = "msys://com.facebook.orca.tam-attachment/$pk/$thumbUuid"
                         if (tmplUris.isNotEmpty()) {
                             val uriMap = HashMap<String, String>()
                             uriMap[tmplUris[0]] = newVideoUri
@@ -3219,10 +3226,12 @@ object MessengerAntiRecall {
                                     put("item", b64)
                                     put("summary", "[Video]")
                                 }
-                                // Keep video on server (no .mp4 mirroring requested)
+                                // Keep video on server (metadata only, no local mirroring)
                                 archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), emptyList()), keys)
                                 XposedBridge.log(
-                                    "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach pk=$pk uuids=${uList.size} (server-only)"
+                                    "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach pk=$pk " +
+                                        "video=${videoUuid.take(8)} thumb=${thumbUuid.take(8)} matched=${matchedUuid != null} " +
+                                        "all=${uList.map { it.take(8) }} (server-only)"
                                 )
                                 return true
                             }
