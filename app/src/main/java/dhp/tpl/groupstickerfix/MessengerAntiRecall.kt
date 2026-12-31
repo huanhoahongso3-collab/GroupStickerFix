@@ -2292,17 +2292,47 @@ object MessengerAntiRecall {
         return tombstoneTextRegex.containsMatchIn(t)
     }
 
-    private fun resolveLocalUriForPhoto(
+    private fun uriQualityScore(uri: String): Int = when {
+        uri.contains("content_type=1") -> 2
+        uri.contains("content_type=0") -> 0
+        else -> 1
+    }
+
+    private fun resolveLocalPhotoCandidate(
         ctx: Context?,
         keys: List<String>,
         rawUri: String,
         allowAnyMediaFallback: Boolean = true,
-    ): String? {
+    ): Pair<String, Int>? {
+        val rawScore = uriQualityScore(rawUri)
+        var bestUri: String? = null
+        var bestScore = -1
+        var bestSize = -1L
+
+        fun consider(file: File, score: Int) {
+            if (!file.isFile) return
+            val len = file.length()
+            if (len <= 0L) return
+            if (score > bestScore || (score == bestScore && len > bestSize)) {
+                bestUri = Uri.fromFile(file).toString()
+                bestScore = score
+                bestSize = len
+            }
+        }
+
         if (rawUri.startsWith("file://")) {
             val p = extractLocalFilePath(rawUri)
-            if (p != null && File(p).let { it.isFile && it.length() > 0L }) return rawUri
+            if (p != null) {
+                val f = File(p)
+                if (f.isFile && f.length() > 0L) {
+                    bestUri = rawUri
+                    bestScore = rawScore
+                    bestSize = f.length()
+                    if (rawScore >= 2) return bestUri!! to bestScore
+                }
+            }
         }
-        if (ctx == null) return null
+        if (ctx == null) return bestUri?.let { it to bestScore }
         val mediaDir = File(File(ctx.filesDir, VAULT_DIR), MEDIA_DIR)
         // 1) Fast path: check TAM mapping -> prefer mirrored vault copy if present, else bank file
         if (rawUri.startsWith("msys://")) {
@@ -2311,15 +2341,14 @@ object MessengerAntiRecall {
                 val safeName = File(tam.localPath).name.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(48)
                 val vaultFile = File(mediaDir, "${hashKey(tam.localPath).take(24)}_$safeName")
                 if (vaultFile.isFile && vaultFile.length() > 0L) {
-                    return Uri.fromFile(vaultFile).toString()
+                    consider(vaultFile, rawScore)
+                } else {
+                    consider(File(tam.localPath), rawScore)
                 }
-                val bankFile = File(tam.localPath)
-                if (bankFile.isFile && bankFile.length() > 0L) {
-                    return Uri.fromFile(bankFile).toString()
-                }
+                if (bestScore >= 2) return bestUri!! to bestScore
             }
         }
-        // 2) Fallback: check vault record JSON for this message's keys
+        // 2) Vault record JSON lookup: prefer content_type=1 over content_type=0, then largest non-empty file
         if (keys.isNotEmpty()) {
             val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
             val tamPkPrefix = if (rawUri.contains(".tam-attachment/")) {
@@ -2331,29 +2360,52 @@ object MessengerAntiRecall {
                 val rf = File(recDir, "${hashKey(k)}.json")
                 if (!rf.isFile) continue
                 val mediaMap = runCatching { JSONObject(rf.readText(Charsets.UTF_8)).optJSONObject("media") }.getOrNull() ?: continue
-                var fileName = mediaMap.optString(rawUri)
-                if (fileName.isEmpty() && tamPkPrefix != null) {
+                var matchedInRecord = false
+                val exactFileName = mediaMap.optString(rawUri)
+                if (exactFileName.isNotEmpty()) {
+                    val vf = File(mediaDir, exactFileName)
+                    if (vf.isFile && vf.length() > 0L) {
+                        consider(vf, rawScore)
+                        matchedInRecord = true
+                    }
+                }
+                if (tamPkPrefix != null) {
                     val it = mediaMap.keys()
                     while (it.hasNext()) {
                         val mk = it.next()
-                        if (mk.contains(tamPkPrefix)) {
-                            fileName = mediaMap.optString(mk)
-                            if (fileName.isNotEmpty()) break
+                        if (!mk.contains(tamPkPrefix)) continue
+                        val fileName = mediaMap.optString(mk)
+                        if (fileName.isEmpty()) continue
+                        val vf = File(mediaDir, fileName)
+                        if (vf.isFile && vf.length() > 0L) {
+                            consider(vf, uriQualityScore(mk))
+                            matchedInRecord = true
                         }
                     }
                 }
-                if (fileName.isEmpty() && allowAnyMediaFallback) {
+                if (!matchedInRecord && allowAnyMediaFallback) {
                     val it = mediaMap.keys()
-                    if (it.hasNext()) fileName = mediaMap.optString(it.next())
-                }
-                if (fileName.isNotEmpty()) {
-                    val vf = File(mediaDir, fileName)
-                    if (vf.isFile && vf.length() > 0L) return Uri.fromFile(vf).toString()
+                    while (it.hasNext()) {
+                        val mk = it.next()
+                        val fileName = mediaMap.optString(mk)
+                        if (fileName.isEmpty()) continue
+                        val vf = File(mediaDir, fileName)
+                        if (vf.isFile && vf.length() > 0L) {
+                            consider(vf, uriQualityScore(mk))
+                        }
+                    }
                 }
             }
         }
-        return null
+        return bestUri?.let { it to bestScore }
     }
+
+    private fun resolveLocalUriForPhoto(
+        ctx: Context?,
+        keys: List<String>,
+        rawUri: String,
+        allowAnyMediaFallback: Boolean = true,
+    ): String? = resolveLocalPhotoCandidate(ctx, keys, rawUri, allowAnyMediaFallback)?.first
 
     private fun promoteThumbnailToFullRes(msg: Any, keys: List<String> = emptyList()) {
         if (photoModel?.msgCls?.isInstance(msg) != true) return
@@ -2384,10 +2436,27 @@ object MessengerAntiRecall {
                         }
                     }
                 }
-                // Resolve ANY local file:// URI (even when there is only 1 URI field, and even for B-cache msys:// URIs!)
+                // Evaluate all URI candidates and pick content_type=1 over content_type=0,
+                // tie-breaking by largest non-empty local file size.
                 val allowAnyFallback = (list.size == 1)
-                val preferredStr = strUriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u, allowAnyFallback) }
-                    ?: uriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u.toString(), allowAnyFallback) }
+                val seenUris = HashSet<String>()
+                var preferredStr: String? = null
+                var bestScore = -1
+                var bestSize = -1L
+                val candidateUris = ArrayList<String>(strUriFields.size + uriFields.size)
+                for ((_, u) in strUriFields) candidateUris.add(u)
+                for ((_, u) in uriFields) candidateUris.add(u.toString())
+                for (u in candidateUris) {
+                    if (!seenUris.add(u)) continue
+                    val resolved = resolveLocalPhotoCandidate(ctx, keys, u, allowAnyFallback) ?: continue
+                    val size = extractLocalFilePath(resolved.first)?.let { File(it).length() } ?: 0L
+                    if (size <= 0L) continue
+                    if (resolved.second > bestScore || (resolved.second == bestScore && size > bestSize)) {
+                        preferredStr = resolved.first
+                        bestScore = resolved.second
+                        bestSize = size
+                    }
+                }
                 var keyRw = 0
                 val rewrittenCount = if (preferredStr != null) {
                     var cnt = 0
@@ -2443,7 +2512,7 @@ object MessengerAntiRecall {
                 }
                 XposedBridge.log(
                     "$TAG: [msgr-ar] photo-fix k=${keys.firstOrNull()} strUris=${strUriFields.size} " +
-                        "pref=${preferredStr?.takeLast(40) ?: "NULL"} rw=$rewrittenCount keyRw=$keyRw"
+                        "pref=${preferredStr?.takeLast(40) ?: "NULL"} score=$bestScore bytes=$bestSize rw=$rewrittenCount keyRw=$keyRw"
                 )
             }
         }
