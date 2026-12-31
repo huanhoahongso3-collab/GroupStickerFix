@@ -2,7 +2,8 @@
 
 This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) implements Messenger Anti-Recall (pure Kotlin + **100% pure DexKit**, zero hardcoded obfuscated names, zero bundled third-party `.so` libraries) and how to diagnose or redo any piece of it on future Messenger versions.
 
-> **Branch note:** `main` uses pure Kotlin/DexKit only. All line references below correspond to `main` at commit `2ae93d9`.
+> **Branch note:** `main` uses pure Kotlin/DexKit only. All references below correspond to `main` at commit `00d155c` (`v2.6.4-beta2`).
+> **Testing note:** Verified live on E2EE 1:1 chats for text, full-res photos, and server-only videos (including `kill -9` / `LOW_MEMORY` cold starts). **Group chats have not been tested yet** (deferred for a later test pass).
 
 ---
 
@@ -71,6 +72,7 @@ Every single target is resolved through `Resolver.resolve(lp, modulePath, expect
 | `msgr_ar_msg_text_v1` | 0-arg methods on `Message` returning `SecretString` using `"text"`, `"snippet"` | Notification text extraction |
 | `msgr_ar_notif_v1` | `"NotificationRecaller"` + `"Original notification has no small icon, cannot repost"`; `"messenger_android_unsend_notificaiton_retraction"` *(Meta's typo)* + `"UnsendMessage"` | Blocks notification retraction & clears; captures pre-open text |
 | `msgr_ar_thread_source_v1` | Class using `"MailboxThreadDataSource"`, `"addObserver: "` (9-arg ctor with `param[4] == long threadId`) | `addObserver`, `removeObserver`, `requestFetch(int)`, observer callback |
+| `msgr_ar_cold_attach_v1` | 2-arg method on `com.facebook.messenger.orca.ChildResultSetUtils` invoking `getOrcaTempMessageAttachmentListFromOrcaTempMessageListNative` | Attachment wrapper (`JQLResultSet` & `CQLResultSetImpl`) for cold-start photo/video archiving |
 | `msgr_ar_poison_meta_v2` | 8-arg metadata extractors (not returning `msgBuilderBase`), `param[1] == messageListIface`, `param[6] != int`, `param[7] == int` | `unsentMetaKey`, `deletedMetaKey` |
 | `msgr_ar_deleted_flags_v1` | Same `unsentMeta` / `deletedMeta` anchors | Raw `isUnsent`, `deletedBool1`, `deletedBool2` on `messageListIface` |
 | `msgr_ar_border_providers_v1` | 6-arg method using `"CornersOutlineMessageRepliedToDecorator"` | All border provider impls `(Context, Sa7) -> BorderConfig` |
@@ -235,16 +237,28 @@ When the chat (or Messenger UI) is closed or the screen is off, `adapterHook` do
    - Re-acquires `PARTIAL_WAKE_LOCK` (`delay + 5_000L`) before each screen-off retry.
    - Keeps retrying if only `prev.*` was mapped until `att.*` appears (via `upgradePrevToAttPath()`), and backfills missing `1-UUID` full-res TAM mappings (`deriveFullResTamKey()`).
 
-### Current Limitation: In-RAM Template Lost on `LOW_MEMORY` Kills
-Because `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` live **only in RAM** and are only populated the first time a real chat opens in a Messenger process:
-- Even without force-stopping Messenger, Android's Low Memory Killer (`reason=3 (LOW_MEMORY)` in `dumpsys activity exit-info com.facebook.orca`) routinely kills background Messenger processes (verified: 6 kills in 8 minutes at 125–355 MB RSS).
-- When FCM wakes a fresh Messenger process for a new message, `pumpThread()` skips it with:
-  ```text
-  [msgr-ar] pump skipped for 410775048 (no template yet)
-  ```
-- Any photo arriving and recalled before a chat is opened once in that fresh process (`410807699`, `410807703`, `410807705`, `410807709`) becomes a `recalled(B-MISS)`.
+### Cold-Start Persistence (Survives `LOW_MEMORY` / `SIGKILL` Without Opening a Chat)
+Previously, `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` lived only in RAM — after Android's Low Memory Killer (`reason=3 (LOW_MEMORY)`) killed Messenger, FCM wakeups logged `pump skipped (no template yet)` until a chat was opened once. On `main` (`d57866f`–`00d155c`), **three** version-tagged templates are persisted atomically under `filesDir/gsf_recalled_vault/`:
 
-*(The fix removing the requirement to open a chat first is implemented in the follow-up commit after this doc update.)*
+1. **`pump_template.json` (Headless `MailboxThreadDataSource` args, `d57866f`):**
+   - Persists pure-value config fields (`I`, `J`, `Z`, `String`, boxed primitives) + `args[5..8]` booleans for both `e2ee` and `open` buckets.
+   - `buildColdStartTemplateArgs()` synthesizes constructor args on a fresh process using `lastFbUserSession` + `lastThreadKeyById` (captured from `MessagesNotificationManager` / `X.5eu.<init>`) + `Unsafe.allocateInstance()` + `pumpBgExecutor`.
+   - Logs `[msgr-ar] pump using cold-start template for <tid> (e2ee=<bool>)`.
+
+2. **`photo_template.json` (Cold-start `PHOTO` archiving without `adapterArgs`, `9cda079`–`d52aed9`):**
+   - In `archiveFromObserverCallback`, when `lastAdapterArgs == null`, `extractColdStartPhotosFromRow()` runs on every non-recalled row.
+   - **Does not gate on `EQ8` (`hasAttachmentsMethod`, col 117):** verified live that `EQ8` returns `false` on E2EE `JQLResultSet` photo rows, while `ChildResultSetUtils.A01(msgList, row)` (`msgr_ar_cold_attach_v1`) returns the attachment row directly.
+   - Reads exact `mColumnCount` (`coerceIn(1, 320)`, covering `X.6rK`'s `245+` columns) with `getString` and `getNullableLong`/`getLong` — discovers `pk` (`c0`), MIME (`c19`), and UUID tokens (`c173`/`c174`/`c175`) structurally with **zero** hardcoded column indices.
+   - Normalizes `https://...tam-attachment/` → `msys://...tam-attachment/`; when `JQLResultSet` omits raw URIs (Messenger constructs them at adapter time), synthesizes `1-UUID` and `2-UUID` candidates (`content_type=1&is_decouple_tam=true`), preferring immediate `shared_prefs` matches or feeding up to 6 candidates into `tam-retry` + `tam-backfill`.
+   - Clones `photo_template.json` (`ver`, `item`, `msgId`), rewrites `tam-photo:` / `tam-thumbnail:` / URIs / UUIDs, and archives via `archiveSnapshotAsync()`.
+
+3. **`video_template.json` (Cold-start server-only `VIDEO` archiving, `4ad86b8`–`00d155c`):**
+   - Persists `video_template.json` (`ver`, `item`, `msgId`) from any real `VIDEO` (`X.5nf`) containing `.tam-attachment/` (excluding `file://`).
+   - On cold-start `video/*` rows with `pk` + UUID tokens, clones `VideoAttachment` recursively (`collectTamUrisRecursive` + `rewriteVideoTemplateRecursive` across `videoSources` `ImmutableList` and `MediaResource`).
+   - Picks `videoUuid = matchedUuid ?: uList.getOrElse(1) { uList[0] }` (putting the `shared_prefs`-matched or `c174` UUID in `videoSources`, and the other UUID in `thumbnailUri`).
+   - Calls `archiveSnapshotAsync(..., emptyList(), emptyList())` — **metadata-only / server-only (zero local `.mp4` or thumbnail mirroring)**, avoiding lag and disk bloat on long videos.
+
+> **Caveat on Android `force-stop`:** `am force-stop` / Settings Force Stop sets `stopped=true`, which blocks **all** FCM/push broadcasts at the OS level until Messenger is opened manually. `kill -9` / `LOW_MEMORY` keeps `stopped=false` and is fully covered by the three persisted templates above.
 
 ---
 
@@ -263,6 +277,9 @@ Every one of these addresses a real failure mode verified on-device:
 | **Recalled tombstone text archived as a real message** (`"[Recalled] X deleted a message"`) | `isPlaceholderTombstoneText()` / `tombstoneTextRegex` blocks EN/VI tombstone strings from `buildSnapshotInMemory()`, `archiveFromObserverCallback()`, and `liveCache`. |
 | **Open vs E2EE template cross-contamination in background pump** | Separate `threadSourceTemplateE2ee` and `threadSourceTemplateOpen` partitioned by `E2EE_THREAD_ID_CUTOFF = 1_000_000_000_000L`. |
 | **Bogus IDs flooding `MAX_CONCURRENT_PUMPS`** | Do **not** hook `MailboxSDKJNI` dispatch with guessed numeric IDs; only trigger `pumpThread()` from real thread IDs parsed out of `NotificationManager.notify`, `MessagesNotificationManager`, and `Activity.onResume`. |
+| **In-RAM `MailboxThreadDataSource` template lost on `LOW_MEMORY` kills** | Persisted pure-value `pump_template.json` (`e2ee` & `open` buckets) + `buildColdStartTemplateArgs()` (`lastFbUserSession` + `lastThreadKeyById` + `Unsafe.allocateInstance()`). |
+| **Cold-start E2EE `PHOTO` rows missed (`no adapterArgs yet`, `eq8=false`, no `msys://` URI in `JQLResultSet`)** | Removed `EQ8` gate when `msgr_ar_cold_attach_v1` wrapper is resolved; scanned all `mColumnCount` columns (`<= 320`); synthesized `1-UUID`/`2-UUID` `tam-attachment` URIs from `pk` + UUID tokens and cloned `photo_template.json`. |
+| **Cold-start E2EE `VIDEO` rows skipped (and avoiding `.mp4` mirroring bloat)** | Persisted `video_template.json` and recursively cloned `VideoAttachment` (`videoSources` + `MediaResource`) using matched/`c174` UUID as `videoSources` with `emptyList()` local/download paths (server-only, zero `.mp4` mirroring). |
 | **Deterministic live-recall UI diffing** | All 4 diff hooks (`OnCheckIsSameContent`, `isEquivalentProps`, `DiffUtil.Callback.areContentsTheSame`, `baseMsg.equals`) delegate to `shouldForceRerenderPair(a, b)` using identity-only `recalledMsgInstances` (never key-based flags). |
 
 ---
@@ -305,6 +322,7 @@ On cold start, verify all of these lines appear:
 - `hooked adapter -> ...`
 - `hooked N notification method(s)`
 - `thread source resolved (...)`
+- `cold-start attach wrapper -> A01`
 - `hooked border provider on N/N impl(s)`
 - `hooked section diff / isEquivalentProps / baseMsg equals / diff callback`
 
@@ -315,9 +333,12 @@ If any single line is missing, check the corresponding **Cache Key** row in Sect
 adb -s 127.0.0.1:5555 shell "su -c 'f=\$(ls -t /data/adb/lspd/log/modules_*.log | head -n 1); grep -E \"photo-fix|tam-retry|tam-backfill|pump skipped|recalled\\(|buildSnapshotInMemory\" \"\$f\" | tail -n 40'"
 ```
 What healthy output looks like:
+- Cold-start pump after `LOW_MEMORY`/`kill -9`: `pump using cold-start template for <tid> (e2ee=true|false)`
+- Cold-start photo capture: `cold-start attach synth k=<id> eq8=false ...` → `cold-start archived PHOTO k=<id> ... items=1 uris=1|6`
+- Cold-start server-only video capture: `cold-start archived VIDEO k=<id> eq8=false pk=<pk> video=<8hex> thumb=<8hex> ... (server-only)`
 - Fast background send: `tam-retry ok k=<id> try=1..7 kind=att bytes=<size>`
 - Missing 1-UUID key healed: `tam-backfill k=<id> 1-uuid -> <name>.jpg`
-- Recalled photo restore: `photo-fix k=<id> strUris=2 pref=<name>.jpg score=2 bytes=<fullres> rw=1..2 keyRw=2`
+- Recalled photo restore: `photo-fix k=<id> strUris=2 pref=<name>.jpg score=2 bytes=<fullres> rw=0..2 keyRw=0..2`
 - **Red flags to investigate:**
   - `pump skipped for <tid> (no template yet)` → Android likely killed Messenger via `LOW_MEMORY`; verify with `adb shell dumpsys activity exit-info com.facebook.orca | head -n 30`.
   - `photo-fix EMPTY k=<id> list=null|0` → `PhotoMessage` had an empty list field; check `photoMsgListField` resolution in `msgr_ar_models_v1`.
