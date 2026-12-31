@@ -160,6 +160,7 @@ object MessengerAntiRecall {
         }
     }
     private val vaultKeyTypes = ConcurrentHashMap<String, String>()
+    private val activeTamRetries = ConcurrentHashMap.newKeySet<String>()
     private val pumpExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "gsf-anti-recall-pump").apply { isDaemon = true }
     }
@@ -2707,22 +2708,31 @@ object MessengerAntiRecall {
             }
         }
 
-        val tamRetryDelaysMs = longArrayOf(250L, 600L, 1200L, 2500L, 5000L)
+        val tamRetryDelaysMs = longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L)
 
-        // Fan out every URI in parallel: msys:// -> fast local pool (with bounded retries while TAM finishes),
-        // https/http/content -> dedicated HTTP pool
+        // Fan out every URI in parallel: msys:// -> fast local pool (deduplicated retries while
+        // screen-off Doze finishes downloading full-res att.* over prev.*), https/http -> HTTP pool.
         for (uriStr in record.downloadUris) {
             if (uriStr.startsWith("msys://")) {
+                val retryKey = "${keys.firstOrNull() ?: ""}|$uriStr"
+                if (!activeTamRetries.add(retryKey)) {
+                    onItemDone()
+                    continue
+                }
+                var lastMirroredBankPath: String? = null
                 fun attemptTamMirror(attemptIdx: Int) {
                     ioExecutor.execute {
-                        var mirrored = false
+                        var gotFull = false
+                        var scheduledNext = false
                         try {
                             mediaDir.mkdirs()
-                            if (!mediaConcurrent.containsKey(uriStr)) {
-                                val tam = resolveTamMapping(ctx, uriStr)
-                                if (tam != null) {
+                            val tam = resolveTamMapping(ctx, uriStr)
+                            if (tam != null) {
+                                val isPrev = File(tam.localPath).name.startsWith("prev.")
+                                if (tam.localPath != lastMirroredBankPath) {
                                     val mirroredName = mirrorLocalFile(mediaDir, tam.localPath)
                                     if (mirroredName != null) {
+                                        lastMirroredBankPath = tam.localPath
                                         mediaConcurrent[uriStr] = mirroredName
                                         tamConcurrent[uriStr] = JSONObject().apply {
                                             put("pref", tam.prefName)
@@ -2730,31 +2740,37 @@ object MessengerAntiRecall {
                                             put("bank", tam.localPath)
                                             put("file", mirroredName)
                                         }
-                                        mirrored = true
                                         scheduleMediaFlush()
                                         if (attemptIdx > 0) {
                                             val sz = File(mediaDir, mirroredName).length()
                                             XposedBridge.log(
-                                                "$TAG: [msgr-ar] tam-retry ok k=${keys.firstOrNull()} try=$attemptIdx bytes=$sz"
+                                                "$TAG: [msgr-ar] tam-retry ok k=${keys.firstOrNull()} try=$attemptIdx " +
+                                                    "kind=${if (isPrev) "prev" else "att"} bytes=$sz"
                                             )
                                         }
                                     }
                                 }
-                            } else {
-                                mirrored = true
+                                if (!isPrev && lastMirroredBankPath != null) {
+                                    gotFull = true
+                                }
                             }
                         } catch (_: Throwable) {
                         } finally {
                             if (attemptIdx == 0) onItemDone()
-                            if (!mirrored && attemptIdx < tamRetryDelaysMs.size) {
+                            if (!gotFull && attemptIdx < tamRetryDelaysMs.size) {
                                 val delay = tamRetryDelaysMs[attemptIdx]
-                                runCatching {
+                                acquireBriefWakeLockIfScreenOff(delay + 5_000L)
+                                scheduledNext = runCatching {
                                     pumpExecutor.schedule(
                                         { attemptTamMirror(attemptIdx + 1) },
                                         delay,
                                         TimeUnit.MILLISECONDS,
                                     )
-                                }
+                                    true
+                                }.getOrDefault(false)
+                            }
+                            if (!scheduledNext) {
+                                activeTamRetries.remove(retryKey)
                             }
                         }
                     }
@@ -3041,6 +3057,15 @@ object MessengerAntiRecall {
         val localPath: String,
     )
 
+    private fun upgradePrevToAttPath(localPath: String): String {
+        val f = File(localPath)
+        val name = f.name
+        if (!name.startsWith("prev.")) return localPath
+        val parent = f.parentFile ?: return localPath
+        val att = File(parent, "att." + name.removePrefix("prev."))
+        return if (att.isFile && att.length() > 0L) att.absolutePath else localPath
+    }
+
     private fun resolveTamMapping(ctx: Context, uriStr: String): TamMapping? {
         if (!uriStr.startsWith("msys://") && !uriStr.contains(".tam-attachment/")) return null
         val lookupKey = "https://" + uriStr.substringAfter("://").substringBefore('?')
@@ -3049,7 +3074,7 @@ object MessengerAntiRecall {
                 ctx.getSharedPreferences(prefName, Context.MODE_PRIVATE).getString(lookupKey, null)
             }.getOrNull()
             if (!path.isNullOrEmpty() && File(path).isFile) {
-                return TamMapping(prefName, lookupKey, path)
+                return TamMapping(prefName, lookupKey, upgradePrevToAttPath(path))
             }
         }
         val prefsDir = File(ctx.applicationInfo.dataDir, "shared_prefs")
@@ -3061,7 +3086,7 @@ object MessengerAntiRecall {
             }.getOrNull()
             if (!path.isNullOrEmpty() && File(path).isFile) {
                 cachedTamPrefName = prefName
-                return TamMapping(prefName, lookupKey, path)
+                return TamMapping(prefName, lookupKey, upgradePrevToAttPath(path))
             }
         }
         return null
