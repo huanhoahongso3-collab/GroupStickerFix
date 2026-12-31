@@ -2752,6 +2752,17 @@ object MessengerAntiRecall {
                                 }
                                 if (!isPrev && lastMirroredBankPath != null) {
                                     gotFull = true
+                                    deriveFullResTamKey(tam.key)?.let { fullKey ->
+                                        runCatching {
+                                            val sp = ctx.getSharedPreferences(tam.prefName, Context.MODE_PRIVATE)
+                                            if (sp.getString(fullKey, null).isNullOrEmpty()) {
+                                                sp.edit().putString(fullKey, tam.localPath).apply()
+                                                XposedBridge.log(
+                                                    "$TAG: [msgr-ar] tam-backfill k=${keys.firstOrNull()} 1-uuid -> ${File(tam.localPath).name.takeLast(32)}"
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         } catch (_: Throwable) {
@@ -3025,6 +3036,18 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
+    private fun deriveFullResTamKey(key: String): String? {
+        if (!key.contains(".tam-attachment/")) return null
+        val prefix = key.substringBefore(".tam-attachment/") + ".tam-attachment/"
+        val rest = key.substringAfter(".tam-attachment/").substringBefore('?')
+        val parts = rest.split('/')
+        if (parts.size != 3) return null
+        val pk = parts[0]
+        if (pk.isEmpty() || !pk.all { it in '0'..'9' }) return null
+        if (parts[1].isEmpty() || parts[2].isEmpty()) return null
+        return "$prefix$pk/${parts[2]}"
+    }
+
     private fun restoreTamEntries(ctx: Context, mediaDir: File, tamMap: JSONObject?) {
         if (tamMap == null) return
         val it = tamMap.keys()
@@ -3044,9 +3067,24 @@ object MessengerAntiRecall {
                     mirrored.copyTo(bankFile, overwrite = true)
                 }
                 val sp = ctx.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+                val editor = sp.edit()
+                var changed = false
                 if (sp.getString(key, null) != bankPath) {
-                    sp.edit().putString(key, bankPath).apply()
+                    editor.putString(key, bankPath)
+                    changed = true
                 }
+                if (!bankFile.name.startsWith("prev.")) {
+                    deriveFullResTamKey(key)?.let { fullKey ->
+                        if (sp.getString(fullKey, null).isNullOrEmpty()) {
+                            editor.putString(fullKey, bankPath)
+                            changed = true
+                            XposedBridge.log(
+                                "$TAG: [msgr-ar] tam-backfill 1-uuid -> ${bankFile.name.takeLast(32)}"
+                            )
+                        }
+                    }
+                }
+                if (changed) editor.apply()
             }
         }
     }
