@@ -2949,8 +2949,26 @@ object MessengerAntiRecall {
         }
         val colLimit = runCatching {
             val f = attRs.javaClass.getDeclaredField("mColumnCount").apply { isAccessible = true }
-            (f.get(attRs) as? Number)?.toInt()?.coerceIn(1, 200)
-        }.getOrNull() ?: 128
+            (f.get(attRs) as? Number)?.toInt()?.coerceIn(1, 320)
+        }.getOrNull() ?: 260
+        val nullLongM = runCatching {
+            attRs.javaClass.getMethod("getNullableLong", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        }.getOrNull()
+        val longM = runCatching {
+            attRs.javaClass.getMethod("getLong", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        }.getOrNull()
+        val isUuidStr: (String) -> Boolean = { s ->
+            s.length == 36 && s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-' &&
+                s.all { c -> c == '-' || c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' }
+        }
+        val readColLong: (Int, Int) -> Long? = { aRow, col ->
+            val nl = nullLongM?.let {
+                try { it.invoke(attRs, aRow, col) as? Long } catch (_: Throwable) { null }
+            }
+            if (nl != null) nl else longM?.let {
+                try { it.invoke(attRs, aRow, col) as? Long } catch (_: Throwable) { null }
+            }
+        }
 
         val templateFile = File(File(ctx.filesDir, VAULT_DIR), PHOTO_TEMPLATE_FILE)
         val templateObj = if (templateFile.isFile) runCatching { JSONObject(templateFile.readText(Charsets.UTF_8)) }.getOrNull() else null
@@ -2969,9 +2987,17 @@ object MessengerAntiRecall {
             var thumbUri: String? = null
             var mime: String? = null
             val rowUris = LinkedHashSet<String>()
+            val rowUuids = LinkedHashSet<String>()
+            val rowPks = LinkedHashSet<Long>()
             var skipNonPhoto = false
 
             for (col in 0 until colLimit) {
+                val lv = readColLong(aRow, col)
+                if (lv != null && lv in 100_000_000L..9_999_999_999L) {
+                    if (rowPks.add(lv) && diagTokens.size < 16) {
+                        diagTokens.add("c$col:pk(len=${lv.toString().length})")
+                    }
+                }
                 val s = try {
                     strM.invoke(attRs, aRow, col) as? String
                 } catch (e: java.lang.reflect.InvocationTargetException) {
@@ -2985,10 +3011,10 @@ object MessengerAntiRecall {
                 } ?: continue
                 if (s.startsWith("video/") || s.startsWith("audio/")) {
                     skipNonPhoto = true
-                    if (diagTokens.size < 8) diagTokens.add("c$col:$s")
+                    if (diagTokens.size < 16) diagTokens.add("c$col:$s")
                 } else if (s.startsWith("image/") && mime == null) {
                     mime = s
-                    if (diagTokens.size < 8) diagTokens.add("c$col:$s")
+                    if (diagTokens.size < 16) diagTokens.add("c$col:$s")
                 } else if ((s.startsWith("msys://") || s.startsWith("https://") || s.startsWith("http://")) &&
                     s.contains(".tam-attachment/")
                 ) {
@@ -3001,8 +3027,11 @@ object MessengerAntiRecall {
                     } else if (segs == 3 && thumbUri == null) {
                         thumbUri = normalized
                     }
-                } else if (diagTokens.size < 10 &&
-                    (s.contains("tam") || s.contains("://") || s.contains("/") || s.startsWith("att.") || s.startsWith("prev."))
+                } else if (isUuidStr(s)) {
+                    rowUuids.add(s.uppercase())
+                    if (diagTokens.size < 16) diagTokens.add("c$col:uuid")
+                } else if (diagTokens.size < 16 &&
+                    (s.contains("tam") || s.contains("://") || s.contains("/") || s.startsWith("att.") || s.startsWith("prev.") || s.length in 32..64)
                 ) {
                     val tag = when {
                         s.contains("://") -> s.substringBefore("://") + "://" + s.substringAfter("://").substringBefore('/').take(24)
@@ -3012,10 +3041,41 @@ object MessengerAntiRecall {
                     diagTokens.add("c$col:$tag")
                 }
             }
+            if (rowUris.isEmpty() && !skipNonPhoto && mime != null && rowPks.isNotEmpty() && rowUuids.isNotEmpty()) {
+                val uList = rowUuids.toList()
+                val pkList = rowPks.toList()
+                val candidates = LinkedHashSet<String>()
+                for (pk in pkList) {
+                    for (u in uList) {
+                        candidates.add("msys://com.facebook.orca.tam-attachment/$pk/$u?content_type=1&is_decouple_tam=true")
+                    }
+                    if (uList.size >= 2) {
+                        for (i in uList.indices) {
+                            for (j in uList.indices) {
+                                if (i != j && candidates.size < 12) {
+                                    candidates.add("msys://com.facebook.orca.tam-attachment/$pk/${uList[i]}/${uList[j]}?content_type=1&is_decouple_tam=true")
+                                }
+                            }
+                        }
+                    }
+                }
+                val matched = candidates.filter { resolveTamMapping(ctx, it) != null }
+                val chosen = if (matched.isNotEmpty()) matched else candidates.take(6)
+                for (u in chosen) {
+                    rowUris.add(u)
+                    val segs = u.substringAfter(".tam-attachment/").substringBefore('?').split('/').size
+                    if (segs == 2 && fullUri == null) fullUri = u
+                    else if (segs == 3 && thumbUri == null) thumbUri = u
+                }
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] cold-start attach synth k=$primaryKey eq8=$hasAttach pks=${pkList.size} " +
+                        "uuids=${uList.size} matched=${matched.size} chosen=${chosen.size} diag=$diagTokens"
+                )
+            }
             if (rowUris.isEmpty() || (skipNonPhoto && mime == null)) {
                 XposedBridge.log(
                     "$TAG: [msgr-ar] cold-start attach noUri k=$primaryKey eq8=$hasAttach aRow=$aRow/$attCount " +
-                        "cols=$colLimit skipNonPhoto=$skipNonPhoto mime=$mime diag=$diagTokens"
+                        "cols=$colLimit skipNonPhoto=$skipNonPhoto mime=$mime pks=${rowPks.size} uuids=${rowUuids.size} diag=$diagTokens"
                 )
                 continue
             }
