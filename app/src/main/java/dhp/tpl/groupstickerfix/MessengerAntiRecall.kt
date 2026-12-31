@@ -200,11 +200,13 @@ object MessengerAntiRecall {
     private val lastThreadKeyById = ConcurrentHashMap<Long, Any>()
     private const val PUMP_TEMPLATE_FILE = "pump_template.json"
     private const val PHOTO_TEMPLATE_FILE = "photo_template.json"
+    private const val VIDEO_TEMPLATE_FILE = "video_template.json"
     private const val CHILD_RESULT_SET_UTILS = "com.facebook.messenger.orca.ChildResultSetUtils"
     private const val CQL_RESULT_SET_IMPL = "com.facebook.msys.mci.CQLResultSetImpl"
     private const val JQL_RESULT_SET_CLS = "com.facebook.msys.mci.JQLResultSet"
     private const val COLD_ATTACH_METHOD_NAME = "getOrcaTempMessageAttachmentListFromOrcaTempMessageListNative"
     private val photoTemplateSaved = AtomicBoolean(false)
+    private val videoTemplateSaved = AtomicBoolean(false)
     @Volatile private var coldAttachWrapperMethod: Method? = null
     @Volatile private var coldAttachMethod: Method? = null
     @Volatile private var cqlGetCountMethod: Method? = null
@@ -2866,6 +2868,111 @@ object MessengerAntiRecall {
         }
     }
 
+    private fun persistVideoTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
+        if (videoTemplateSaved.get()) return
+        val b64 = json.optString("item").takeIf { it.isNotEmpty() } ?: return
+        val raw = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
+        val ascii = raw.replace(0.toByte()).decodeToString()
+        if (!ascii.contains(".tam-attachment/") || ascii.contains("file://")) return
+        if (!videoTemplateSaved.compareAndSet(false, true)) return
+        val payload = JSONObject().apply {
+            put("ver", appVersionCode)
+            put("item", b64)
+            if (!msgId.isNullOrEmpty()) put("msgId", msgId)
+        }.toString()
+        recordIoExecutor.execute {
+            runCatching {
+                val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
+                val target = File(root, VIDEO_TEMPLATE_FILE)
+                val tmp = File(root, "$VIDEO_TEMPLATE_FILE.tmp")
+                tmp.writeText(payload, Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    private fun collectTamUrisRecursive(
+        obj: Any?,
+        out: MutableList<String>,
+        visited: MutableSet<Any>,
+        depth: Int = 0,
+    ) {
+        if (obj == null || depth > 4) return
+        val pkg = obj.javaClass.name
+        if (obj is String) {
+            if (obj.contains(".tam-attachment/") && !out.contains(obj)) out.add(obj)
+            return
+        }
+        if (obj is Uri) {
+            val s = obj.toString()
+            if (s.contains(".tam-attachment/") && !out.contains(s)) out.add(s)
+            return
+        }
+        if (!visited.add(obj)) return
+        if (obj is Iterable<*>) {
+            for (el in obj) collectTamUrisRecursive(el, out, visited, depth + 1)
+            return
+        }
+        if (pkg.startsWith("java.") || pkg.startsWith("android.")) return
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull() ?: continue
+                collectTamUrisRecursive(v, out, visited, depth + 1)
+            }
+            c = c.superclass
+        }
+    }
+
+    private fun rewriteVideoTemplateRecursive(
+        obj: Any?,
+        uriMap: Map<String, String>,
+        tmplMsgId: String,
+        newMsgId: String,
+        newUuid: String,
+        visited: MutableSet<Any>,
+        depth: Int = 0,
+    ) {
+        if (obj == null || depth > 4 || !visited.add(obj)) return
+        if (obj is Iterable<*>) {
+            for (el in obj) rewriteVideoTemplateRecursive(el, uriMap, tmplMsgId, newMsgId, newUuid, visited, depth + 1)
+            return
+        }
+        val pkg = obj.javaClass.name
+        if (pkg.startsWith("java.") || pkg.startsWith("android.")) return
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                runCatching {
+                    f.isAccessible = true
+                    when (val v = f.get(obj)) {
+                        is String -> {
+                            val mapped = uriMap[v]
+                            when {
+                                mapped != null -> f.set(obj, mapped)
+                                tmplMsgId.length >= 4 && v == tmplMsgId -> f.set(obj, newMsgId)
+                                v.length == 36 && v[8] == '-' && v[13] == '-' && v[18] == '-' && v[23] == '-' &&
+                                    uriMap.keys.none { it.contains(v, ignoreCase = true) } -> f.set(obj, newUuid)
+                            }
+                        }
+                        is Uri -> {
+                            val mapped = uriMap[v.toString()]
+                            if (mapped != null) f.set(obj, Uri.parse(mapped))
+                        }
+                        null -> Unit
+                        else -> rewriteVideoTemplateRecursive(v, uriMap, tmplMsgId, newMsgId, newUuid, visited, depth + 1)
+                    }
+                }
+            }
+            c = c.superclass
+        }
+    }
+
     private fun ByteArray.replace(target: Byte): ByteArray {
         val out = ByteArray(size)
         var j = 0
@@ -2989,6 +3096,7 @@ object MessengerAntiRecall {
             val rowUris = LinkedHashSet<String>()
             val rowUuids = LinkedHashSet<String>()
             val rowPks = LinkedHashSet<Long>()
+            var isVideo = false
             var skipNonPhoto = false
 
             for (col in 0 until colLimit) {
@@ -3010,6 +3118,7 @@ object MessengerAntiRecall {
                     null
                 } ?: continue
                 if (s.startsWith("video/") || s.startsWith("audio/")) {
+                    if (s.startsWith("video/")) isVideo = true
                     skipNonPhoto = true
                     if (diagTokens.size < 16) diagTokens.add("c$col:$s")
                 } else if (s.startsWith("image/") && mime == null) {
@@ -3071,6 +3180,60 @@ object MessengerAntiRecall {
                     "$TAG: [msgr-ar] cold-start attach synth k=$primaryKey eq8=$hasAttach pks=${pkList.size} " +
                         "uuids=${uList.size} matched=${matched.size} chosen=${chosen.size} diag=$diagTokens"
                 )
+            }
+            if (isVideo && rowPks.isNotEmpty() && rowUuids.isNotEmpty()) {
+                val vFile = File(File(ctx.filesDir, VAULT_DIR), VIDEO_TEMPLATE_FILE)
+                val vObj = if (vFile.isFile) runCatching { JSONObject(vFile.readText(Charsets.UTF_8)) }.getOrNull() else null
+                val canBuildVideo = vObj != null &&
+                    vObj.optLong("ver", -1L) == appVersionCode &&
+                    vObj.optString("item").isNotEmpty()
+                if (canBuildVideo) {
+                    val vItem = unmarshalParcelableBase64(vObj!!.optString("item"), VIDEO_CLS, cl)
+                    if (vItem != null) {
+                        val tmplUris = ArrayList<String>()
+                        val scanVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+                        collectTamUrisRecursive(vItem, tmplUris, scanVisited)
+                        val pk = rowPks.first()
+                        val uList = rowUuids.toList()
+                        val newVideoUri = "msys://com.facebook.orca.tam-attachment/$pk/${uList[0]}"
+                        val newThumbUri = "msys://com.facebook.orca.tam-attachment/$pk/${uList.getOrElse(1) { uList[0] }}"
+                        if (tmplUris.isNotEmpty()) {
+                            val uriMap = HashMap<String, String>()
+                            uriMap[tmplUris[0]] = newVideoUri
+                            if (tmplUris.size >= 2) uriMap[tmplUris[1]] = newThumbUri
+                            val rwVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+                            rewriteVideoTemplateRecursive(
+                                vItem,
+                                uriMap,
+                                vObj.optString("msgId"),
+                                primaryKey,
+                                java.util.UUID.randomUUID().toString().uppercase(),
+                                rwVisited,
+                            )
+                            val b64 = (vItem as? Parcelable)?.let { marshalParcelableBase64(it) }
+                            if (b64 != null) {
+                                val vJson = JSONObject().apply {
+                                    put("ver", appVersionCode)
+                                    put("ts", System.currentTimeMillis())
+                                    put("type", TYPE_VIDEO)
+                                    put("item", b64)
+                                    put("summary", "[Video]")
+                                }
+                                // Keep video on server (no .mp4 mirroring requested)
+                                archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), emptyList()), keys)
+                                XposedBridge.log(
+                                    "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach pk=$pk uuids=${uList.size} (server-only)"
+                                )
+                                return true
+                            }
+                        }
+                    }
+                } else {
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] cold-start video skip k=$primaryKey eq8=$hasAttach (no video_template yet)"
+                    )
+                }
+                continue
             }
             if (rowUris.isEmpty() || (skipNonPhoto && mime == null)) {
                 XposedBridge.log(
@@ -3162,8 +3325,9 @@ object MessengerAntiRecall {
             XposedBridge.log("$TAG: [msgr-ar] buildSnapshotInMemory null for ${msg.javaClass.name} keys=${keys.firstOrNull()} ($detail)")
             return
         }
-        if (record.json.optString("type") == TYPE_PHOTO) {
-            persistPhotoTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
+        when (record.json.optString("type")) {
+            TYPE_PHOTO -> persistPhotoTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
+            TYPE_VIDEO -> persistVideoTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
         }
         archiveSnapshotAsync(ctx, record, keys)
     }
