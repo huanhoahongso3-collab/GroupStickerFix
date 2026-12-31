@@ -396,6 +396,10 @@ object MessengerAntiRecall {
 
         // 6) Resolve and hook native Litho border overlay around recalled messages & media
         installBorderHooks(lp, modulePath, cl)
+
+        // 7) MailboxSDKJNI dispatch capture trigger + MSYS/Litho placeholder fallback
+        installMailboxSdkJniCaptureHooks(cl)
+        installMsysAndPlaceholderHooks(lp, modulePath, cl)
     }
 
     private fun ensureAppContextHook() {
@@ -4435,6 +4439,186 @@ object MessengerAntiRecall {
             }
             canvas.drawRoundRect(rect, radius, radius, strokePaint)
             param.result = null
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 7) MailboxSDKJNI dispatch capture trigger + MSYS/Litho placeholder fallback
+    // -------------------------------------------------------------------------
+
+    private val sdkJniHookInstalled = AtomicBoolean(false)
+    private val sdkJniLastTriggerMs = ConcurrentHashMap<Long, Long>()
+    private val placeholderHookInstalled = AtomicBoolean(false)
+    private val placeholderRegex = Regex(
+        "^([^\\r\\n]{1,64}?)\\s+((?:has\\s+|have\\s+)?(?:deleted|unsent|removed)\\s+(?:a|an)\\s+(message|photo|video|voice message|attachment)(\\.?))$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun installMailboxSdkJniCaptureHooks(cl: ClassLoader) {
+        if (!sdkJniHookInstalled.compareAndSet(false, true)) return
+        val cls = XposedHelpers.findClassIfExists("com.facebook.sdk.mca.MailboxSDKJNI", cl) ?: run {
+            XposedBridge.log("$TAG: [msgr-ar] MailboxSDKJNI not found")
+            return
+        }
+        val dispatchHook = object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                if (threadSourceTemplateArgs == null && perThreadTemplates.isEmpty()) return
+                val args = param.args ?: return
+                val now = System.currentTimeMillis()
+                // Skip arg[0] (commandId: int) and scan remaining args for candidate thread IDs
+                for (i in 1 until args.size) {
+                    val v = args[i] ?: continue
+                    val tid = when (v) {
+                        is Long -> if (v in 100_000_000L..9_999_999_999_999_999L) v else 0L
+                        is String -> {
+                            if (v.length in 9..16 && v.all { it in '0'..'9' }) v.toLongOrNull() ?: 0L else 0L
+                        }
+                        else -> 0L
+                    }
+                    if (tid <= 0L) continue
+                    val prev = sdkJniLastTriggerMs[tid] ?: 0L
+                    if (now - prev >= 3_000L) {
+                        sdkJniLastTriggerMs[tid] = now
+                        pumpThread(tid)
+                    }
+                }
+            }
+        }
+        var hooked = 0
+        try {
+            for (m in cls.declaredMethods) {
+                if (!Modifier.isStatic(m.modifiers) || !m.name.startsWith("dispatch")) continue
+                val p = m.parameterTypes
+                if (p.size < 2 || p[0] != Int::class.javaPrimitiveType) continue
+                try {
+                    XposedBridge.hookMethod(m, dispatchHook)
+                    hooked++
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: [msgr-ar] MailboxSDKJNI hook error: $t")
+        }
+        XposedBridge.log("$TAG: [msgr-ar] hooked $hooked MailboxSDKJNI dispatch method(s) for proactive capture")
+    }
+
+    private fun installMsysAndPlaceholderHooks(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        cl: ClassLoader,
+    ) {
+        if (!placeholderHookInstalled.compareAndSet(false, true)) return
+
+        val resultRewriter = object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (param.throwable != null || !HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                val cs = param.result as? CharSequence ?: return
+                val rewritten = rewriteDeletedPlaceholder(cs) ?: return
+                val retType = (param.method as? Method)?.returnType
+                param.result = if (retType == String::class.java) rewritten.toString() else rewritten
+            }
+        }
+
+        val firstArgRewriter = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
+                val cs = param.args.getOrNull(0) as? CharSequence ?: return
+                val rewritten = rewriteDeletedPlaceholder(cs) ?: return
+                val p0 = (param.method as? Method)?.parameterTypes?.getOrNull(0)
+                param.args[0] = if (p0 == String::class.java) rewritten.toString() else rewritten
+            }
+        }
+
+        // 1) MSYS ResultSet getString hooks
+        val rsClasses = listOf(
+            "com.facebook.msys.mci.JQLResultSet",
+            "com.facebook.msys.mci.CQLResultSetImpl",
+            "com.facebook.msys.mci.CQLResultSet",
+        )
+        var rsHooked = 0
+        for (name in rsClasses) {
+            val cls = XposedHelpers.findClassIfExists(name, cl) ?: continue
+            try {
+                for (m in cls.declaredMethods) {
+                    if (m.name != "getString") continue
+                    if (Modifier.isAbstract(m.modifiers) || Modifier.isNative(m.modifiers) || m.isBridge) continue
+                    if (!CharSequence::class.java.isAssignableFrom(m.returnType)) continue
+                    XposedBridge.hookMethod(m, resultRewriter)
+                    rsHooked++
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        // 2) TextView.setText fallback
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                android.widget.TextView::class.java,
+                "setText",
+                CharSequence::class.java,
+                firstArgRewriter,
+            )
+        }
+
+        // 3) DexKit-resolved Litho text builders (cached)
+        var lithoHooked = 0
+        val lithoMethods = Resolver.resolve(lp, modulePath, -1, "msgr_ar_litho_text_v1") { bridge ->
+            val found = mutableListOf<MethodData>()
+            val classes = bridge.findClass {
+                matcher {
+                    addMethod {
+                        paramTypes("java.lang.CharSequence")
+                    }
+                    addMethod {
+                        paramTypes("android.graphics.Typeface")
+                    }
+                    addMethod {
+                        paramTypes("android.text.TextUtils\$TruncateAt")
+                    }
+                }
+            }
+            for (c in classes.take(8)) {
+                for (m in c.methods) {
+                    if (m.paramTypeNames.size == 1 && m.paramTypeNames[0] == "java.lang.CharSequence") {
+                        found.add(m)
+                    }
+                }
+            }
+            found.ifEmpty { null }
+        }
+        if (lithoMethods != null) {
+            for (m in lithoMethods) {
+                if (Modifier.isAbstract(m.modifiers) || Modifier.isNative(m.modifiers)) continue
+                runCatching {
+                    XposedBridge.hookMethod(m, firstArgRewriter)
+                    lithoHooked++
+                }
+            }
+        }
+
+        XposedBridge.log("$TAG: [msgr-ar] placeholder fallback hooks installed (msys=$rsHooked, litho=$lithoHooked)")
+    }
+
+    private fun rewriteDeletedPlaceholder(input: CharSequence): CharSequence? {
+        val len = input.length
+        if (len < 15 || len > 120) return null
+        val s = input.toString()
+        val lower = s.lowercase(java.util.Locale.US)
+        if (!lower.contains("deleted") && !lower.contains("unsent") && !lower.contains("removed")) {
+            return null
+        }
+        val match = placeholderRegex.matchEntire(s) ?: return null
+        val phraseGroup = match.groups[2] ?: return null
+        val noun = (match.groups[3]?.value ?: "message").lowercase(java.util.Locale.US)
+        val dot = match.groups[4]?.value ?: ""
+        val replacement = "deleted the $noun above$dot"
+        val start = phraseGroup.range.first
+        val end = phraseGroup.range.last + 1
+        return if (input is android.text.Spanned) {
+            android.text.SpannableStringBuilder(input).replace(start, end, replacement)
+        } else {
+            s.replaceRange(start, end, replacement)
         }
     }
 }

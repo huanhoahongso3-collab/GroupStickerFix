@@ -426,6 +426,10 @@ When a message arrives while the chat (or app) is closed (e.g., lock screen or a
   grep -rn "MailboxThreadDataSource\|addObserver: \|removeObserver: \|MAILBOX_MESSAGE_LIST_ADAPT_START" smali_out/
   ```
 
+### I. `MailboxSDKJNI` Proactive Capture & MSYS/Litho Placeholder Fallback (`msgr_ar_litho_text_v1`)
+- **`installMailboxSdkJniCaptureHooks`:** Hooks static `dispatch*(int commandId, ...)` methods on `com.facebook.sdk.mca.MailboxSDKJNI`. Scans arguments for numeric thread IDs (debounced `3s` per thread) and triggers `pumpThread(tid)` proactively so threads touched by background/E2EE MSYS operations are archived before the user opens them.
+- **`installMsysAndPlaceholderHooks`:** Hooks `JQLResultSet` / `CQLResultSetImpl` / `CQLResultSet.getString`, `TextView.setText(CharSequence)`, and DexKit-resolved Litho text builders (`msgr_ar_litho_text_v1`: classes with `(CharSequence)`, `(Typeface)`, and `(TextUtils$TruncateAt)` methods) to rewrite any fallback deleted-message placeholder text (`"X unsent a message"` → `"X deleted the message above"`).
+
 ### G. Non-Root (LSPatch) Preference Sync (`PrefsProvider.kt`, `Prefs.kt`, `SettingsActivity.kt`, `HookEntry.kt`)
 - Root **LSPosed** uses `XSharedPreferences` (throttled with a `500ms` reload TTL in `HookPrefs.canUseXprefs()` so hot hooks like `baseMsg.equals` and `Drawable.draw` stay fast).
 - Non-root **LSPatch** reads settings via:
