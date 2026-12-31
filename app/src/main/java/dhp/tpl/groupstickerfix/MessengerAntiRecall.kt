@@ -34,6 +34,8 @@ import org.luckypray.dexkit.query.matchers.ClassMatcher
 import org.luckypray.dexkit.query.matchers.MethodMatcher
 import org.luckypray.dexkit.result.MethodData
 import java.io.File
+import java.lang.ref.ReferenceQueue
+import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -208,9 +210,25 @@ object MessengerAntiRecall {
                 size > 64
         }
     )
+    private class WeakIdentityKey(obj: Any, queue: ReferenceQueue<Any>? = null) : WeakReference<Any>(obj, queue) {
+        private val hash: Int = System.identityHashCode(obj)
+        override fun hashCode(): Int = hash
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is WeakIdentityKey) return false
+            if (hash != other.hash) return false
+            val a = get() ?: return false
+            val b = other.get() ?: return false
+            return a === b
+        }
+    }
+
     private val recalledKeys = ConcurrentHashMap.newKeySet<String>()
-    private val recalledMsgInstances: MutableMap<Any, Boolean> =
-        Collections.synchronizedMap(WeakHashMap())
+    private val recalledMsgQueue = ReferenceQueue<Any>()
+    private val recalledMsgInstances = ConcurrentHashMap<WeakIdentityKey, Boolean>()
+    private val inBaseMsgEqualsHook = object : ThreadLocal<Boolean>() {
+        override fun initialValue(): Boolean = false
+    }
     private val diffEventFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val diffCallbackListFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val spannableClassCache = ConcurrentHashMap<Class<*>, Boolean>()
@@ -2555,23 +2573,7 @@ object MessengerAntiRecall {
 
         val writeRecord: (Boolean) -> Unit = { includeMedia ->
             recDir.mkdirs()
-            val payload = if (!includeMedia || (mediaConcurrent.isEmpty() && tamConcurrent.isEmpty())) {
-                baseJsonStr
-            } else {
-                val copy = JSONObject(baseJsonStr)
-                if (mediaConcurrent.isNotEmpty()) {
-                    val mm = JSONObject()
-                    for ((k, v) in mediaConcurrent) mm.put(k, v)
-                    copy.put("media", mm)
-                }
-                if (tamConcurrent.isNotEmpty()) {
-                    val tm = JSONObject()
-                    for ((k, v) in tamConcurrent) tm.put(k, v)
-                    copy.put("tam", tm)
-                }
-                copy.toString()
-            }
-            val bytes = payload.toByteArray(Charsets.UTF_8)
+            val mergedBase = if (includeMedia) JSONObject(baseJsonStr) else null
             for (k in keys) {
                 val h = hashKey(k)
                 val cachedType = vaultKeyTypes[h]
@@ -2587,6 +2589,38 @@ object MessengerAntiRecall {
                     }.getOrDefault("")
                     vaultKeyTypes[h] = existingType
                     if (existingType in RICHER_RECORD_TYPES) continue
+                }
+                val bytes = if (!includeMedia || (mediaConcurrent.isEmpty() && tamConcurrent.isEmpty())) {
+                    baseJsonStr.toByteArray(Charsets.UTF_8)
+                } else {
+                    val copy = JSONObject(mergedBase!!.toString())
+                    val existingObj = if (target.exists()) {
+                        runCatching { JSONObject(target.readText(Charsets.UTF_8)) }.getOrNull()
+                    } else null
+                    val mm = JSONObject()
+                    existingObj?.optJSONObject("media")?.let { prev ->
+                        val it = prev.keys()
+                        while (it.hasNext()) {
+                            val mk = it.next()
+                            val mv = prev.optString(mk)
+                            if (mv.isNotEmpty()) mm.put(mk, mv)
+                        }
+                    }
+                    for ((mk, mv) in mediaConcurrent) mm.put(mk, mv)
+                    if (mm.length() > 0) copy.put("media", mm)
+
+                    val tm = JSONObject()
+                    existingObj?.optJSONObject("tam")?.let { prev ->
+                        val it = prev.keys()
+                        while (it.hasNext()) {
+                            val tk = it.next()
+                            prev.optJSONObject(tk)?.let { tv -> tm.put(tk, tv) }
+                        }
+                    }
+                    for ((tk, tv) in tamConcurrent) tm.put(tk, tv)
+                    if (tm.length() > 0) copy.put("tam", tm)
+
+                    copy.toString().toByteArray(Charsets.UTF_8)
                 }
                 target.writeBytes(bytes)
                 vaultKeyTypes[h] = recType
@@ -2635,33 +2669,59 @@ object MessengerAntiRecall {
             }
         }
 
-        // Fan out every URI in parallel: msys:// -> fast local pool, https/http/content -> dedicated HTTP pool
+        val tamRetryDelaysMs = longArrayOf(250L, 600L, 1200L, 2500L, 5000L)
+
+        // Fan out every URI in parallel: msys:// -> fast local pool (with bounded retries while TAM finishes),
+        // https/http/content -> dedicated HTTP pool
         for (uriStr in record.downloadUris) {
             if (uriStr.startsWith("msys://")) {
-                ioExecutor.execute {
-                    try {
-                        mediaDir.mkdirs()
-                        if (!mediaConcurrent.containsKey(uriStr)) {
-                            val tam = resolveTamMapping(ctx, uriStr)
-                            if (tam != null) {
-                                val mirroredName = mirrorLocalFile(mediaDir, tam.localPath)
-                                if (mirroredName != null) {
-                                    mediaConcurrent[uriStr] = mirroredName
-                                    tamConcurrent[uriStr] = JSONObject().apply {
-                                        put("pref", tam.prefName)
-                                        put("key", tam.key)
-                                        put("bank", tam.localPath)
-                                        put("file", mirroredName)
+                fun attemptTamMirror(attemptIdx: Int) {
+                    ioExecutor.execute {
+                        var mirrored = false
+                        try {
+                            mediaDir.mkdirs()
+                            if (!mediaConcurrent.containsKey(uriStr)) {
+                                val tam = resolveTamMapping(ctx, uriStr)
+                                if (tam != null) {
+                                    val mirroredName = mirrorLocalFile(mediaDir, tam.localPath)
+                                    if (mirroredName != null) {
+                                        mediaConcurrent[uriStr] = mirroredName
+                                        tamConcurrent[uriStr] = JSONObject().apply {
+                                            put("pref", tam.prefName)
+                                            put("key", tam.key)
+                                            put("bank", tam.localPath)
+                                            put("file", mirroredName)
+                                        }
+                                        mirrored = true
+                                        scheduleMediaFlush()
+                                        if (attemptIdx > 0) {
+                                            val sz = File(mediaDir, mirroredName).length()
+                                            XposedBridge.log(
+                                                "$TAG: [msgr-ar] tam-retry ok k=${keys.firstOrNull()} try=$attemptIdx bytes=$sz"
+                                            )
+                                        }
                                     }
-                                    scheduleMediaFlush()
+                                }
+                            } else {
+                                mirrored = true
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            if (attemptIdx == 0) onItemDone()
+                            if (!mirrored && attemptIdx < tamRetryDelaysMs.size) {
+                                val delay = tamRetryDelaysMs[attemptIdx]
+                                runCatching {
+                                    pumpExecutor.schedule(
+                                        { attemptTamMirror(attemptIdx + 1) },
+                                        delay,
+                                        TimeUnit.MILLISECONDS,
+                                    )
                                 }
                             }
                         }
-                    } catch (_: Throwable) {
-                    } finally {
-                        onItemDone()
                     }
                 }
+                attemptTamMirror(0)
             } else {
                 httpMediaExecutor.execute {
                     try {
@@ -3368,15 +3428,26 @@ object MessengerAntiRecall {
     private fun mirrorLocalFile(mediaDir: File, origPath: String): String? {
         return runCatching {
             val src = File(origPath)
-            if (!src.isFile || !src.canRead() || src.length() !in 1..MAX_SINGLE_MEDIA_BYTES) return null
+            val srcLen = src.length()
+            if (!src.isFile || !src.canRead() || srcLen !in 1..MAX_SINGLE_MEDIA_BYTES) return null
             if (src.parentFile?.absolutePath == mediaDir.absolutePath) return src.name
             val safeName = src.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(48)
             val dstName = "${hashKey(origPath).take(24)}_$safeName"
             val dst = File(mediaDir, dstName)
-            if (!dst.exists() || dst.length() != src.length()) {
-                src.copyTo(dst, overwrite = true)
+            if (!dst.exists() || dst.length() != srcLen) {
+                val tmp = File(mediaDir, "$dstName.tmp-${Thread.currentThread().id}")
+                try {
+                    src.copyTo(tmp, overwrite = true)
+                    if (!tmp.renameTo(dst)) {
+                        tmp.copyTo(dst, overwrite = true)
+                        tmp.delete()
+                    }
+                } catch (t: Throwable) {
+                    tmp.delete()
+                    throw t
+                }
             }
-            dstName
+            if (dst.isFile && dst.length() > 0L) dstName else null
         }.getOrNull()
     }
 
@@ -3433,14 +3504,16 @@ object MessengerAntiRecall {
         if (msg == null) return
         recalledKeys.addAll(extractSa7Keys(msg))
         if (markInstance) {
-            synchronized(recalledMsgInstances) {
-                recalledMsgInstances[msg] = true
+            while (true) {
+                val dead = recalledMsgQueue.poll() as? WeakIdentityKey ?: break
+                recalledMsgInstances.remove(dead)
             }
+            recalledMsgInstances[WeakIdentityKey(msg, recalledMsgQueue)] = true
         }
     }
 
     private fun isRecalledInstance(sa7: Any?): Boolean =
-        sa7 != null && synchronized(recalledMsgInstances) { recalledMsgInstances.containsKey(sa7) }
+        sa7 != null && recalledMsgInstances.containsKey(WeakIdentityKey(sa7))
 
     private fun isRecalledMsg(sa7: Any?): Boolean {
         if (sa7 == null) return false
@@ -4686,12 +4759,18 @@ object MessengerAntiRecall {
 
     private val baseMsgEqualsHook = object : XC_MethodHook() {
         override fun afterHookedMethod(param: MethodHookParam) {
+            if (inBaseMsgEqualsHook.get() == true) return
             if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
             if (param.result != true) return
             val self = param.thisObject ?: return
             val other = param.args.getOrNull(0) ?: return
-            if (shouldForceRerenderPair(self, other)) {
-                param.result = false
+            inBaseMsgEqualsHook.set(true)
+            try {
+                if (shouldForceRerenderPair(self, other)) {
+                    param.result = false
+                }
+            } finally {
+                inBaseMsgEqualsHook.set(false)
             }
         }
     }
