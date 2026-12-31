@@ -2958,7 +2958,7 @@ object MessengerAntiRecall {
                             }
                         }
                     }
-                    marshalParcelableBase64(photoItem)?.let(itemsArr::put)
+                    (photoItem as? Parcelable)?.let { marshalParcelableBase64(it) }?.let(itemsArr::put)
                 }
             }
         }
