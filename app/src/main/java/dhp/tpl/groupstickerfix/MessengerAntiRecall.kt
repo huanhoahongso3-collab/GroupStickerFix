@@ -2172,17 +2172,22 @@ object MessengerAntiRecall {
 
                 // Case B: Tombstone or E2EE-wiped row -> restore from live RAM cache, then Disk Vault, then notif fallback
                 recalledKeys.addAll(keys)
-                val cached = keys.firstNotNullOfOrNull { liveCache[it] }
+                val cached = keys.firstNotNullOfOrNull { liveCache[it]?.takeIf(::isUsableMessageForCache) }
                 if (cached != null) {
                     restoreMirroredMediaIfNeeded(keys)
                     val finalMsg = prepareRecalledMessage(cached, forceClone = true, keys = keys)
-                    param.result = finalMsg
-                    markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
+                    if (isUsableMessageForCache(finalMsg)) {
+                        param.result = finalMsg
+                        markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
+                        XposedBridge.log(
+                            "$TAG: [msgr-ar] recalled(B-cache) ${finalMsg.javaClass.simpleName} k=${keys.firstOrNull()} " +
+                                "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== cached}"
+                        )
+                        return
+                    }
                     XposedBridge.log(
-                        "$TAG: [msgr-ar] recalled(B-cache) ${finalMsg.javaClass.simpleName} k=${keys.firstOrNull()} " +
-                            "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== cached}"
+                        "$TAG: [msgr-ar] recalled(B-cache-empty) ${cached.javaClass.simpleName} k=${keys.firstOrNull()} -> falling back to disk"
                     )
-                    return
                 }
 
                 val ctx = resolveAppContext()
@@ -2240,7 +2245,22 @@ object MessengerAntiRecall {
         return out.toList()
     }
 
+    private fun isUsableMessageForCache(msg: Any): Boolean = when {
+        photoModel?.msgCls?.isInstance(msg) == true -> {
+            val list = runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull()
+            list != null && list.any { it != null }
+        }
+        videoModel?.msgCls?.isInstance(msg) == true ->
+            runCatching { videoMsgField?.get(msg) }.getOrNull() != null
+        textModel?.msgCls?.isInstance(msg) == true -> {
+            val text = runCatching { (textMsgCharField?.get(msg) as? CharSequence)?.toString() }.getOrNull()
+            !text.isNullOrEmpty() && !isPlaceholderTombstoneText(text)
+        }
+        else -> true
+    }
+
     private fun cacheLive(keys: List<String>, msg: Any) {
+        if (!isUsableMessageForCache(msg)) return
         for (k in keys) {
             liveCache[k] = msg
         }
@@ -2427,7 +2447,13 @@ object MessengerAntiRecall {
 
     private fun promoteThumbnailToFullRes(msg: Any, keys: List<String> = emptyList()) {
         if (photoModel?.msgCls?.isInstance(msg) != true) return
-        val list = runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull() ?: return
+        val list = runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull()
+        if (list.isNullOrEmpty()) {
+            XposedBridge.log(
+                "$TAG: [msgr-ar] photo-fix EMPTY k=${keys.firstOrNull()} list=${if (list == null) "null" else "0"}"
+            )
+            return
+        }
         val ctx = resolveAppContext()
         for (item in list) {
             if (item == null) continue
@@ -2528,10 +2554,12 @@ object MessengerAntiRecall {
                     }
                     -1
                 }
-                XposedBridge.log(
-                    "$TAG: [msgr-ar] photo-fix k=${keys.firstOrNull()} strUris=${strUriFields.size} " +
-                        "pref=${preferredStr?.takeLast(40) ?: "NULL"} score=$bestScore bytes=$bestSize rw=$rewrittenCount keyRw=$keyRw"
-                )
+                if (rewrittenCount != 0 || keyRw != 0 || preferredStr == null) {
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] photo-fix k=${keys.firstOrNull()} strUris=${strUriFields.size} " +
+                            "pref=${preferredStr?.takeLast(40) ?: "NULL"} score=$bestScore bytes=$bestSize rw=$rewrittenCount keyRw=$keyRw"
+                    )
+                }
             }
         }
     }
@@ -2557,8 +2585,18 @@ object MessengerAntiRecall {
 
     private fun archiveMessageAsync(ctx: Context, msg: Any, keys: List<String>) {
         if (keys.isEmpty()) return
-        val record = runCatching { buildSnapshotInMemory(msg) }.getOrNull() ?: run {
-            XposedBridge.log("$TAG: [msgr-ar] buildSnapshotInMemory null for ${msg.javaClass.name} keys=${keys.firstOrNull()}")
+        val snapRes = runCatching { buildSnapshotInMemory(msg) }
+        val record = snapRes.getOrNull() ?: run {
+            val detail = when {
+                snapRes.isFailure -> "err=${snapRes.exceptionOrNull()?.javaClass?.simpleName}:${snapRes.exceptionOrNull()?.message}"
+                photoModel?.msgCls?.isInstance(msg) == true -> {
+                    val list = runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull()
+                    val first = list?.firstOrNull()
+                    "list=${list?.size ?: "null"} first=${first?.javaClass?.simpleName ?: "null"} parcel=${first is Parcelable}"
+                }
+                else -> "empty"
+            }
+            XposedBridge.log("$TAG: [msgr-ar] buildSnapshotInMemory null for ${msg.javaClass.name} keys=${keys.firstOrNull()} ($detail)")
             return
         }
         val root = File(ctx.filesDir, VAULT_DIR)
