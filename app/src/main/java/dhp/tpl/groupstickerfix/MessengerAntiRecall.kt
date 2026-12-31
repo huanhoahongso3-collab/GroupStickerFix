@@ -2358,13 +2358,10 @@ object MessengerAntiRecall {
                         }
                     }
                 }
-                if (thumbKeyField != null && fullKeyField != null) {
-                    val thumbKey = thumbKeyField.get(item) as? String
-                    if (!thumbKey.isNullOrEmpty()) fullKeyField.set(item, thumbKey)
-                }
                 // Resolve ANY local file:// URI (even when there is only 1 URI field, and even for B-cache msys:// URIs!)
                 val preferredStr = strUriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u) }
                     ?: uriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u.toString()) }
+                var keyRw = 0
                 val rewrittenCount = if (preferredStr != null) {
                     var cnt = 0
                     for ((f, v) in strUriFields) {
@@ -2374,8 +2371,27 @@ object MessengerAntiRecall {
                     for ((f, v) in uriFields) {
                         if (v.toString() != preferredStr) { f.set(item, preferredUri); cnt++ }
                     }
+                    // Replace tam-photo:/tam-thumbnail: stable cache keys so Fresco/TAM never stalls
+                    // on a dead/in-flight download entry or blurhash placeholder when we already have the file.
+                    val localName = extractLocalFilePath(preferredStr)?.let { File(it).name } ?: preferredStr.hashCode().toString()
+                    val localKey = "gsf-local:$localName"
+                    if (fullKeyField != null) {
+                        fullKeyField.set(item, localKey)
+                        keyRw++
+                    }
+                    if (thumbKeyField != null) {
+                        thumbKeyField.set(item, localKey)
+                        keyRw++
+                    }
                     cnt
                 } else {
+                    if (thumbKeyField != null && fullKeyField != null) {
+                        val thumbKey = thumbKeyField.get(item) as? String
+                        if (!thumbKey.isNullOrEmpty()) {
+                            fullKeyField.set(item, thumbKey)
+                            keyRw++
+                        }
+                    }
                     if (strUriFields.size >= 2) {
                         val fallback = strUriFields.firstOrNull { (_, u) ->
                             ctx != null && resolveTamMapping(ctx, u) != null
@@ -2398,14 +2414,9 @@ object MessengerAntiRecall {
                     }
                     -1
                 }
-                val metaSummary = runCatching {
-                    val m = baseMsgMapField?.get(msg) as? Map<*, *>
-                    m?.entries?.joinToString(",") { (k, v) -> "${k?.javaClass?.simpleName}:${v?.javaClass?.simpleName}" } ?: "none"
-                }.getOrDefault("err")
                 XposedBridge.log(
                     "$TAG: [msgr-ar] photo-fix k=${keys.firstOrNull()} strUris=${strUriFields.size} " +
-                        "pref=${preferredStr?.takeLast(40) ?: "NULL"} rw=$rewrittenCount " +
-                        "in=${strUriFields.firstOrNull()?.second?.take(45)} meta=[$metaSummary]"
+                        "pref=${preferredStr?.takeLast(40) ?: "NULL"} rw=$rewrittenCount keyRw=$keyRw"
                 )
             }
         }
