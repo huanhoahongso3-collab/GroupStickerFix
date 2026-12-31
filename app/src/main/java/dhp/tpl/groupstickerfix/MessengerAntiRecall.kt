@@ -139,8 +139,14 @@ object MessengerAntiRecall {
         override fun initialValue(): ArrayDeque<BorderRenderFrame> = ArrayDeque()
     }
 
-    private val ioExecutor = Executors.newFixedThreadPool(2) { r ->
-        Thread(r, "gsf-anti-recall-io").apply {
+    private val ioExecutor = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "gsf-ar-local-io").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY
+        }
+    }
+    private val httpMediaExecutor = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "gsf-ar-http-io").apply {
             isDaemon = true
             priority = Thread.NORM_PRIORITY
         }
@@ -1760,8 +1766,8 @@ object MessengerAntiRecall {
         if (count <= 0) return
 
         val rows = LinkedHashSet<Int>()
-        for (i in 0 until minOf(8, count)) rows.add(i)
-        for (i in (count - 8).coerceAtLeast(0) until count) rows.add(i)
+        for (i in 0 until minOf(16, count)) rows.add(i)
+        for (i in (count - 16).coerceAtLeast(0) until count) rows.add(i)
 
         val isRowRecalledOrDeleted: (Int) -> Boolean = { row ->
             val u = runCatching { isUnsentIfaceMethod?.invoke(msgList, row) as? Boolean }.getOrNull() == true
@@ -2286,7 +2292,12 @@ object MessengerAntiRecall {
         return tombstoneTextRegex.containsMatchIn(t)
     }
 
-    private fun resolveLocalUriForPhoto(ctx: Context?, keys: List<String>, rawUri: String): String? {
+    private fun resolveLocalUriForPhoto(
+        ctx: Context?,
+        keys: List<String>,
+        rawUri: String,
+        allowAnyMediaFallback: Boolean = true,
+    ): String? {
         if (rawUri.startsWith("file://")) {
             val p = extractLocalFilePath(rawUri)
             if (p != null && File(p).let { it.isFile && it.length() > 0L }) return rawUri
@@ -2311,15 +2322,30 @@ object MessengerAntiRecall {
         // 2) Fallback: check vault record JSON for this message's keys
         if (keys.isNotEmpty()) {
             val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+            val tamPkPrefix = if (rawUri.contains(".tam-attachment/")) {
+                val rest = rawUri.substringAfter(".tam-attachment/")
+                val pk = rest.substringBefore('/')
+                if (pk.isNotEmpty() && pk.all { it in '0'..'9' }) ".tam-attachment/$pk/" else null
+            } else null
             for (k in keys) {
                 val rf = File(recDir, "${hashKey(k)}.json")
                 if (!rf.isFile) continue
                 val mediaMap = runCatching { JSONObject(rf.readText(Charsets.UTF_8)).optJSONObject("media") }.getOrNull() ?: continue
-                val fileName = mediaMap.optString(rawUri).takeIf { it.isNotEmpty() }
-                    ?: run {
-                        val it = mediaMap.keys()
-                        if (it.hasNext()) mediaMap.optString(it.next()) else ""
+                var fileName = mediaMap.optString(rawUri)
+                if (fileName.isEmpty() && tamPkPrefix != null) {
+                    val it = mediaMap.keys()
+                    while (it.hasNext()) {
+                        val mk = it.next()
+                        if (mk.contains(tamPkPrefix)) {
+                            fileName = mediaMap.optString(mk)
+                            if (fileName.isNotEmpty()) break
+                        }
                     }
+                }
+                if (fileName.isEmpty() && allowAnyMediaFallback) {
+                    val it = mediaMap.keys()
+                    if (it.hasNext()) fileName = mediaMap.optString(it.next())
+                }
                 if (fileName.isNotEmpty()) {
                     val vf = File(mediaDir, fileName)
                     if (vf.isFile && vf.length() > 0L) return Uri.fromFile(vf).toString()
@@ -2359,8 +2385,9 @@ object MessengerAntiRecall {
                     }
                 }
                 // Resolve ANY local file:// URI (even when there is only 1 URI field, and even for B-cache msys:// URIs!)
-                val preferredStr = strUriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u) }
-                    ?: uriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u.toString()) }
+                val allowAnyFallback = (list.size == 1)
+                val preferredStr = strUriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u, allowAnyFallback) }
+                    ?: uriFields.firstNotNullOfOrNull { (_, u) -> resolveLocalUriForPhoto(ctx, keys, u.toString(), allowAnyFallback) }
                 var keyRw = 0
                 val rewrittenCount = if (preferredStr != null) {
                     var cnt = 0
@@ -2449,16 +2476,42 @@ object MessengerAntiRecall {
         }
         val root = File(ctx.filesDir, VAULT_DIR)
         val recDir = File(root, RECORDS_DIR)
+        val mediaDir = File(root, MEDIA_DIR)
         val recType = record.json.optString("type")
         val isText = recType == TYPE_TEXT
-        val writeRecord: () -> Unit = {
+        val baseJsonStr = record.json.toString()
+        val mediaConcurrent = ConcurrentHashMap<String, String>()
+        val tamConcurrent = ConcurrentHashMap<String, JSONObject>()
+        val flushQueued = AtomicBoolean(false)
+
+        val writeRecord: (Boolean) -> Unit = { includeMedia ->
             recDir.mkdirs()
-            val bytes = record.json.toString().toByteArray(Charsets.UTF_8)
+            val payload = if (!includeMedia || (mediaConcurrent.isEmpty() && tamConcurrent.isEmpty())) {
+                baseJsonStr
+            } else {
+                val copy = JSONObject(baseJsonStr)
+                if (mediaConcurrent.isNotEmpty()) {
+                    val mm = JSONObject()
+                    for ((k, v) in mediaConcurrent) mm.put(k, v)
+                    copy.put("media", mm)
+                }
+                if (tamConcurrent.isNotEmpty()) {
+                    val tm = JSONObject()
+                    for ((k, v) in tamConcurrent) tm.put(k, v)
+                    copy.put("tam", tm)
+                }
+                copy.toString()
+            }
+            val bytes = payload.toByteArray(Charsets.UTF_8)
             for (k in keys) {
                 val h = hashKey(k)
                 val cachedType = vaultKeyTypes[h]
                 if (isText && cachedType != null && cachedType in RICHER_RECORD_TYPES) continue
                 val target = File(recDir, "$h.json")
+                if (!includeMedia && cachedType == recType && target.exists()) {
+                    val existingTxt = runCatching { target.readText(Charsets.UTF_8) }.getOrDefault("")
+                    if (existingTxt.contains("\"media\":{")) continue
+                }
                 if (isText && cachedType == null && target.exists()) {
                     val existingType = runCatching {
                         JSONObject(target.readText(Charsets.UTF_8)).optString("type")
@@ -2470,51 +2523,92 @@ object MessengerAntiRecall {
                 vaultKeyTypes[h] = recType
             }
         }
-        // Phase 1: write JSON record on dedicated fast recordIoExecutor so it neither blocks UI/adapter nor waits on slow media mirroring
-        recordIoExecutor.execute { runCatching { writeRecord() } }
+        val scheduleMediaFlush: () -> Unit = {
+            if (flushQueued.compareAndSet(false, true)) {
+                recordIoExecutor.execute {
+                    flushQueued.set(false)
+                    runCatching { writeRecord(true) }
+                }
+            }
+        }
 
-        acquireBriefWakeLockIfScreenOff(10_000L)
-        ioExecutor.execute {
-            runCatching {
-                val mediaDir = File(root, MEDIA_DIR).apply { mkdirs() }
+        // Phase 1: write JSON record immediately on dedicated single-writer recordIoExecutor
+        recordIoExecutor.execute { runCatching { writeRecord(false) } }
 
-                val mediaMap = JSONObject()
-                val tamMap = JSONObject()
-                for (path in record.localPaths) {
+        val hasMedia = record.localPaths.isNotEmpty() || record.downloadUris.isNotEmpty()
+        if (!hasMedia) {
+            ioExecutor.execute { runCatching { schedulePrune(root) } }
+            return
+        }
+
+        acquireBriefWakeLockIfScreenOff(15_000L)
+        val remaining = java.util.concurrent.atomic.AtomicInteger(record.localPaths.size + record.downloadUris.size)
+        val onItemDone: () -> Unit = {
+            if (remaining.decrementAndGet() <= 0) {
+                runCatching { schedulePrune(root) }
+            }
+        }
+
+        // Fan out every local file path and msys:// TAM copy in parallel on fast localMedia pool
+        for (path in record.localPaths) {
+            ioExecutor.execute {
+                try {
+                    mediaDir.mkdirs()
                     val mirroredName = mirrorLocalFile(mediaDir, path)
                     if (mirroredName != null) {
-                        mediaMap.put(path, mirroredName)
+                        mediaConcurrent[path] = mirroredName
+                        scheduleMediaFlush()
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    onItemDone()
+                }
+            }
+        }
+
+        // Fan out every URI in parallel: msys:// -> fast local pool, https/http/content -> dedicated HTTP pool
+        for (uriStr in record.downloadUris) {
+            if (uriStr.startsWith("msys://")) {
+                ioExecutor.execute {
+                    try {
+                        mediaDir.mkdirs()
+                        if (!mediaConcurrent.containsKey(uriStr)) {
+                            val tam = resolveTamMapping(ctx, uriStr)
+                            if (tam != null) {
+                                val mirroredName = mirrorLocalFile(mediaDir, tam.localPath)
+                                if (mirroredName != null) {
+                                    mediaConcurrent[uriStr] = mirroredName
+                                    tamConcurrent[uriStr] = JSONObject().apply {
+                                        put("pref", tam.prefName)
+                                        put("key", tam.key)
+                                        put("bank", tam.localPath)
+                                        put("file", mirroredName)
+                                    }
+                                    scheduleMediaFlush()
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        onItemDone()
                     }
                 }
-                for (uriStr in record.downloadUris) {
-                    if (mediaMap.has(uriStr)) continue
-                    if (uriStr.startsWith("msys://")) {
-                        val tam = resolveTamMapping(ctx, uriStr) ?: continue
-                        val mirroredName = mirrorLocalFile(mediaDir, tam.localPath) ?: continue
-                        mediaMap.put(uriStr, mirroredName)
-                        tamMap.put(
-                            uriStr,
-                            JSONObject().apply {
-                                put("pref", tam.prefName)
-                                put("key", tam.key)
-                                put("bank", tam.localPath)
-                                put("file", mirroredName)
-                            },
-                        )
-                        continue
-                    }
-                    val mirroredName = mirrorUriToVault(ctx, mediaDir, uriStr)
-                    if (mirroredName != null) {
-                        mediaMap.put(uriStr, mirroredName)
+            } else {
+                httpMediaExecutor.execute {
+                    try {
+                        mediaDir.mkdirs()
+                        if (!mediaConcurrent.containsKey(uriStr)) {
+                            val mirroredName = mirrorUriToVault(ctx, mediaDir, uriStr)
+                            if (mirroredName != null) {
+                                mediaConcurrent[uriStr] = mirroredName
+                                scheduleMediaFlush()
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        onItemDone()
                     }
                 }
-                // Phase 2: update record with mirrored media / TAM mappings on recordIoExecutor (single writer)
-                if (mediaMap.length() > 0 || tamMap.length() > 0) {
-                    if (mediaMap.length() > 0) record.json.put("media", mediaMap)
-                    if (tamMap.length() > 0) record.json.put("tam", tamMap)
-                    recordIoExecutor.execute { runCatching { writeRecord() } }
-                }
-                schedulePrune(root)
             }
         }
     }
