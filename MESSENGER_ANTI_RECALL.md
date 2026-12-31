@@ -1,0 +1,268 @@
+# Messenger Anti-Recall Architecture & Porting Guide
+
+This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) implements Messenger Anti-Recall (pure Kotlin + **100% pure DexKit**, zero hardcoded obfuscated names, zero bundled third-party `.so` libraries) and how to diagnose or redo any piece of it on future Messenger versions.
+
+> **Branch note:** `main` uses pure Kotlin/DexKit only. All line references below correspond to `main` at commit `ffc21a4`.
+
+---
+
+## 1. End-to-End Architecture
+
+```text
+Incoming Message (Foreground or Background)
+  ├─ Foreground: MailboxMessagesAdapter (adapterHook)
+  ├─ Background: NotificationManager.notify / MessagesNotificationManager
+  │                └─> MailboxThreadDataSource headless pump (per-type template)
+  │                      └─> ThreadViewDataObserverCallback (archiveFromObserverCallback)
+  │                            └─> invokes captured adapterHook with msgList + fresh args
+  │
+  ├─ Case A (Normal, not recalled)
+  │    ├─ isUsableMessageForCache(msg) == true ──> liveCache[keys] = msg
+  │    └─ archiveMessageAsync(ctx, msg, keys)
+  │         ├─ Phase 1 (recordIoExecutor, single writer): write base JSON record
+  │         ├─ Local paths & msys:// URIs (ioExecutor, 4 threads):
+  │         │    └─ atomic mirrorLocalFile() -> bounded tamRetryDelaysMs if unmapped yet
+  │         ├─ https/http/content URIs (httpMediaExecutor, 4 threads): mirrorUriToVault()
+  │         └─ Phase 2 (coalesced on recordIoExecutor): MERGE media + tam maps into JSON
+  │
+  └─ Case B (Tombstone / E2EE-wiped / recalled)
+       ├─ recalledKeys.addAll(keys)
+       ├─ 1) liveCache[keys] (only if isUsableMessageForCache == true)
+       ├─ 2) restoreFromDiskVault(ctx, msg, keys)
+       ├─ 3) notifTextFallback[keys] (pre-open notification text)
+       └─ prepareRecalledMessage(msg, forceClone = true, keys)
+            ├─ Text (non-emoji): prepend [Recalled] / [Đã thu hồi] + sanitize poison metadata
+            └─ Photo: clone + sanitize + promoteThumbnailToFullRes(out, keys)
+                 ├─ Score all URI candidates (content_type=1 > neutral > content_type=0)
+                 ├─ Tie-break by largest non-empty local file on disk
+                 └─ Rewrite URI fields to file:// + rewrite tam-* keys to gsf-local:<name>
+```
+
+### Threading & Storage Constants
+
+| Component | Configuration | Purpose |
+| --- | --- | --- |
+| `ioExecutor` | Fixed 4 threads (`gsf-ar-local-io`, `NORM_PRIORITY`) | Fast local file copying & `msys://` TAM mirroring |
+| `httpMediaExecutor` | Fixed 4 threads (`gsf-ar-http-io`, `NORM_PRIORITY`) | Dedicated HTTP/content URI downloads (never blocks local IO) |
+| `recordIoExecutor` | Single thread (`gsf-ar-rec-io`, `NORM_PRIORITY`) | Single-writer vault JSON persistence (eliminates write races & UI lag) |
+| `pumpExecutor` | Single scheduled thread (`gsf-anti-recall-pump`) | Schedules headless thread pumps & non-blocking TAM retry delays |
+| Vault root | `filesDir/gsf_recalled_vault/{records,media}` | Private internal app storage |
+| Limits | `4,000` live cache, `15,000` disk records, `50 MB`/file, `150 MB` total | Bounded memory & disk usage |
+| `E2EE_THREAD_ID_CUTOFF` | `1_000_000_000_000L` | Separates E2EE Armadillo thread IDs from Open Chat IDs |
+
+> **Why `NORM_PRIORITY` and a single writer?** Running media IO at `MAX_PRIORITY` starved Messenger's UI/network threads, and writing vault JSONs from multiple threads caused concurrent clobber/truncation races.
+
+---
+
+## 2. Complete Pure-DexKit Fingerprint Inventory
+
+Every single target is resolved through `Resolver.resolve(lp, modulePath, expectedCount, cacheKey) { bridge -> ... }`. There are **zero** hardcoded obfuscated class, method, or field names.
+
+| Cache Key | Anchor / Structural Matcher | Resolves |
+| --- | --- | --- |
+| `msgr_ar_is_unsent_v1` | 8-arg builder using `"Got unknown message in prod build"`, `"isUnsent"`, `"messageContentType"`, `"messageContentSubtype"` intersected with 8-arg attachment dispatcher | `messageListIface`, `msgBuilderBase`, `isUnsent(int)` across all `MessageList` impls |
+| `msgr_ar_core_getters_v1` | Fallback builder + dispatcher + `"[TextMessage text="` helper | `hasAttachments(int)`, `text(int)`, `stickerId(int)`, `senderId(int)` |
+| `msgr_ar_ctype_v1` | 8-arg builder using `"Could not find learn more CTA in String"` & builder using number `0x2f` | `contentType(int)`, `contentSubtype(int)` |
+| `msgr_ar_ids_v1` | 8-arg builder invoking `AudioBuilder.<init>` (class using `"[AudioMessage uri="`) | `id1(int): String`, `id2(int): String` |
+| `msgr_ar_ts_v1` | Most frequent `(int)->long` (excluding `senderId`) in adapter's 8-arg helper | `timestamp(int): long` |
+| `msgr_ar_adapter_v1` | Class using `"MailboxMessagesAdapter"`, `"MailboxMessageListAdapter.adapt"`, static 8-arg method `(?, Capabilities, adapterCls, ..., int, int)` | `adapterHook` entry point |
+| `msgr_ar_models_v1` (plus individual fallbacks `msgr_ar_m_{tomb,text,photo,video,audio,sticker,stkasset,xma}_v1`) | `toString(): String` anchors: `"[TombstoneMessage snippet="`, `"[TextMessage text="`, `"[PhotoMessage photoCount="`, `"[VideoMessage videoAttachment="`, `"[AudioMessage uri="`, `"[StickerMessage stickerId="`, `"[StickerAssetMessage photoUri="`, `"[XmaMessage title="` | Message model classes, builders, `photoMsgListField` (first `List` field on `PhotoMessage`), `textMsgCharField`, `styleInt`, `flagBool` |
+| `msgr_ar_doc_model_v1` | 8-arg builder invoking `com.facebook.xapp.messaging.threadview.model.doc.Doc.<init>` | `DocMessage` model & builder |
+| `msgr_ar_msg_text_v1` | 0-arg methods on `Message` returning `SecretString` using `"text"`, `"snippet"` | Notification text extraction |
+| `msgr_ar_notif_v1` | `"NotificationRecaller"` + `"Original notification has no small icon, cannot repost"`; `"messenger_android_unsend_notificaiton_retraction"` *(Meta's typo)* + `"UnsendMessage"` | Blocks notification retraction & clears; captures pre-open text |
+| `msgr_ar_thread_source_v1` | Class using `"MailboxThreadDataSource"`, `"addObserver: "` (9-arg ctor with `param[4] == long threadId`) | `addObserver`, `removeObserver`, `requestFetch(int)`, observer callback |
+| `msgr_ar_poison_meta_v2` | 8-arg metadata extractors (not returning `msgBuilderBase`), `param[1] == messageListIface`, `param[6] != int`, `param[7] == int` | `unsentMetaKey`, `deletedMetaKey` |
+| `msgr_ar_deleted_flags_v1` | Same `unsentMeta` / `deletedMeta` anchors | Raw `isUnsent`, `deletedBool1`, `deletedBool2` on `messageListIface` |
+| `msgr_ar_border_providers_v1` | 6-arg method using `"CornersOutlineMessageRepliedToDecorator"` | All border provider impls `(Context, Sa7) -> BorderConfig` |
+| `msgr_ar_border_meta_v1` | `BorderComponent.<init>(Component, float[], int, long)` + `"RenderMessageOrchestrator.renderMessage"`, `"No renderer found!"` | `BorderComponent`, `RenderMessageOrchestrator`, fallback `Proxy` decorator |
+| `msgr_ar_border_rounded_v2` | 6-arg `RoundedCornersDecorator` + 5-arg clip component + `Sa7.isSender(): boolean` | Exact corner radii for recalled borders |
+| `msgr_ar_border_deco_reg_v1` | `(Renderer) -> Iterable` registry invoked by `RenderMessageOrchestrator` | Fallback decorator insertion + `rendererGetTypeMethod` |
+| `msgr_ar_border_diff_v1` | `"ThreadViewGroupSection"`, `"skip_layout_before_insert"` + `MessageRowComponent` invoking `RenderMessageOrchestrator` | `OnCheckIsSameContent` + `isEquivalentProps` hooks |
+| `msgr_ar_diff_cb_v1` | `"DataDiffSection"`, `"DataDiffSection:RenderInfoNull"` -> 3-arg callback -> `(int, int) -> boolean` | `DiffUtil.Callback.areContentsTheSame` hook |
+| `msgr_ar_border_drawable_v1` | `borderCompRender` -> 4-arg primitive comp -> singleton field -> `(Context)` factory -> `Drawable` | Recalled border drawable hook |
+
+### Helper Pattern: Deep `findInstanceOf` (Background Observer)
+In `archiveFromObserverCallback`, Messenger's `ThreadViewDataObserverCallback` arguments vary across builds (often wrapped several objects deep). `findInstanceOf(targetCls, obj, depth, seen)` traverses superclasses, `Object` fields, `Iterable`, and arrays up to depth 5 to locate both the `MessageList` and any fresh arguments needed to invoke `lastAdapterMethod` (so photos/media are archived in the background, not only text).
+
+---
+
+## 3. Deep Dive: `content_type=1` (Full-Res) vs `content_type=0` (Thumbnail)
+
+This is the most important detail for reliable, crisp recalled photos in E2EE Armadillo chats.
+
+### Why Messenger Has Both URIs
+In Messenger's `com.facebook.xapp.messaging.threadview.model.photo.Photo` (inspected from `classes4.dex`):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `A00` | `int` | `interventionType` |
+| `A01`, `A02` | `int` | `photoHeightPx`, `photoWidthPx` |
+| `A03`, `A04` | `int` | `thumbnailHeightPx`, `thumbnailWidthPx` |
+| `A0G` | `String` | `photoStableCacheKey` (`tam-photo:...`) |
+| `A0H` | `String` | `photoUri` (typically `msys://.../.tam-attachment/<pk>/...?content_type=1`) |
+| `A0I` | `String` | `previewBlurHash` |
+| `A0J` | `String` | `sentLocalThumbnailUri` |
+| `A0K` | `String` | `thumbnailStableCacheKey` (`tam-thumbnail:...`) |
+| `A0L` | `String` | `thumbnailUri` (typically `msys://.../.tam-attachment/<pk>/...?content_type=0`) |
+| `A0Q` | `boolean` | `isTrustedExternalContentUri` |
+
+Note that `MessengerAntiRecall.kt` does **not** hardcode `A0G`–`A0L`. Instead, `promoteThumbnailToFullRes()` scans all non-static, non-primitive declared fields on each `Photo` item structurally by value prefix:
+- `startsWith("tam-thumbnail:")` → `thumbKeyField`
+- `startsWith("tam-photo:")` → `fullKeyField`
+- `startsWith("msys://") || startsWith("https://") || startsWith("http://") || startsWith("file://")` → `strUriFields` (or `uriFields` for `android.net.Uri`)
+
+A single E2EE photo message record in the vault can contain **both**:
+- `.../.tam-attachment/<pk>/...?content_type=1` → **full-res JPEG** (e.g., `112,801 B`)
+- `.../.tam-attachment/<pk>/...?content_type=0` → **thumbnail JPEG** (e.g., `79,829 B`)
+
+> **Important `resolveTamMapping()` caveat:** `resolveTamMapping()` computes:
+> ```kotlin
+> val lookupKey = "https://" + uriStr.substringAfter("://").substringBefore('?')
+> ```
+> Because Messenger strips the query string when keying its SharedPreferences TAM mapping, `content_type=1` and `content_type=0` URIs share the same `lookupKey` prefix. That is why ranking by **both** `content_type` score and actual on-disk byte size is essential.
+
+### How `uriQualityScore()` & `resolveLocalPhotoCandidate()` Rank Candidates
+
+Implementation in [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2332-L2446):
+
+```kotlin
+private fun uriQualityScore(uri: String): Int = when {
+    uri.contains("content_type=1") -> 2   // Full-resolution photo
+    uri.contains("content_type=0") -> 0   // Thumbnail
+    else -> 1                             // Neutral (e.g. file:// already rewritten)
+}
+```
+
+Comparison rule (used identically inside `resolveLocalPhotoCandidate()` and `promoteThumbnailToFullRes()`):
+```kotlin
+if (score > bestScore || (score == bestScore && size > bestSize)) {
+    bestUri = candidateUri
+    bestScore = score
+    bestSize = size
+}
+```
+
+`resolveLocalPhotoCandidate(ctx, keys, rawUri, allowAnyMediaFallback)` returns `Pair<fileUri, matchedKeyScore>?` using 3 stages:
+
+1. **Already local `file://`:** Verify `file.isFile && file.length() > 0L`. If `rawScore >= 2` (`content_type=1`), return immediately. Otherwise record as candidate and continue so a vault record with `content_type=1` can still upgrade it.
+2. **TAM SharedPreferences fast path (`msys://`):** Look up `resolveTamMapping(ctx, rawUri)`. Prefer the mirrored vault file (`<sha256_24>_<safeName>`) over the original bank file. If `bestScore >= 2`, return immediately; otherwise continue checking the vault JSON in case a `content_type=1` variant exists under the same attachment PK.
+3. **Vault JSON `media` map lookup:** For each key `k` in `keys`, read `records/<sha256(k)>.json`:
+   - Check exact key `mediaMap.optString(rawUri)` (scored with `rawScore`).
+   - Extract `.tam-attachment/<pk>/` prefix (digits only) and evaluate **all** keys in `mediaMap` containing that prefix (each scored with `uriQualityScore(mk)`). Never `break` on the first match!
+     - Because `<pk>` uniquely identifies one attachment, prefix matching safely pairs `content_type=1` and `content_type=0` for the **same** photo even inside multi-photo messages (`list.size > 1`).
+   - Only when `!matchedInRecord && allowAnyMediaFallback` (where `allowAnyMediaFallback = (list.size == 1)`), evaluate all remaining keys in `mediaMap`. This prevents Photo #2 in a multi-photo message from accidentally displaying Photo #1.
+
+### Why `promoteThumbnailToFullRes()` Never Stops Early
+
+Previously, `firstNotNullOfOrNull` stopped at the first `declaredFields` entry that resolved to *any* local file — if `thumbnailUri` (`content_type=0`) appeared before `photoUri` (`content_type=1`), it chose the thumbnail and ignored the full-res file.
+
+Now ([lines 2448-2550](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2448-L2550)):
+1. Collects all `strUriFields` and `uriFields` into a deduplicated list.
+2. Calls `resolveLocalPhotoCandidate()` on **every** URI candidate and picks the global winner by `(bestScore, bestSize)`.
+3. Rewrites **all** `strUriFields` and `uriFields` on the `Photo` object to that single winning `file://` URI.
+4. **Replaces stable cache keys with `gsf-local:<filename>`:**
+   - Rewrites both `fullKeyField` (`tam-photo:...`) and `thumbKeyField` (`tam-thumbnail:...`) to `"gsf-local:$localName"`.
+   - Without this rewrite, Fresco/TAM can stall on a dead/in-flight download entry or render a blurhash/spinner even when the local JPEG is already sitting on disk.
+5. Logs only when changed or unresolved (avoiding spam on repeated Litho rebinds):
+   ```text
+   [msgr-ar] photo-fix k=410807489 strUris=2 pref=800cLHEJer0znBOLbuQrprxmMEOiAhKGxjZw.jpg score=2 bytes=112801 rw=1 keyRw=2
+   ```
+   - `score=2`: confirmed `content_type=1` full-res match
+   - `score=1`: neutral (no `content_type=` query param on matched key)
+   - `score=0`: `content_type=0` thumbnail only
+   - `pref=NULL`: no local file found yet (download missed or purged before mirror)
+
+### How to Re-check `content_type` in Future Messenger Versions
+If a future update stops showing `score=2` or changes how E2EE photos are tagged:
+1. Extract `classes*.dex` from the new Messenger `base.apk` and locate `com/facebook/xapp/messaging/threadview/model/photo/Photo`.
+2. Check its `String` fields and URI scheme/query params in a newly captured vault record:
+   ```bash
+   adb -s 127.0.0.1:5555 shell "su -c 'ls -t /data/data/com.facebook.orca/files/gsf_recalled_vault/records/*.json | head -n 5'"
+   ```
+3. If Meta renames `content_type=1` / `content_type=0` (e.g., to a different query parameter or value), update only `uriQualityScore()` ([line 2332](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2332)). Even without a query-param match, the `size > bestSize` tie-breaker automatically prefers larger full-res files.
+4. If Meta changes the cache-key prefixes (`tam-photo:` / `tam-thumbnail:`), update the prefix checks inside `promoteThumbnailToFullRes()`.
+
+---
+
+## 4. Resilience Fixes for Fast Sends, Bursts & Background Capture
+
+Every one of these addresses a real failure mode verified on-device:
+
+| Failure Mode | Fix in `MessengerAntiRecall.kt` |
+| --- | --- |
+| **Infinite `baseMsg.equals` recursion** (`WeakHashMap.containsKey` called `X.5na.equals` -> `baseMsgEqualsHook` -> `StackOverflowError`, rotating 4 MB logs every ~15 s) | Replaced `WeakHashMap` with lock-free identity-only `WeakIdentityKey` (`System.identityHashCode` + `===`) + `ReferenceQueue` inside `ConcurrentHashMap`, plus `inBaseMsgEqualsHook` `ThreadLocal` guard. |
+| **Second image in a fast burst not yet in TAM on arrival** | Bounded non-blocking retries on `msys://` URIs via `pumpExecutor.schedule(..., delayMs)` dispatching to `ioExecutor`: `tamRetryDelaysMs = [250, 600, 1200, 2500, 5000]` ms. Logs `[msgr-ar] tam-retry ok k=... try=... bytes=...`. |
+| **Later retry or Phase 1 overwriting a saved full-res entry** | Phase 1 skips writing if the file already contains `"media":{"`. Phase 2 reads and **merges** existing `"media"` and `"tam"` maps on disk before writing (never drops an already-mirrored `content_type=1` entry). |
+| **Truncated JPEG visible to Fresco during concurrent copy** | `mirrorLocalFile()` copies to `<dstName>.tmp-<threadId>` and atomically renames to `<dstName>`. |
+| **Empty/unhydrated `PhotoMessage` (`X.5na`) poisoning `liveCache`** (causing `recalled(B-cache)` to skip `restoreFromDiskVault` and show blank with zero `photo-fix` log) | Added `isUsableMessageForCache()` (checks non-null item in `photoMsgListField`, non-null video, non-empty/non-tombstone text). `cacheLive()` refuses unusable messages, and `Case B` falls straight through to `restoreFromDiskVault()` if a cached object is unusable before or after cloning. |
+| **Recalled tombstone text archived as a real message** (`"[Recalled] X deleted a message"`) | `isPlaceholderTombstoneText()` / `tombstoneTextRegex` blocks EN/VI tombstone strings from `buildSnapshotInMemory()`, `archiveFromObserverCallback()`, and `liveCache`. |
+| **Open vs E2EE template cross-contamination in background pump** | Separate `threadSourceTemplateE2ee` and `threadSourceTemplateOpen` partitioned by `E2EE_THREAD_ID_CUTOFF = 1_000_000_000_000L`. |
+| **Bogus IDs flooding `MAX_CONCURRENT_PUMPS`** | Do **not** hook `MailboxSDKJNI` dispatch with guessed numeric IDs; only trigger `pumpThread()` from real thread IDs parsed out of `NotificationManager.notify`, `MessagesNotificationManager`, and `Activity.onResume`. |
+| **Deterministic live-recall UI diffing** | All 4 diff hooks (`OnCheckIsSameContent`, `isEquivalentProps`, `DiffUtil.Callback.areContentsTheSame`, `baseMsg.equals`) delegate to `shouldForceRerenderPair(a, b)` using identity-only `recalledMsgInstances` (never key-based flags). |
+
+---
+
+## 5. Step-by-Step Guide to Redo / Port on a Later Messenger Version
+
+### 1. Pull Messenger APK & Extract DEX Files
+```bash
+APK_PATH=$(adb -s 127.0.0.1:5555 shell pm path com.facebook.orca | head -n1 | cut -d: -f2 | tr -d '\r')
+adb -s 127.0.0.1:5555 pull "$APK_PATH" base.apk
+mkdir -p dex && unzip -q base.apk 'classes*.dex' -d dex
+```
+
+### 2. Locate Target Classes in Specific DEX Files
+Use the Python locator in [MESSENGER_HOOKS.md](MESSENGER_HOOKS.md#L18-L35) or `apktool` on just the matching DEX:
+```bash
+# Common stable class names to check first:
+# - com/facebook/xapp/messaging/threadview/model/photo/Photo
+# - com/facebook/xapp/messaging/threadview/model/doc/Doc
+# - com/facebook/messaging/notify/client/MessagesNotificationManager
+# - MailboxMessagesAdapter / MailboxThreadDataSource
+```
+
+### 3. Verify Every DexKit Resolver in LSPosed Logs
+On a rooted device with LSPosed / Vector (`logcat` rotates too fast on many devices — always read persisted files):
+```bash
+adb -s 127.0.0.1:5555 shell "su -c 'f=\$(ls -t /data/adb/lspd/log/modules_*.log | head -n 1); grep \"msgr-ar\" \"\$f\" | tail -n 60'"
+```
+
+On cold start, verify all of these lines appear:
+- `hooked isUnsent on N/N MessageList impl(s)`
+- `core getters resolved (...)`
+- `contentType getters resolved (...)`
+- `id getters resolved (...)`
+- `timestamp getter resolved (...)`
+- `resolved poison metadata keys (unsent=true, deleted=true)`
+- `recall flag getters resolved (...)`
+- `DocMessage resolved -> ...`
+- `models: tombstone=... text=... photo=... video=... audio=... doc=... sticker=... stickerAsset=...`
+- `hooked adapter -> ...`
+- `hooked N notification method(s)`
+- `thread source resolved (...)`
+- `hooked border provider on N/N impl(s)`
+- `hooked section diff / isEquivalentProps / baseMsg equals / diff callback`
+
+If any single line is missing, check the corresponding **Cache Key** row in Section 2 above, confirm its anchor string or parameter count in smali, and update only that DexKit matcher in `MessengerAntiRecall.kt`. **Clear stale Resolver cache entries by bumping the cache-key suffix (e.g., `_v2` → `_v3`)** whenever a matcher changes.
+
+### 4. Verify Live Photo Capture & Recall Behavior
+```bash
+adb -s 127.0.0.1:5555 shell "su -c 'f=\$(ls -t /data/adb/lspd/log/modules_*.log | head -n 1); grep -E \"photo-fix|tam-retry|recalled\\(|buildSnapshotInMemory\" \"\$f\" | tail -n 40'"
+```
+What healthy output looks like:
+- Fast background send: `tam-retry ok k=<id> try=1..4 bytes=<size>`
+- Recalled photo restore: `photo-fix k=<id> strUris=2 pref=<name>.jpg score=2 bytes=<fullres> rw=1..2 keyRw=2`
+- **Red flags to investigate:**
+  - `photo-fix EMPTY k=<id> list=null|0` → `PhotoMessage` had an empty list field; check `photoMsgListField` resolution in `msgr_ar_models_v1`.
+  - `recalled(B-cache-empty)` → `liveCache` or clone returned an empty model; check whether `restoreFromDiskVault` succeeded on the next line.
+  - `buildSnapshotInMemory null ... (list=... first=... parcel=...)` → shows exact reason (`list=null`, `list=0`, non-`Parcelable` item, or exception).
+  - `photo-fix ... pref=NULL` → file was never mapped/mirrored before recall; check `resolveTamMapping()` and whether `tam-retry` ran.
+  - `photo-fix ... score=0` → only `content_type=0` thumbnail was captured; check if `content_type=1` arrived later or changed query-param name.
+  - Rapid 4 MB LSPosed log rotation → check for recursion in `baseMsgEqualsHook` or any hook invoking `.equals()` on message objects.
+
+### 5. Always Verify Visually on Android
+Logs alone do not prove Fresco rendered the JPEG (e.g., E2EE spinner/blurhash overlays can persist even when the local file exists). Always capture real screenshots after installing:
+```bash
+adb -s 127.0.0.1:5555 exec-out screencap -p > check.png
+```
+Confirm both foreground and background send+recall cases render crisp images with red recalled borders—and test a 2+ photo burst recalled quickly to verify parallel mirroring, `tam-retry`, and `content_type=1` selection.

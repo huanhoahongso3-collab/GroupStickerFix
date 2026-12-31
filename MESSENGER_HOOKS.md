@@ -287,6 +287,8 @@ All three apps use **DexKit** (`Resolver.resolve`) with zero hardcoded obfuscate
 
 ## 5. Messenger Anti-Recall & Recalled Borders (`MessengerAntiRecall.kt`)
 
+> **Detailed guide:** See [MESSENGER_ANTI_RECALL.md](MESSENGER_ANTI_RECALL.md) for the full up-to-date pure-DexKit architecture, `content_type=1` vs `content_type=0` photo resolution, `gsf-local:` cache-key rewriting, bounded `tam-retry` mirroring, `WeakIdentityKey` recursion fix, `isUsableMessageForCache` guard, and step-by-step porting/debugging checklist.
+
 All anti-recall and border hooks are **100% pure DexKit** (zero hardcoded obfuscated class, method, or field names) and support both **Open Chats** and **E2EE Armadillo chats**.
 
 - **Prefs toggles:**
