@@ -142,6 +142,9 @@ object MessengerAntiRecall {
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gsf-anti-recall-io").apply { isDaemon = true }
     }
+    private val recordIoExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gsf-ar-rec-io").apply { isDaemon = true }
+    }
     private val pumpExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "gsf-anti-recall-pump").apply { isDaemon = true }
     }
@@ -1672,20 +1675,22 @@ object MessengerAntiRecall {
         }
         if (toWrite.isEmpty()) return
         val ctx = resolveAppContext() ?: return
-        runCatching {
-            val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR).apply { mkdirs() }
-            for ((keys, text) in toWrite) {
-                if (keys.any { File(recDir, "${hashKey(it)}.json").exists() }) continue
-                val obj = JSONObject().apply {
-                    put("type", TYPE_TEXT)
-                    put("ver", appVersionCode)
-                    put("ts", System.currentTimeMillis())
-                    put("text", text)
-                    put("source", "pump")
-                }
-                val bytes = obj.toString().toByteArray(Charsets.UTF_8)
-                for (k in keys) {
-                    File(recDir, "${hashKey(k)}.json").writeBytes(bytes)
+        recordIoExecutor.execute {
+            runCatching {
+                val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR).apply { mkdirs() }
+                for ((keys, text) in toWrite) {
+                    if (keys.any { File(recDir, "${hashKey(it)}.json").exists() }) continue
+                    val obj = JSONObject().apply {
+                        put("type", TYPE_TEXT)
+                        put("ver", appVersionCode)
+                        put("ts", System.currentTimeMillis())
+                        put("text", text)
+                        put("source", "pump")
+                    }
+                    val bytes = obj.toString().toByteArray(Charsets.UTF_8)
+                    for (k in keys) {
+                        File(recDir, "${hashKey(k)}.json").writeBytes(bytes)
+                    }
                 }
             }
         }
@@ -2215,8 +2220,8 @@ object MessengerAntiRecall {
                 target.writeBytes(bytes)
             }
         }
-        // Phase 1: write JSON record synchronously so it can never be lost in ioExecutor's queue on restart
-        runCatching { writeRecord() }
+        // Phase 1: write JSON record on dedicated fast recordIoExecutor so it neither blocks UI/adapter nor waits on slow media mirroring
+        recordIoExecutor.execute { runCatching { writeRecord() } }
 
         acquireBriefWakeLockIfScreenOff(10_000L)
         ioExecutor.execute {
