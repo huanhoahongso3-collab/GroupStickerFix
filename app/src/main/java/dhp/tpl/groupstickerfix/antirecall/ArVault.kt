@@ -184,6 +184,9 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                 continue
             }
             var lastMirroredBankPath: String? = null
+            var videoLastBytes = 0L
+            var videoLastGrowMs = 0L
+            val videoStartMs = System.currentTimeMillis()
             fun attemptTamMirror(attemptIdx: Int) {
                 ioExecutor.execute {
                     var gotFull = false
@@ -249,6 +252,10 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                             if (exoRes != null) {
                                 val (mirroredName, isComplete) = exoRes
                                 val newLen = File(mediaDir, mirroredName).length()
+                                if (newLen > videoLastBytes) {
+                                    videoLastBytes = newLen
+                                    videoLastGrowMs = System.currentTimeMillis()
+                                }
                                 val changed = (prevName != mirroredName) || (newLen > prevLen)
                                 if (prevName != mirroredName) {
                                     mediaConcurrent[uriStr] = mirroredName
@@ -272,23 +279,29 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                     } catch (_: Throwable) {
                     } finally {
                         if (attemptIdx == 0) onItemDone()
-                        val videoTailDelays = if (recType == TYPE_VIDEO && uriStr.contains(".tam-attachment/")) {
-                            longArrayOf(15_000L, 20_000L, 25_000L)
-                        } else {
-                            longArrayOf()
-                        }
-                        val totalRetries = tamRetryDelaysMs.size + videoTailDelays.size
-                        if (!gotFull && attemptIdx < totalRetries) {
-                            val delay = if (attemptIdx < tamRetryDelaysMs.size) {
-                                tamRetryDelaysMs[attemptIdx]
-                            } else {
-                                videoTailDelays[attemptIdx - tamRetryDelaysMs.size]
+                        val isVideoTam = recType == TYPE_VIDEO && uriStr.contains(".tam-attachment/")
+                        var nextDelay = -1L
+                        if (!gotFull) {
+                            if (attemptIdx < tamRetryDelaysMs.size) {
+                                nextDelay = tamRetryDelaysMs[attemptIdx]
+                                acquireBriefWakeLockIfScreenOff(nextDelay + 5_000L)
+                            } else if (isVideoTam) {
+                                val nowMs = System.currentTimeMillis()
+                                val elapsed = nowMs - videoStartMs
+                                val idleSinceGrow = if (videoLastGrowMs > 0L) nowMs - videoLastGrowMs else elapsed
+                                // Keep polling locally (10s interval, zero network) while video chunks are
+                                // still growing (or during the first 90s), capped at 5 minutes total so
+                                // large videos always capture 100% including the final KB tail.
+                                if (elapsed < 300_000L && (elapsed < 90_000L || idleSinceGrow < 45_000L)) {
+                                    nextDelay = 10_000L
+                                }
                             }
-                            acquireBriefWakeLockIfScreenOff(delay + 5_000L)
+                        }
+                        if (nextDelay > 0L) {
                             scheduledNext = runCatching {
                                 pumpExecutor.schedule(
                                     { attemptTamMirror(attemptIdx + 1) },
-                                    delay,
+                                    nextDelay,
                                     TimeUnit.MILLISECONDS,
                                 )
                                 true

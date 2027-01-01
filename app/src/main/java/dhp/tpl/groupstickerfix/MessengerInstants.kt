@@ -1505,15 +1505,19 @@ object MessengerInstants {
         for (fragName in listOf(EPHEMERAL_FRAG, MEDIA_VIEW_FRAG)) {
             try {
                 val cls = XposedHelpers.findClass(fragName, cl)
+                val isDedicatedEphemeral = (fragName == EPHEMERAL_FRAG)
                 XposedBridge.hookAllMethods(cls, "onCreate", object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
-                        ephemeralActive = true
                         bestEphemeralBitmap = null
                         bestEphemeralArea = 0L
                         lastEphemeralVideoUrl = null
                         capturedDecryptedMp4 = null
                         capturedExoSourceFile = null
+                        // Only enable capture immediately on the dedicated ephemeral viewer;
+                        // for shared MediaViewFragment, verify arguments/items first so normal
+                        // photos and videos are never cached or given a View-Once save button.
+                        ephemeralActive = isDedicatedEphemeral || isViewOnceMediaViewer(param.thisObject)
                     }
                 })
                 for (endMethod in listOf("onDismiss", "onDestroyView")) {
@@ -1528,11 +1532,20 @@ object MessengerInstants {
                 }
                 XposedBridge.hookAllMethods(cls, "onResume", object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) return
-                        ephemeralActive = true
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD)) {
+                            ephemeralActive = false
+                            return
+                        }
                         val frag = param.thisObject
+                        val isVo = isDedicatedEphemeral || isViewOnceMediaViewer(frag)
+                        ephemeralActive = isVo
                         val root = getOverlayRoot(frag) ?: return
-                        if (root.findViewWithTag<View>(EPHEMERAL_BTN_TAG) != null) return
+                        val existing = root.findViewWithTag<View>(EPHEMERAL_BTN_TAG)
+                        if (!isVo) {
+                            if (existing != null) (existing.parent as? ViewGroup)?.removeView(existing)
+                            return
+                        }
+                        if (existing != null) return
                         addDownloadButton(
                             root,
                             EPHEMERAL_BTN_TAG,
@@ -1632,6 +1645,10 @@ object MessengerInstants {
                 if (ctx != null) {
                     val copy = File(ctx.cacheDir, "gsf_vo_video.mp4")
                     if (f.name.endsWith(".v3.exo")) {
+                        val totalExo = totalExoChunkBytes(f)
+                        if (copy.exists() && totalExo > 0L && copy.length() == totalExo && capturedExoSourceFile?.absolutePath == f.absolutePath) {
+                            return
+                        }
                         assembleExoChunks(f, copy)
                     } else if (copy.length() != len) {
                         f.copyTo(copy, overwrite = true)
@@ -1648,6 +1665,141 @@ object MessengerInstants {
         } finally {
             inMp4Check.set(false)
         }
+    }
+
+    private fun isViewOnceMediaViewer(frag: Any?): Boolean {
+        if (frag == null) return false
+        if (frag.javaClass.name == EPHEMERAL_FRAG) return true
+        val seen = IdentityHashMap<Any, Boolean>()
+        var reason: String? = null
+        // 1. Check Fragment arguments Bundle for view-once/ephemeral flags or Message attachments
+        runCatching {
+            val args = XposedHelpers.callMethod(frag, "getArguments") as? Bundle ?: return@runCatching
+            args.classLoader = frag.javaClass.classLoader
+            for (k in args.keySet()) {
+                val low = k.lowercase()
+                val v = runCatching { args.get(k) }.getOrNull() ?: continue
+                if (low.contains("view_once") || low.contains("viewonce") || low.contains("ephemeral")) {
+                    val truthy = when (v) {
+                        is Boolean -> v
+                        is Number -> v.toLong() != 0L
+                        is String -> v.isNotBlank() && !v.equals("false", true) && v != "0" &&
+                            !v.equals("NONE", true) && !v.equals("PERMANENT", true)
+                        else -> isEphemeralMediaValue(v, 0, seen)
+                    }
+                    if (truthy) {
+                        reason = "arg:$k"
+                        return@runCatching
+                    }
+                }
+                if (v is android.os.Parcelable && (k == "message_key" || v.javaClass.name == MESSAGE_CLASS)) {
+                    if (isEphemeralMediaValue(v, 0, seen)) {
+                        reason = "argMsg:$k"
+                        return@runCatching
+                    }
+                } else if (v is Iterable<*> && k == "media_message_items_key") {
+                    for (item in v) {
+                        if (item != null && isMediaMessageItemViewOnce(item, seen)) {
+                            reason = "argItem:$k"
+                            return@runCatching
+                        }
+                    }
+                }
+            }
+        }
+        // 2. Check MediaMessageItem fields populated on MediaViewFragment
+        if (reason == null) {
+            var c: Class<*>? = frag.javaClass
+            while (c != null && c != Any::class.java && reason == null) {
+                for (f in runCatching { c.declaredFields }.getOrDefault(emptyArray())) {
+                    if (Modifier.isStatic(f.modifiers)) continue
+                    if (f.type.name == MEDIA_MSG_ITEM) {
+                        val item = runCatching { f.isAccessible = true; f.get(frag) }.getOrNull() ?: continue
+                        if (isMediaMessageItemViewOnce(item, seen)) {
+                            reason = "fieldItem:${f.type.simpleName}"
+                            break
+                        }
+                    }
+                }
+                c = c.superclass
+            }
+        }
+        val isVo = reason != null
+        XposedBridge.log("${Resolver.TAG}: MediaViewFragment viewOnce=$isVo${if (reason != null) " ($reason)" else ""}")
+        return isVo
+    }
+
+    private fun isMediaMessageItemViewOnce(item: Any, seen: IdentityHashMap<Any, Boolean>): Boolean {
+        for (m in runCatching { item.javaClass.methods }.getOrDefault(emptyArray())) {
+            if (m.parameterTypes.isNotEmpty() || Modifier.isStatic(m.modifiers)) continue
+            if (m.returnType.name == MESSAGE_CLASS) {
+                val msg = runCatching { m.invoke(item) }.getOrNull() ?: continue
+                if (isEphemeralMediaValue(msg, 0, seen)) return true
+            }
+        }
+        return isEphemeralMediaValue(item, 0, seen)
+    }
+
+    private fun isEphemeralMediaValue(obj: Any?, depth: Int, seen: IdentityHashMap<Any, Boolean>): Boolean {
+        if (obj == null || depth > 3) return false
+        if (obj !is String && obj !is Enum<*> && seen.put(obj, true) != null) return false
+        val clsName = obj.javaClass.name
+        if (clsName == "com.facebook.messaging.model.attachment.EphemeralMediaType" ||
+            clsName == "com.facebook.messaging.model.attachment.EphemeralMediaState"
+        ) {
+            val name = (obj as? Enum<*>)?.name ?: obj.toString()
+            return name.isNotEmpty() && !name.equals("NONE", true) &&
+                !name.equals("PERMANENT", true) && !name.equals("UNKNOWN", true)
+        }
+        if (clsName == "com.facebook.messaging.model.attachment.EphemeralMediaData") {
+            for (f in runCatching { obj.javaClass.declaredFields }.getOrDefault(emptyArray())) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                if (f.type.name == "com.facebook.messaging.model.attachment.EphemeralMediaType") {
+                    val tv = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull() ?: return true
+                    return isEphemeralMediaValue(tv, depth + 1, seen)
+                }
+            }
+            return true
+        }
+        if (obj is Iterable<*>) {
+            for (el in obj) {
+                if (isEphemeralMediaValue(el, depth + 1, seen)) return true
+            }
+            return false
+        }
+        if (clsName.startsWith("java.") || clsName.startsWith("android.")) return false
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in runCatching { c.declaredFields }.getOrDefault(emptyArray())) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                val tName = f.type.name
+                if (tName == "com.facebook.messaging.model.attachment.EphemeralMediaData" ||
+                    tName == "com.facebook.messaging.model.attachment.EphemeralMediaType" ||
+                    tName == "com.facebook.messaging.model.attachment.EphemeralMediaState"
+                ) {
+                    val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull() ?: continue
+                    if (isEphemeralMediaValue(v, depth + 1, seen)) return true
+                } else if (clsName == MESSAGE_CLASS && tName.startsWith("com.google.common.collect.")) {
+                    val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull() as? Iterable<*> ?: continue
+                    val first = runCatching { v.firstOrNull() }.getOrNull() ?: continue
+                    if (first.javaClass.name.endsWith("model.attachment.Attachment") &&
+                        isEphemeralMediaValue(v, depth + 1, seen)
+                    ) return true
+                }
+            }
+            c = c.superclass
+        }
+        return false
+    }
+
+    private fun totalExoChunkBytes(firstChunk: File): Long {
+        val dir = firstChunk.parentFile ?: return firstChunk.length()
+        val keyPrefix = firstChunk.name.substringBefore('.') + "."
+        var total = 0L
+        for (f in dir.listFiles { c -> c.isFile && c.name.startsWith(keyPrefix) && c.name.endsWith(".v3.exo") } ?: return firstChunk.length()) {
+            total += f.length()
+        }
+        return total
     }
 
     private fun assembleExoChunks(firstChunk: File, dst: File) {
