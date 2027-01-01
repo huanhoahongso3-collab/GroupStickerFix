@@ -103,6 +103,7 @@ object MessengerAntiRecall {
         TYPE_DOC,
         TYPE_STICKER,
         TYPE_STICKER_ASSET,
+        TYPE_XMA,
     )
 
     private const val RECALLED_BORDER_WIDTH_DP = 2
@@ -190,7 +191,11 @@ object MessengerAntiRecall {
     // Headless MailboxThreadDataSource pump state (archives messages even while chat is closed)
     private const val PUMP_DEBOUNCE_MS = 3_000L
     private const val PUMP_TTL_SECONDS = 15L
-    private const val MAX_CONCURRENT_PUMPS = 8
+    private const val PUMP_BOOT_DELAY_MS = 12_000L
+    private const val MAX_CONCURRENT_PUMPS = 4
+    private val moduleLoadElapsedMs = android.os.SystemClock.elapsedRealtime()
+    private val xmaDumpedOnce = AtomicBoolean(false)
+    private val HTTP_URL_REGEX = Regex("""https?://[^\s<>"'\\]+""")
 
     @Volatile private var threadSourceCtor: Constructor<*>? = null
     @Volatile private var threadSourceAddObserver: Method? = null
@@ -1879,7 +1884,7 @@ object MessengerAntiRecall {
                 session,
                 arg1,
                 cfg,
-                pumpBgExecutor,
+                threadSourceTemplateArgs?.getOrNull(3) ?: pumpBgExecutor,
                 threadId,
                 boolsArr.optBoolean(0, false),
                 boolsArr.optBoolean(1, false),
@@ -2306,6 +2311,12 @@ object MessengerAntiRecall {
     private fun pumpThread(threadId: Long) {
         if (threadId <= 0L) return
         if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)) return
+        val bootAge = android.os.SystemClock.elapsedRealtime() - moduleLoadElapsedMs
+        if (bootAge < PUMP_BOOT_DELAY_MS) {
+            val waitMs = PUMP_BOOT_DELAY_MS - bootAge
+            mainHandler.postDelayed({ pumpThread(threadId) }, waitMs)
+            return
+        }
         recentThreadIds[threadId] = System.currentTimeMillis()
         val ctor = threadSourceCtor ?: return
         val addObs = threadSourceAddObserver ?: return
@@ -2358,6 +2369,7 @@ object MessengerAntiRecall {
                 } ?: return@runCatching
                 val cl = obsIface.classLoader ?: return@runCatching
                 val tornDown = AtomicBoolean(false)
+                val obsDelivered = AtomicBoolean(false)
                 var observerRef: Any? = null
                 val teardown: () -> Unit = {
                     if (tornDown.compareAndSet(false, true)) {
@@ -2384,6 +2396,7 @@ object MessengerAntiRecall {
                             else -> null
                         }
                         else -> {
+                            obsDelivered.set(true)
                             runCatching { archiveFromObserverCallback(mArgs) }
                             when (method.returnType) {
                                 Boolean::class.javaPrimitiveType -> false
@@ -2402,12 +2415,20 @@ object MessengerAntiRecall {
                 observerRef = noOpObserver
                 addObs.invoke(src, noOpObserver)
                 activePumps[threadId] = src to noOpObserver
-                reqFetch.invoke(src, 0)
-                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 600L)
-                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 1_800L)
+                // Prefer passive addObserver snapshot delivery; avoid hammering remote reqFetch(src, 0)
+                // on a synthetic MailboxThreadDataSource (which can trigger UtilityContext spinlocks).
+                mainHandler.postDelayed({
+                    if (!tornDown.get() && !obsDelivered.get() && hasValidatedNetwork(resolveAppContext())) {
+                        runCatching {
+                            reqFetch.invoke(src, 0)
+                            XposedBridge.log("$TAG: [msgr-ar] pump fallback reqFetch sent for $threadId")
+                        }
+                    }
+                }, 1_200L)
                 XposedBridge.log(
                     "$TAG: [msgr-ar] pumped thread $threadId " +
-                        "(e2ee=$isE2ee perThread=${perThreadTemplates.containsKey(threadId)} " +
+                        "(e2ee=$isE2ee cold=$usedColdStart perThread=${perThreadTemplates.containsKey(threadId)} " +
+                        "realExec=${threadSourceTemplateArgs?.getOrNull(3) != null} " +
                         "e2eeTmpl=${threadSourceTemplateE2ee != null} openTmpl=${threadSourceTemplateOpen != null})"
                 )
 
@@ -2496,7 +2517,7 @@ object MessengerAntiRecall {
                         }
                         logAttachSignatureIfNeeded(msg, msgList, row, keys, cType, cSubType)
                         resolveAppContext()?.let { ctx ->
-                            archiveMessageAsync(ctx, msg, keys)
+                            archiveMessageAsync(ctx, msg, keys, msgList, row)
                         }
                     } else {
                         restoreMirroredMediaIfNeeded(keys)
@@ -4549,9 +4570,15 @@ object MessengerAntiRecall {
         return true
     }
 
-    private fun archiveMessageAsync(ctx: Context, msg: Any, keys: List<String>) {
+    private fun archiveMessageAsync(
+        ctx: Context,
+        msg: Any,
+        keys: List<String>,
+        msgList: Any? = null,
+        row: Int = -1,
+    ) {
         if (keys.isEmpty()) return
-        val snapRes = runCatching { buildSnapshotInMemory(msg) }
+        val snapRes = runCatching { buildSnapshotInMemory(msg, msgList, row) }
         val record = snapRes.getOrNull() ?: run {
             val detail = when {
                 snapRes.isFailure -> "err=${snapRes.exceptionOrNull()?.javaClass?.simpleName}:${snapRes.exceptionOrNull()?.message}"
@@ -4870,7 +4897,217 @@ object MessengerAntiRecall {
         val downloadUris: List<String> = emptyList(),
     )
 
-    private fun buildSnapshotInMemory(msg: Any): MemorySnapshot? {
+    private fun unwrapFacebookRedirectUrl(rawUrl: String): String {
+        val cleaned = rawUrl.trim().trimEnd('.', ',', ';', ':', ')', ']', '}')
+        return runCatching {
+            val uri = Uri.parse(cleaned)
+            val host = uri.host?.lowercase().orEmpty()
+            if ((host == "l.facebook.com" || host == "lm.facebook.com" || host == "l.messenger.com") &&
+                uri.path?.startsWith("/l.php") == true
+            ) {
+                uri.getQueryParameter("u")?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: cleaned
+            } else {
+                cleaned
+            }
+        }.getOrDefault(cleaned)
+    }
+
+    private fun isJunkXmaString(s: String): Boolean {
+        if (s.isBlank()) return true
+        val t = s.trim()
+        if (t.length <= 1) return true
+        if (t == "true" || t == "false" || t == "null") return true
+        if (t.startsWith("ee.mid.") || t.startsWith("mid.$") || t.startsWith("m_")) return true
+        if (t.startsWith("msys://") || t.startsWith("msgr_media:") || t.startsWith("content://") || t.startsWith("file://")) return true
+        if (t.all { it in '0'..'9' }) return true
+        if (isStaticPlaceholderUrl(t)) return true
+        return false
+    }
+
+    private fun isMediaCdnPreviewUrl(url: String): Boolean {
+        val low = url.lowercase()
+        return low.contains("scontent") || low.contains("fbcdn.net") || low.contains("cdninstagram.com") ||
+            low.contains("fbsbx.com")
+    }
+
+    private fun extractUrlsFromText(text: String): List<String> {
+        val out = LinkedHashSet<String>()
+        for (m in HTTP_URL_REGEX.findAll(text)) {
+            val u = unwrapFacebookRedirectUrl(m.value)
+            if (u.startsWith("http://") || u.startsWith("https://")) {
+                if (!isStaticPlaceholderUrl(u) && !isMediaCdnPreviewUrl(u)) {
+                    out.add(u)
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    private fun formatXmaFieldsSummary(msg: Any): String {
+        val parts = ArrayList<String>()
+        var c: Class<*>? = msg.javaClass
+        var depth = 0
+        while (c != null && c != Any::class.java && depth++ < 3) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                val v = runCatching {
+                    f.isAccessible = true
+                    f.get(msg)
+                }.getOrNull() ?: continue
+                val desc = when (v) {
+                    is String -> {
+                        val hasHttp = v.contains("http://") || v.contains("https://")
+                        if (hasHttp) "http(len=${v.length})" else "str(len=${v.length})"
+                    }
+                    is CharSequence -> {
+                        val s = v.toString()
+                        val hasHttp = s.contains("http://") || s.contains("https://")
+                        if (hasHttp) "csHttp(len=${s.length})" else "cs(len=${s.length})"
+                    }
+                    is Uri -> "uri(${v.scheme},len=${v.toString().length})"
+                    is Iterable<*> -> "list(n=${runCatching { v.count() }.getOrDefault(-1)})"
+                    is Int, is Long, is Boolean, is Double, is Float -> "${v.javaClass.simpleName}"
+                    else -> {
+                        val subUrls = ArrayList<String>()
+                        val visited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+                        collectXmaCandidatesRecursive(v, LinkedHashSet(), subUrls, visited, depth = 1)
+                        if (subUrls.isNotEmpty()) "${v.javaClass.simpleName}(urls=${subUrls.size})" else v.javaClass.simpleName
+                    }
+                }
+                parts.add("${f.name}:$desc")
+                if (parts.size >= 24) break
+            }
+            c = c.superclass
+        }
+        return parts.joinToString(" ")
+    }
+
+    private fun collectXmaCandidatesRecursive(
+        obj: Any?,
+        texts: LinkedHashSet<String>,
+        urls: MutableList<String>,
+        visited: MutableSet<Any>,
+        depth: Int = 0,
+    ) {
+        if (obj == null || depth > 4 || !visited.add(obj)) return
+        when (obj) {
+            is String -> {
+                if (!isJunkXmaString(obj)) {
+                    val found = extractUrlsFromText(obj)
+                    if (found.isNotEmpty()) {
+                        urls.addAll(found)
+                    }
+                    if (!isMediaCdnPreviewUrl(obj)) {
+                        texts.add(obj.trim())
+                    }
+                }
+                return
+            }
+            is CharSequence -> {
+                val s = obj.toString()
+                if (!isJunkXmaString(s)) {
+                    val found = extractUrlsFromText(s)
+                    if (found.isNotEmpty()) {
+                        urls.addAll(found)
+                    }
+                    if (!isMediaCdnPreviewUrl(s)) {
+                        texts.add(s.trim())
+                    }
+                }
+                return
+            }
+            is Uri -> {
+                val scheme = obj.scheme?.lowercase()
+                if (scheme == "http" || scheme == "https") {
+                    val u = unwrapFacebookRedirectUrl(obj.toString())
+                    if (!isStaticPlaceholderUrl(u) && !isMediaCdnPreviewUrl(u)) {
+                        urls.add(u)
+                    }
+                }
+                return
+            }
+            is Iterable<*> -> {
+                var i = 0
+                for (el in obj) {
+                    if (i++ >= 12) break
+                    collectXmaCandidatesRecursive(el, texts, urls, visited, depth + 1)
+                }
+                return
+            }
+            is Array<*> -> {
+                for (i in 0 until minOf(obj.size, 12)) {
+                    collectXmaCandidatesRecursive(obj[i], texts, urls, visited, depth + 1)
+                }
+                return
+            }
+        }
+        val pkg = obj.javaClass.name
+        if (obj.javaClass.isPrimitive || pkg.startsWith("java.lang.") || pkg.startsWith("android.graphics.") ||
+            pkg.startsWith("android.content.") || pkg.startsWith("android.view.") || pkg.startsWith("android.os.Parcel")
+        ) return
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                val v = runCatching {
+                    f.isAccessible = true
+                    f.get(obj)
+                }.getOrNull() ?: continue
+                collectXmaCandidatesRecursive(v, texts, urls, visited, depth + 1)
+            }
+            c = c.superclass
+        }
+    }
+
+    private fun extractFullXmaSnapshot(msg: Any, msgList: Any?, row: Int): Pair<String, List<String>>? {
+        val rawTexts = LinkedHashSet<String>()
+        val rawUrls = ArrayList<String>()
+        val rowText = if (msgList != null && row >= 0) {
+            runCatching { textMethod?.invoke(msgList, row) as? String }.getOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !isPlaceholderTombstoneText(it) }
+        } else null
+        if (rowText != null) {
+            rawUrls.addAll(extractUrlsFromText(rowText))
+            rawTexts.add(rowText)
+        }
+        val visited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        collectXmaCandidatesRecursive(msg, rawTexts, rawUrls, visited, depth = 0)
+
+        // Deduplicate URLs: unwrap redirects, drop strict prefixes of longer kept URLs
+        val distinctUrls = LinkedHashSet<String>()
+        for (u in rawUrls.sortedByDescending { it.length }) {
+            if (distinctUrls.none { it.startsWith(u) && it.length > u.length }) {
+                distinctUrls.add(u)
+            }
+        }
+        val urlList = distinctUrls.toList()
+        val urlHosts = urlList.mapNotNull { runCatching { Uri.parse(it).host?.lowercase()?.removePrefix("www.") }.getOrNull() }.toSet()
+
+        // Build clean ordered parts: full rowText first, then full URLs not already inside rowText,
+        // then non-redundant caption/title strings (dropping bare domain labels when full URL exists).
+        val outParts = ArrayList<String>()
+        if (rowText != null) outParts.add(rowText)
+        for (u in urlList) {
+            if (outParts.none { it.contains(u) }) outParts.add(u)
+        }
+        val extraCap = 4
+        var extras = 0
+        for (t in rawTexts) {
+            if (extras >= extraCap) break
+            val lowHost = t.lowercase().removePrefix("www.").trimEnd('/')
+            if (urlHosts.isNotEmpty() && lowHost in urlHosts) continue
+            if (outParts.any { it.contains(t) }) continue
+            if (isPlaceholderTombstoneText(t)) continue
+            outParts.add(t)
+            extras++
+        }
+        if (outParts.isEmpty() && urlList.isEmpty()) return null
+        val finalText = outParts.joinToString("\n").ifEmpty { urlList.joinToString("\n") }
+        return finalText to urlList
+    }
+
+    private fun buildSnapshotInMemory(msg: Any, msgList: Any? = null, row: Int = -1): MemorySnapshot? {
         val localPaths = LinkedHashSet<String>()
         val downloadUris = LinkedHashSet<String>()
         val json = JSONObject().apply {
@@ -4880,10 +5117,24 @@ object MessengerAntiRecall {
 
         when {
             textModel?.msgCls?.isInstance(msg) == true -> {
-                val text = (textMsgCharField?.get(msg) as? CharSequence)?.toString()
+                val fieldText = (textMsgCharField?.get(msg) as? CharSequence)?.toString()
+                val rowText = if (msgList != null && row >= 0) {
+                    runCatching { textMethod?.invoke(msgList, row) as? String }.getOrNull()
+                } else null
+                val text = when {
+                    rowText.isNullOrEmpty() || isPlaceholderTombstoneText(rowText) -> fieldText
+                    fieldText.isNullOrEmpty() || isPlaceholderTombstoneText(fieldText) -> rowText
+                    rowText.length > fieldText.length ||
+                        (rowText.contains("http") && !fieldText.contains("http")) -> rowText
+                    else -> fieldText
+                }
                 if (text.isNullOrEmpty() || isPlaceholderTombstoneText(text)) return null
                 json.put("type", TYPE_TEXT)
                 json.put("text", text)
+                val urls = extractUrlsFromText(text)
+                if (urls.isNotEmpty()) {
+                    json.put("urls", JSONArray(urls))
+                }
                 textMsgIntField?.let { f ->
                     runCatching { f.getInt(msg) }.getOrNull()?.let { json.put("styleInt", it) }
                 }
@@ -4997,20 +5248,15 @@ object MessengerAntiRecall {
                 json.put("summary", "[Sticker]")
             }
             xmaModel?.msgCls?.isInstance(msg) == true -> {
-                val strs = msg.javaClass.declaredFields
-                    .filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
-                    .mapNotNull { f ->
-                        runCatching {
-                            f.isAccessible = true
-                            f.get(msg) as? String
-                        }.getOrNull()
-                    }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .take(4)
-                if (strs.isEmpty()) return null
+                if (xmaDumpedOnce.compareAndSet(false, true)) {
+                    XposedBridge.log("$TAG: [msgr-ar] xma-dump cls=${msg.javaClass.name} ${formatXmaFieldsSummary(msg)}")
+                }
+                val (finalText, urlList) = extractFullXmaSnapshot(msg, msgList, row) ?: return null
                 json.put("type", TYPE_XMA)
-                json.put("text", strs.joinToString("\n"))
+                json.put("text", finalText)
+                if (urlList.isNotEmpty()) {
+                    json.put("urls", JSONArray(urlList))
+                }
             }
             else -> return null
         }
@@ -5097,7 +5343,20 @@ object MessengerAntiRecall {
 
             when (type) {
                 TYPE_TEXT, TYPE_XMA -> {
-                    val text = json.optString("text")
+                    val baseText = json.optString("text")
+                    val urlsArr = json.optJSONArray("urls")
+                    val missingUrls = ArrayList<String>()
+                    if (urlsArr != null) {
+                        for (i in 0 until urlsArr.length()) {
+                            val u = urlsArr.optString(i)
+                            if (u.isNotEmpty() && !baseText.contains(u)) missingUrls.add(u)
+                        }
+                    }
+                    val text = when {
+                        missingUrls.isEmpty() -> baseText
+                        baseText.isEmpty() -> missingUrls.joinToString("\n")
+                        else -> baseText + "\n" + missingUrls.joinToString("\n")
+                    }
                     if (text.isNotEmpty() && !isPlaceholderTombstoneText(text)) buildTextMessageFromTombstone(tombstone, text, json) else null
                 }
                 TYPE_PHOTO -> if (sameVersion) {

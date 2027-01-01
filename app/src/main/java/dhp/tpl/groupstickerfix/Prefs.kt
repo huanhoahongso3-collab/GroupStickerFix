@@ -72,7 +72,7 @@ object Prefs {
         Tweak(MESSENGER_UNLOCK_APP_ICONS, "Messenger: unlock app icons", "Unlock hidden/subscription-gated custom app icons and prevent auto-revert", PKG_MESSENGER),
         Tweak(MESSENGER_ANTI_RECALL, "Messenger: keep recalled messages", "Disable recalled/unsent message hiding so unsent texts, photos, videos, voice notes, files, stickers, emojis, and links stay visible in Open & E2EE chats", PKG_MESSENGER),
         Tweak(MESSENGER_ANTI_RECALL_BORDER, "Messenger: highlight recalled messages with border", "Draw a rounded border around recalled messages, media, stickers, emojis, and likes", PKG_MESSENGER),
-        Tweak(MESSENGER_ANTI_RECALL_BG_PUMP, "Messenger: background chat pump (Experimental)", "Headlessly load closed chats on notification to archive unsent media before opening them (disabled by default: may trigger Messenger's native UtilityContext CPU freeze/offline stall)", PKG_MESSENGER),
+        Tweak(MESSENGER_ANTI_RECALL_BG_PUMP, "Messenger: background chat pump", "Passively observe closed chats on notification after boot delay (uses real executor & skips forced remote reqFetch storms to avoid UtilityContext stalls)", PKG_MESSENGER),
         Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, "Instagram: download Instants", "Add a download button when viewing someone's Instant on Instagram", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_UPLOAD, "Instagram: upload Instant from gallery", "Add a gallery button in Instagram's Instant camera to pick and upload a photo", PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_VAULT, "Instagram: Instants vault (keep forever)", "Automatically archive other people's Instagram Instants locally and add a Vault button", PKG_INSTAGRAM),
@@ -83,8 +83,7 @@ object Prefs {
         Tweak(ZALO_PICKER_ORIGINAL, "Zalo: always send original photo via photo picker", "Force Original quality and skip re-encoding upright JPEG/PNGs when sending from the Android photo picker", PKG_ZALO),
         Tweak(ZALO_CUSTOM_REACTION, "Zalo: custom emoji reactions", "Add an Emoji button to Zalo's reaction bar to react with any Unicode emoji (ported from zalo-patch)", PKG_ZALO),
     )
-    fun defaultValue(key: String): Boolean =
-        key != MESSENGER_INSTANTS_VIDEO_UPLOAD && key != MESSENGER_ANTI_RECALL_BG_PUMP
+    fun defaultValue(key: String): Boolean = key != MESSENGER_INSTANTS_VIDEO_UPLOAD
 }
 
 /**
