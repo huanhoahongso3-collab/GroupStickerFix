@@ -137,9 +137,10 @@ We **do not** hook camera capture. Instead, we let Messenger capture normally an
   - **View-Once Photos:**
     1. Dynamically inspects `MediaMessageItem` fields on the fragment -> calls 0-arg methods returning `Uri`, `MediaResource`, or `Message`.
     2. Fallback: hooks `BaseCanvas` / `BaseRecordingCanvas` / `Canvas.drawBitmap` and `ImageDecoder.decodeBitmap` while the viewer is open, keeping the largest non-screen-sized bitmap.
+  - **View-Once isolation (`isViewOnceMediaViewer`, `v2.6.4-beta6`):** `EphemeralMediaViewerFragment` is always enabled; shared `MediaViewFragment` is strictly gated by inspecting `arguments` (`view_once`/`ephemeral` flags, `message_key`, `media_message_items_key`), `MediaMessageItem`, and `EphemeralMediaData`/`EphemeralMediaType`/`EphemeralMediaState` (zero hardcoded obfuscated names) so normal photos/videos never show the View-Once button or write `gsf_vo_video.mp4`.
   - **View-Once Videos:**
     - Messenger plays E2EE View-Once videos via HeroPlayer/ExoPlayer, which opens the decrypted local MP4 directly.
-    - While the viewer is active (`ephemeralActive == true`), hooks `FileInputStream`, `RandomAccessFile`, and `ParcelFileDescriptor.open`, checks bytes `4..7 == "ftyp"` (ISO BMFF / MP4 header), reassembles multi-chunk ExoPlayer `.v3.exo` files in offset order into `cacheDir/gsf_vo_video.mp4`, and prioritizes this decrypted local MP4 before `MediaMessageItem` reflection.
+    - While a real View-Once viewer is active (`ephemeralActive == true`, skipping `gsf-*` module threads), hooks `FileInputStream`, `RandomAccessFile`, and `ParcelFileDescriptor.open`, checks bytes `4..7 == "ftyp"` (ISO BMFF / MP4 header), reassembles multi-chunk ExoPlayer `.v3.exo` files in offset order into `cacheDir/gsf_vo_video.mp4` (skipping redundant re-assembly when total chunk size is unchanged), and prioritizes this decrypted local MP4 before `MediaMessageItem` reflection.
 - **Smali search if viewer fragment is renamed:**
   ```bash
   grep -rn "EphemeralMediaData\|MediaMessageItem" smali_out/
