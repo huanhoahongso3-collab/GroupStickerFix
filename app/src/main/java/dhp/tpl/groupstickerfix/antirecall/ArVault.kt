@@ -212,8 +212,18 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                                     scheduleMediaFlush()
                                     if (recType == TYPE_PHOTO || recType == TYPE_STICKER_ASSET) {
                                         // Immediately invalidate stale prev/unresolved cache across ALL linked keys
-                                        // (keep map entry until retries finish so att.* upgrades also re-evict all rows).
-                                        val linked = photoUriToCacheKeys[uriStr]?.toList().orEmpty()
+                                        // (including sibling keys sharing the same .tam-attachment/<pk>/ prefix).
+                                        val pkPrefix = if (uriStr.contains(".tam-attachment/")) {
+                                            val pk = uriStr.substringAfter(".tam-attachment/").substringBefore('/')
+                                            if (pk.isNotEmpty() && pk.all { it in '0'..'9' }) ".tam-attachment/$pk/" else null
+                                        } else null
+                                        val linked = LinkedHashSet<String>()
+                                        photoUriToCacheKeys[uriStr]?.let(linked::addAll)
+                                        if (pkPrefix != null) {
+                                            for ((u, ks) in photoUriToCacheKeys) {
+                                                if (u.contains(pkPrefix)) linked.addAll(ks)
+                                            }
+                                        }
                                         val allEvict = if (linked.isEmpty()) keys else (keys + linked).distinct()
                                         evictLiveCache(allEvict)
                                         for (ek in allEvict) {

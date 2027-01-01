@@ -315,7 +315,7 @@ internal fun MessengerAntiRecall.promoteThumbnailToFullRes(msg: Any, keys: List<
                     photoWaitWindowSpentMs.set(0L)
                 }
                 val spentBefore = photoWaitWindowSpentMs.get() ?: 0L
-                val remainingBudget = (4_000L - spentBefore).coerceAtMost(2_500L)
+                val remainingBudget = (6_000L - spentBefore).coerceAtMost(3_500L)
                 if (remainingBudget >= 200L) {
                     val startWait = System.currentTimeMillis()
                     val deadline = startWait + remainingBudget

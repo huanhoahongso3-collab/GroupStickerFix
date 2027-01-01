@@ -750,6 +750,14 @@ object MessengerAntiRecall {
                             markRecalled(keys, finalMsg, markInstance = true)
                         } else if (isPhotoCached) {
                             registerPhotoUriKeys(finalMsg, keys)
+                            // Ensure unresolved B-cache photos have a disk record before any sibling
+                            // tam-retry eviction can clear them from liveCache (preventing B-MISS).
+                            resolveAppContext()?.let { ctx ->
+                                val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+                                if (keys.none { File(recDir, "${hashKey(it)}.json").isFile }) {
+                                    archiveMessageAsync(ctx, finalMsg, keys, msgList, row)
+                                }
+                            }
                             markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
                         } else {
                             markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
