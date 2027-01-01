@@ -2,10 +2,11 @@
 
 This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) implements Messenger Anti-Recall (pure Kotlin + **100% pure DexKit**, zero hardcoded obfuscated names, zero bundled third-party `.so` libraries) and how to diagnose or redo any piece of it on future Messenger versions.
 
-> **Branch note:** `main` uses pure Kotlin/DexKit only. All references below correspond to `main` at commit `afcd63b` (`v2.6.4-beta4`).
+> **Branch note:** `main` uses pure Kotlin/DexKit only. All references below correspond to `main` at commit `5eb28cf` (`v2.6.4-beta5`).
 > **Testing note:** Verified live after `kill -9` cold starts on:
-> - **E2EE 1:1 chats (`e2ee=true`):** text, full-res photos, locally saved videos (`2,655,864 B` `.v3.exo` assembly), voice/audio (`410808079`), custom **stickers (`STICKER_ASSET` / `5nd`, `66,072 B` PNG)**, and **GIFs (`PHOTO` / `5na`, `1,119,780 B` & `270,637 B` `.gif`)**.
-> - **Open/Group chats (`e2ee=false`):** text, full-res photos, locally saved videos (`13.57s` / `1.92s` duration fix), voice/audio (`4,242,513 B`), store **stickers (`STICKER` / `5nc`)**, and live/warm **GIFs** (`242,472 B` animated WebP `ANIM`/`ANMF`).
+> - **E2EE 1:1 chats (`e2ee=true`):** text, full-res photos (multi-photo deep-clone, no blur/spinner hang), locally saved videos (incl. 30s+ streaming MP4 clamp & `.v3.exo` assembly), voice/audio (`410808079`), custom **stickers (`STICKER_ASSET` / `5nd`, `66,072 B` PNG)**, **GIFs (`PHOTO` / `5na`, `1,119,780 B` & `270,637 B` `.gif`)**, and **shared links / Facebook posts (`XMA` / `5nh`)** with full URL & caption capture.
+> - **Open/Group chats (`e2ee=false`):** text, full-res photos, locally saved videos (`13.57s` / `1.92s` duration fix & HTTP `Range` resume), voice/audio (`4,242,513 B`), store **stickers (`STICKER` / `5nc`)**, warm/live **GIFs** (`242,472 B` animated WebP `ANIM`/`ANMF`), and **shared links / XMA**.
+> - **Background stability:** Fixed the `libstartup.so` `UtilityContext` 93–100% CPU deadlock (`EXCESSIVE CPU USAGE` / fake "no network" stalls) by switching the background pump to passive `addObserver` delivery (at most 1 fallback `reqFetch(0)` at `600 ms` only when `obsDelivered == false` and network is validated) with Messenger's real `args[3]` executor. Verified across 11 consecutive background pumps: `UtilityContext = 0:00.06 (0.0% CPU)`.
 > - **Known partial issue:** Some cold-start Open/Group GIF rows (`cTypeCol=3`, `exts=[mp4, webp, webp]` on `cdn.fbsbx.com/v/t59.2708-21/`) still get archived as `VIDEO` (`5nf`) when an earlier `video/` MIME column sets `isVideo = true` before the learned `isGifByCol` check runs.
 
 ---
@@ -15,13 +16,13 @@ This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/gr
 | Type | Model | E2EE (`e2ee=true`) | Open / Group (`e2ee=false`) | Notes |
 | --- | --- | --- | --- | --- |
 | **Text** | `TEXT` (`5ne`) | Verified live | Verified live | `[Recalled]` / `[Đã thu hồi]` prefix; standalone emojis kept clean |
-| **Images / Photos** | `PHOTO` (`5na`) | Verified live | Verified live | Full-res local mirroring (`content_type=1` on E2EE, full-res CDN on Open) |
-| **Videos** | `VIDEO` (`5nf`) | Verified live | Verified live | Local save (`50 MB`/file, `150 MB` total); E2EE `.v3.exo` assembly, Open MP4 `mvhd` duration fix |
+| **Images / Photos** | `PHOTO` (`5na`) | Verified live | Verified live | Full-res local mirroring, multi-photo deep clone, `null` TAM keys + real JPEG bounds + unique UUID + stale `A00`/`A0A`/`A0B` clear |
+| **Videos** | `VIDEO` (`5nf`) | Verified live | Verified live | Local save (`50 MB`/file, `150 MB` total); E2EE `.v3.exo` assembly + `clampPartialMp4()` for 30s+ videos, Open HTTP `Range` resume & MP4 `mvhd` duration fix |
 | **Voice / Audio** | `AUDIO` (`5nZ`) | Verified live | Verified live | Template-free cold-start capture + `remappedPaths[uriStr]` local remap |
 | **Stickers** | `STICKER` (`5nc`) & `STICKER_ASSET` (`5nd`) | Verified live (`5nd` custom PNG/WebP + `5nc`) | Verified live (`5nc` store/thumbs-up) | Dedicated `sticker_asset_template.json` / `open_sticker_asset_template.json` seeds + `attach_type_meta.json` |
 | **GIFs** | `PHOTO` (`5na`) | Verified live | Warm verified live; cold-start *partial* | Dedicated `gif_template.json` / `open_gif_template.json` seeds; some Open cold-start GIFs with `video/` MIME + `.mp4` + `.webp` still archive as `VIDEO` |
 | **Docs / Files** | `DOC` (`5ng`) | Supported | Supported | Parcelable snapshot restore |
-| **XMA / Links** | `XMA` | Supported | Supported | Text preview fallback |
+| **XMA / Links** | `XMA` (`5nh`) | Verified live | Verified live | Recursive `String`/`CharSequence`/`Uri`/`Iterable`/`Array` + `msgList` row URL/text capture, `l.facebook.com`/`lm.facebook.com`/`l.messenger.com` `/l.php?u=` unwrapping, `RICHER_RECORD_TYPES` protection, internal metadata & `access_token=` filtering |
 
 ---
 
@@ -54,7 +55,7 @@ Incoming Message (Foreground or Background)
             └─ Photo: clone + sanitize + promoteThumbnailToFullRes(out, keys)
                  ├─ Score all URI candidates (content_type=1 > neutral > content_type=0)
                  ├─ Tie-break by largest non-empty local file on disk
-                 └─ Rewrite URI fields to file:// + rewrite tam-* keys to gsf-local:<name>
+                 └─ Rewrite URI fields to file:// + null tam-* keys + real JPEG bounds + unique UUID + clear stale A00/A0A/A0B
 ```
 
 ### Threading & Storage Constants
@@ -165,7 +166,7 @@ Fixes implemented:
 
 ### How `uriQualityScore()` & `resolveLocalPhotoCandidate()` Rank Candidates
 
-Implementation in [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2332-L2446):
+Implementation in [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2769-L2815):
 
 ```kotlin
 private fun uriQualityScore(uri: String): Int = when {
@@ -184,11 +185,11 @@ if (score > bestScore || (score == bestScore && size > bestSize)) {
 }
 ```
 
-`resolveLocalPhotoCandidate(ctx, keys, rawUri, allowAnyMediaFallback)` returns `Pair<fileUri, matchedKeyScore>?` using 3 stages:
+`resolveLocalPhotoCandidate(ctx, keys, rawUri, allowAnyMediaFallback)` returns `Pair<fileUri, matchedKeyScore>?` using 3 stages (plus an in-memory `mirroredUriPathCache` fast path capped at 512 entries):
 
 1. **Already local `file://`:** Verify `file.isFile && file.length() > 0L`. If `rawScore >= 2` (`content_type=1`), return immediately. Otherwise record as candidate and continue so a vault record with `content_type=1` can still upgrade it.
 2. **TAM SharedPreferences fast path (`msys://`):** Look up `resolveTamMapping(ctx, rawUri)`. Prefer the mirrored vault file (`<sha256_24>_<safeName>`) over the original bank file. If `bestScore >= 2`, return immediately; otherwise continue checking the vault JSON in case a `content_type=1` variant exists under the same attachment PK.
-3. **Vault JSON `media` map lookup:** For each key `k` in `keys`, read `records/<sha256(k)>.json`:
+3. **Vault JSON `media` map lookup:** For each key `k` in `keys`, read `records/<sha256(k)>.json` (with a `±3 ms` drift fallback in `restoreFromDiskVault()` for `senderId:13-digit-epochMs` keys):
    - Check exact key `mediaMap.optString(rawUri)` (scored with `rawScore`).
    - Extract `.tam-attachment/<pk>/` prefix (digits only) and evaluate **all** keys in `mediaMap` containing that prefix (each scored with `uriQualityScore(mk)`). Never `break` on the first match!
      - Because `<pk>` uniquely identifies one attachment, prefix matching safely pairs `content_type=1` and `content_type=0` for the **same** photo even inside multi-photo messages (`list.size > 1`).
@@ -198,16 +199,22 @@ if (score > bestScore || (score == bestScore && size > bestSize)) {
 
 Previously, `firstNotNullOfOrNull` stopped at the first `declaredFields` entry that resolved to *any* local file — if `thumbnailUri` (`content_type=0`) appeared before `photoUri` (`content_type=1`), it chose the thumbnail and ignored the full-res file.
 
-Now ([lines 2448-2550](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2448-L2550)):
-1. Collects all `strUriFields` and `uriFields` into a deduplicated list.
-2. Calls `resolveLocalPhotoCandidate()` on **every** URI candidate and picks the global winner by `(bestScore, bestSize)`.
-3. Rewrites **all** `strUriFields` and `uriFields` on the `Photo` object to that single winning `file://` URI.
-4. **Replaces stable cache keys with `gsf-local:<filename>`:**
-   - Rewrites both `fullKeyField` (`tam-photo:...`) and `thumbKeyField` (`tam-thumbnail:...`) to `"gsf-local:$localName"`.
-   - Without this rewrite, Fresco/TAM can stall on a dead/in-flight download entry or render a blurhash/spinner even when the local JPEG is already sitting on disk.
-5. Logs only when changed or unresolved (avoiding spam on repeated Litho rebinds):
+Now ([lines 3116-3360](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L3116-L3360)):
+1. Deep-clones every `Parcelable` `Photo` item (preventing multi-photo items from mutating shared `liveCache` objects).
+2. Collects all `strUriFields` and `uriFields` into a deduplicated list, and records `tam-photo:` / `tam-thumbnail:` keys as extra lookup keys (`itemLookupKeys`).
+3. Calls `resolveLocalPhotoCandidate()` on **every** URI candidate and picks the global winner by `(bestScore, bestSize)`.
+4. **Off-UI-thread `photo-wait`:** If unresolved on a background thread and any URI contains `.tam-attachment/`, briefly polls every `200 ms` (capped at `2.5 s` per call, `4 s` per `15 s` window) so fast-recalled E2EE photos resolve on their first render instead of handing a dead `msys://` spinner to Fresco.
+5. Rewrites **all** `strUriFields` and `uriFields` on the `Photo` object to that single winning `file://` URI.
+6. **Nulls stable TAM cache keys (`fullKeyField` / `thumbKeyField` -> `null`):**
+   - Replaces the older `"gsf-local:<filename>"` sentinel (`8b7ee2b`), matching clean `OPEN_PHOTO`, `GIF`, and `STICKER_ASSET` records so Fresco/TAM never stalls on a missing or in-flight keyed entry showing a blur + spinner.
+7. **Applies deterministic per-photo UUID + real JPEG bounds (`8b7ee2b`):**
+   - Replaces the shared template UUID with `UUID.nameUUIDFromBytes(localName).toString().uppercase()` so cold-start photos do not collide in cache.
+   - Calls `applyRealPhotoBoundsIfTemplate()` (`BitmapFactory.Options(inJustDecodeBounds = true)`) so recalled photos use their actual dimensions instead of stale template dimensions.
+8. **Clears stale pending/loading/blur state ints (`28f2184`):**
+   - On `isPhotoMsg`, clears primitive `int == 1` -> `0` (`A00`) and boxed `Integer` in `1..3` -> `null` (`A0A` / `A0B`) inherited from any in-flight E2EE template.
+9. Logs only when changed or unresolved (avoiding spam on repeated Litho rebinds):
    ```text
-   [msgr-ar] photo-fix k=410807489 strUris=2 pref=800cLHEJer0znBOLbuQrprxmMEOiAhKGxjZw.jpg score=2 bytes=112801 rw=1 keyRw=2
+   [msgr-ar] photo-fix k=410807489 strUris=2 pref=800cLHEJer0znBOLbuQrprxmMEOiAhKGxjZw.jpg score=2 bytes=112801 rw=1 keyRw=4
    ```
    - `score=2`: confirmed `content_type=1` full-res match
    - `score=1`: neutral (no `content_type=` query param on matched key)
@@ -221,7 +228,7 @@ If a future update stops showing `score=2` or changes how E2EE photos are tagged
    ```bash
    adb -s 127.0.0.1:5555 shell "su -c 'ls -t /data/data/com.facebook.orca/files/gsf_recalled_vault/records/*.json | head -n 5'"
    ```
-3. If Meta renames `content_type=1` / `content_type=0` (e.g., to a different query parameter or value), update only `uriQualityScore()` ([line 2332](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2332)). Even without a query-param match, the `size > bestSize` tie-breaker automatically prefers larger full-res files.
+3. If Meta renames `content_type=1` / `content_type=0` (e.g., to a different query parameter or value), update only `uriQualityScore()` ([line 2769](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2769)). Even without a query-param match, the `size > bestSize` tie-breaker automatically prefers larger full-res files.
 4. If Meta changes the cache-key prefixes (`tam-photo:` / `tam-thumbnail:`), update the prefix checks inside `promoteThumbnailToFullRes()`.
 
 ---
@@ -242,13 +249,16 @@ When the chat (or Messenger UI) is closed or the screen is off, `adapterHook` do
      - `threadSourceTemplateE2ee` (`tid < E2EE_THREAD_ID_CUTOFF`)
      - `threadSourceTemplateOpen` (`tid >= E2EE_THREAD_ID_CUTOFF`)
 3. **Headless Pumping (`pumpThread`):**
-   - Debounced `3s` per thread (`100ms` while already active), max `8` concurrent pumps, `45s` TTL.
+   - Gated by `Prefs.MESSENGER_ANTI_RECALL_BG_PUMP` (ON by default; can be toggled off independently for troubleshooting).
+   - Debounced `3s` per thread (`100ms` while already active), max `4` concurrent pumps (`MAX_CONCURRENT_PUMPS = 4`), `15s` TTL (`PUMP_TTL_SECONDS = 15L`), `1.5s` boot delay (`PUMP_BOOT_DELAY_MS = 1_500L`, skipped when `threadSourceTemplateArgs != null`).
    - Acquires a brief `PARTIAL_WAKE_LOCK` (`gsf:ar-pump`) when `!pm.isInteractive`.
-   - Clones the config object with `Unsafe.allocateInstance()` swapping `threadId` (`String` + matching `long` field), instantiates `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer, calls `addObserver`, and fires staggered `requestFetch(0)` calls (`0, 150, 400, 900, 1500, 2200, 3500` ms).
+   - Reuses Messenger's real `args[3]` executor when available, clones the config object with `Unsafe.allocateInstance()` swapping `threadId` (`String` + matching `long` field), instantiates `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer, and calls `addObserver`.
+   - **Passive delivery (fixes `libstartup.so` `UtilityContext` deadlock):** Previously, firing 3–7 staggered `requestFetch(0)` calls on synthetic `MailboxThreadDataSource` instances triggered a `libstartup.so` spinloop bug (saturated `fcvtzu` deadline `0xFFFFFFFFFFFFFFFF` failing signed `deadline - now < 1` while holding `ExecutionContext::mutex`), pinning `UtilityContext` at 93–100% CPU until Android killed Messenger for `EXCESSIVE CPU USAGE` (appearing "offline"). Now `pumpThread()` relies on passive `addObserver` delivery and fires **at most 1** fallback `reqFetch(src, 0)` at `600 ms` only if `obsDelivered == false` (set strictly when `archiveFromObserverCallback(args)` sees a non-empty `msgList`, `count > 0`) **and** `hasValidatedNetwork(ctx)` is `true`.
 4. **Media Archiving (`archiveFromObserverCallback`):**
+   - Returns `Boolean` (`true` only when `msgList` has `count > 0`, preventing empty initial callbacks from suppressing the `600 ms` fallback).
    - Uses `findInstanceOf(targetCls, obj, depth, seen)` (depth 5, traversing superclasses, fields, `Iterable`, and arrays) to find the `MessageList` and fresh adapter arguments.
    - Invokes `lastAdapterMethod` on the top 16 and bottom 16 non-recalled rows so photos/videos/voice/docs/stickers are archived in the background (not just text).
-   - Also writes raw text fallback rows directly to `recordIoExecutor` (filtering out tombstone text).
+   - Also writes raw text fallback rows directly to `recordIoExecutor` (filtering out tombstone text and respecting `RICHER_RECORD_TYPES`).
 5. **Screen-Off TAM Mirroring (`attemptTamMirror`):**
    - Deduplicated per `"${keys.firstOrNull()}|$uriStr"` via `activeTamRetries` (prevents duplicate retry storms from repeated observer callbacks).
    - Bounded non-blocking retry schedule: `tamRetryDelaysMs = [250, 600, 1200, 2500, 5000, 8000, 12000]` ms (~29.5 s total).
@@ -267,13 +277,19 @@ Previously, `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` lived only i
    - In `archiveFromObserverCallback`, when `lastAdapterArgs == null`, `extractColdStartPhotosFromRow()` runs on every non-recalled row (checking `rf.isFile` rather than `> 500L` so small `~125 B` `STICKER` records are never overwritten).
    - **Does not gate on `EQ8` (`hasAttachmentsMethod`, col 117):** verified live that `EQ8` returns `false` on both E2EE and Open `JQLResultSet` media rows, while `ChildResultSetUtils.A01(msgList, row)` (`msgr_ar_cold_attach_v1`) returns the attachment row directly.
    - Reads exact `mColumnCount` (`coerceIn(1, 320)`, covering `X.6rK`'s `245+` columns) with `getString` and `getNullableLong`/`getLong` — zero hardcoded column indices.
-   - **E2EE (`photo_template.json`):** Normalizes `https://...tam-attachment/` → `msys://...tam-attachment/`; when raw URIs are omitted, synthesizes `1-UUID` and `2-UUID` candidates (`content_type=1&is_decouple_tam=true`), preferring immediate `shared_prefs` matches or feeding up to 6 candidates into `tam-retry` + `tam-backfill`.
+   - **Auto-renewing, `.bak`-backed, self-healing templates (`6b3ab72`, `3ec0ce2`, `28f2184`):**
+     - `writeFileAtomicWithBackup()` writes each template atomically alongside a `.bak` copy; `readTemplateJsonWithBackup()` automatically falls back to `.bak` if the primary file is missing or truncated.
+     - `loadValidTemplate()` validates both `ver == appVersionCode` and `unmarshalParcelableBase64(...) != null` before returning any template.
+     - Templates auto-renew periodically (`TEMPLATE_RENEW_INTERVAL_MS = 6h`, `PUMP_TEMPLATE_RENEW_INTERVAL_MS = 30m` per `e2ee`/`open` bucket).
+     - `persistPhotoTemplateIfNeeded()` rejects dirty E2EE `PHOTO` templates carrying non-zero parcel header slots `ints[5]`/`ints[6]` (offsets 20 & 24, matching in-flight pending/blur photos) and immediately heals stale/dirty templates on disk.
+   - **E2EE (`photo_template.json`):** Normalizes `https://...tam-attachment/` → `msys://...tam-attachment/`; when raw URIs are omitted, synthesizes `1-UUID` and `2-UUID` candidates (`content_type=1&is_decouple_tam=true`), preserving **`oneUuidCands.take(4) + twoUuidCands.take(12)`** (so `2-UUID` mappings aren't starved) and feeding them into `tam-retry` + `tam-backfill`.
    - **Open/Group (`open_photo_template.json`, falling back to `photo_template.json`):** Scans direct signed `https://scontent.*.fbcdn.net/...` CDN URLs (excluding `static.xx.fbcdn.net/rsrc.php/` spinner GIFs), prefers full-res over resized `stp=` preview tokens (`isOpenThumbUrl()`), and downloads images locally via `httpMediaExecutor`.
 
-3. **`video_template.json` & `open_video_template.json` (Cold-start & warm local `VIDEO` archiving, `4ad86b8`–`c571f52`):**
+3. **`video_template.json` & `open_video_template.json` (Cold-start & warm local `VIDEO` archiving, `4ad86b8`–`cc7110e`):**
    - Persists `video_template.json` (E2EE `.tam-attachment/` videos) and `open_video_template.json` (non-`ENCRYPTED_VIDEO` `https://` videos) from real `VIDEO` (`X.5nf`) messages.
-   - **Open/Group (`e2ee=false`):** Detects videos by URL (`.mp4`/`.webm`/`.mov`/`/video`/`efg=`) even when the MIME column reports `image/jpeg`, skips `rsrc.php` spinner GIFs, switches `ENCRYPTED_VIDEO` → `VIDEO` (`declaringJavaClass`), preserves `[thumb, video]` parcel slot order (`vSlot=1 tSlot=0`), strips stale `<MPD>` DASH manifests and `data:image/` blur previews, downloads both `.mp4` (capped at `50 MB`) and real thumbnail locally via `httpMediaExecutor`, and replaces stale template `durationMs` (`parcel[8..16]`) with the real MP4 `moov`/`mvhd` duration on restore (`video-dur-fix durMs=... rw=2`).
-   - **E2EE (`e2ee=true`):** Deterministically inspects `2-UUID` `shared_prefs` mappings (`<pk>/<THUMB_UUID>/<VIDEO_UUID>`) to pick segment 2 as `videoUuid` and segment 1 as `thumbUuid`. In `attemptTamMirror()`, `tryAssembleExoVideoToVault()` stitches contiguous `*.v3.exo` chunks from `filesDir/bankAndEcho/media_bank/AdvancedCrypto/<uid>/persistent/<VIDEO_UUID_UNDERSCORED>/` into `gsf_recalled_vault/media/<hash>_video.mp4` once MP4 `mdat` matches expected end (capped at `50 MB`, logged as `exo-video ok ... full=true`).
+   - **Open/Group (`e2ee=false`):** Detects videos by URL (`.mp4`/`.webm`/`.mov`/`/video`/`efg=`) even when the MIME column reports `image/jpeg`, skips `rsrc.php` spinner GIFs, switches `ENCRYPTED_VIDEO` → `VIDEO` (`declaringJavaClass`), preserves `[thumb, video]` parcel slot order (`vSlot=1 tSlot=0`), strips stale `<MPD>` DASH manifests and `data:image/` blur previews, downloads both `.mp4` (capped at `50 MB`, with HTTP **`Range`** resume on `.tmp` files for large videos) and real thumbnail locally via `httpMediaExecutor`, and replaces stale/zeroed template `durationMs` with the real MP4 `moov`/`mvhd` duration on restore (`video-dur-fix durMs=... rw=2`).
+   - **E2EE (`e2ee=true`):** Deterministically inspects `2-UUID` `shared_prefs` mappings (`<pk>/<THUMB_UUID>/<VIDEO_UUID>`) to pick segment 2 as `videoUuid` and segment 1 as `thumbUuid`. In `attemptTamMirror()`, `tryAssembleExoVideoToVault()` stitches contiguous `*.v3.exo` chunks from `filesDir/bankAndEcho/media_bank/AdvancedCrypto/<uid>/persistent/<VIDEO_UUID_UNDERSCORED>/` into `gsf_recalled_vault/media/<hash>_video.mp4`.
+   - **30s+ streaming MP4 clamper (`clampPartialMp4`, `cc7110e`):** For large videos whose `mdat` tail is still incomplete, rewrites `stts`/`ctts`/`stsc`/`stsz`/`stco`/`co64`/`stss` inside `moov` so the downloaded prefix plays cleanly without hanging or corrupting at the truncated boundary. Also skips view-once videos (`view-once` guard), tracks `isPendingLocalVideo(msg)` + `videoUriToCacheKeys` / `photoUriToCacheKeys` for safe cache eviction when full files finish saving.
    - **Warm capture & offline restore:** `buildSnapshotInMemory()` collects nested `videoSources` URIs recursively (`includeHttp = true`), and `rebuildVideoMessage()` uses `remapMediaUrisRecursive()` + `stripDashManifestRecursive()` so recalled videos play offline from local disk instead of hitting revoked remote chunks or stale `<MPD>` manifests.
 
 4. **Cold-start `AUDIO` (voice notes) & `STICKER` capture (`9c43d9f`, verified live):**
@@ -284,9 +300,15 @@ Previously, `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` lived only i
 5. **Cold-start `STICKER_ASSET` (`5nd`), `GIF` seeds & self-learning `attach_type_meta.json` (`a625752`–`afcd63b`):**
    - **Zero hardcoded JQL column indices:** `recordAndLearnAttachTypeCol()` compares small integer columns (`1..20`) between live `PHOTO` (`5na`) and `STICKER_ASSET` (`5nd`) rows (and later `GIF` rows), persists `{"ver": appVersionCode, "col": ..., "saVal": ..., "phVal": ..., "gifVal": ...}` atomically to **`attach_type_meta.json`**, and loads it on cold start (on Messenger `348119480`, learned `col=8, saVal=1, phVal=2, gifVal=3`).
    - **Sticker asset seeds (`sticker_asset_template.json` / `open_sticker_asset_template.json`):** `persistStickerAssetTemplateIfNeeded()` captures clean `Photo` parcels from live `STICKER_ASSET` (`5nd`) messages (skipping `file://`). On cold start, rows matching `learnedStickerAssetTypeVal` are archived as `"type":"STICKER_ASSET"` with `"item"` (single `Photo` parcel, stripping any `tam-photo:`/`tam-thumbnail:` keys on photo-template fallback, writing `chosenFull` to both URI slots) and `"summary":"[Sticker]"`.
-   - **`STICKER_ASSET` restore & promotion fixes:** `rebuildStickerAssetMessage()` now calls `remapMediaUrisOnObject(photo, remappedPaths)`, and `promoteThumbnailToFullRes()` handles `stickerAssetModel` (single `Photo`) so cold-start E2EE custom PNG/WebP stickers promote full-res local files and rewrite cache keys to `gsf-local:<name>`.
+   - **`STICKER_ASSET` restore & promotion fixes:** `rebuildStickerAssetMessage()` calls `remapMediaUrisOnObject(photo, remappedPaths)`, and `promoteThumbnailToFullRes()` handles `stickerAssetModel` (single `Photo`) so cold-start E2EE custom PNG/WebP stickers promote full-res local files and clear `tam-*` cache keys.
    - **GIF seeds (`gif_template.json` / `open_gif_template.json`):** `persistPhotoTemplateIfNeeded()` routes GIF `PHOTO` records (`image/gif`, `entity_type=6`, `GIPHY`, `Tenor`, or `image/webp` + `/v/t59.2708-21/`) into dedicated GIF templates without polluting `photo_template.json` / `open_photo_template.json`. Cold-start GIF rows rewrite stale `msgr_media:/` fallback strings to `chosenFull`, set `"summary":"[GIF]"`, skip `.mp4` URLs when `isGifByCol` is true, and download candidate `.webp` URLs so `promoteThumbnailToFullRes()` picks the animated WebP (largest file) over static previews.
-   - **Known partial issue (`v2.6.4-beta4`):** Some cold-start Open/Group GIF rows (`cTypeCol=3`, `exts=[mp4, webp, webp]` on `cdn.fbsbx.com/v/t59.2708-21/`, e.g., `7544597818421030174`) still archive as `VIDEO` (`5nf`) because an earlier `video/` MIME column sets `isVideo = true` before the `isGifByCol` check runs.
+   - **Known partial issue:** Some cold-start Open/Group GIF rows (`cTypeCol=3`, `exts=[mp4, webp, webp]` on `cdn.fbsbx.com/v/t59.2708-21/`, e.g., `7544597818421030174`) still archive as `VIDEO` (`5nf`) because an earlier `video/` MIME column sets `isVideo = true` before the `isGifByCol` check runs.
+
+6. **Full `XMA` / Shared Link Capture (`1b5bb15`, `5eb28cf`, verified live):**
+   - Added `TYPE_XMA` to `RICHER_RECORD_TYPES` so plain `TEXT` fallback rows never overwrite saved `XMA` records.
+   - Recursively traverses `String`, `CharSequence`, `Uri`, `Iterable`, and `Array` fields (plus `msgList` row `textMethod`) instead of shallow `.take(4)` string capture.
+   - Unwraps Facebook/Messenger redirect links (`l.facebook.com`, `lm.facebook.com`, `l.messenger.com` `/l.php?u=...`) via `unwrapFacebookRedirectUrl()`, persists extracted URLs in `"urls"` `JSONArray`, prefers fuller `msgList` row text on `TYPE_TEXT`, and appends missing `"urls"` on restore.
+   - Filters internal metadata and expiring media URLs in `isJunkXmaString()` / `isMediaCdnPreviewUrl()`: skips `UNKNOWN`, `XMA_MESSAGE`, `xma_*`, MIME prefixes (`image/`, `video/`, `audio/`), 36-char UUIDs, `/messaging/lightspeed/media_fallback/`, and `access_token=` URLs.
 
 > **Caveat on Android `force-stop`:** `am force-stop` / Settings Force Stop sets `stopped=true`, which blocks **all** FCM/push broadcasts at the OS level until Messenger is opened manually. `kill -9` / `LOW_MEMORY` keeps `stopped=false` and is fully covered by the **10** persisted vault metadata/template files above (`pump_template.json`, `photo_template.json`, `open_photo_template.json`, `video_template.json`, `open_video_template.json`, `sticker_asset_template.json`, `open_sticker_asset_template.json`, `gif_template.json`, `open_gif_template.json`, `attach_type_meta.json`).
 > **Non-root LSPatch:** All anti-recall hooks read prefs through `HookPrefs` (`PrefsProvider` ContentProvider IPC + `ACTION_SYNC_PREFS` broadcast + `filesDir/gsf_prefs_cache.json`), with zero direct `XSharedPreferences` calls.
@@ -316,9 +338,18 @@ Every one of these addresses a real failure mode verified on-device:
 | **Cold-start `AUDIO` / `STICKER` skipped & `https://` audio not remapped on restore** | Added template-free cold-start `AUDIO` (Open + E2EE) and `STICKER` (`stickerIdMethod`) capture, `rf.isFile` skip guard (protects `~125 B` `STICKER` records), and `remappedPaths[uriStr]` lookup in `rebuildAudioMessage()` (verified live). |
 | **Cold-start custom sticker (`STICKER_ASSET` / `5nd`) rendered as static `PHOTO` (`5na`)** | Added self-learning `attach_type_meta.json` (zero hardcoded column indices; learned `col=8, sa=1, ph=2, gif=3`), `sticker_asset_template.json` / `open_sticker_asset_template.json` seeds, `remapMediaUrisOnObject()` in `rebuildStickerAssetMessage()`, and `stickerAssetModel` support in `promoteThumbnailToFullRes()` (verified live on E2EE PNG sticker `66,072 B`). |
 | **Cold-start `GIF` polluting `photo_template.json` or picking static preview** | Added `gif_template.json` / `open_gif_template.json` seeds, `gifVal` learning in `attach_type_meta.json`, `msgr_media:/` rewrite, and `isGifByCol` check before video URL fallback. Verified live on E2EE GIF (`1,119,780 B` & `270,637 B` `.gif`) and warm Open/Group GIF (`242,472 B` animated WebP); *partial*: some cold-start Open/Group GIF rows (`video/` MIME + `cTypeCol=3` + `.mp4` + `.webp`) still archive as `VIDEO`. |
-| **App appearing "offline" (couldn't receive/load/send) until `kill -9` / force stop** | Found `dumpsys activity exit-info` showing `EXCESSIVE CPU USAGE (104.77s / 300s)`. Fixed: (1) throttled `schedulePrune()` to once per 10 min instead of scanning `12,069` `records/` files on every message, (2) always call `HttpURLConnection.disconnect()` in `mirrorUriToVault()` and check deterministic filename before `mediaDir.listFiles()`, (3) filtered `resolveTamMapping()` to `media_platform_tam_uri_local_file_mapping_*.xml` with 10s re-scan cooldown, (4) cut `pumpThread()` TTL `45s→15s` and fetches `7→3`, tore down synthetic `activePumps[tid]` when Messenger opens the thread natively, cleared `perThreadTemplates` on session change, skipped already-archived rows in `archiveFromObserverCallback()`, and removed `pumpRecentThreads()` from `Activity.onResume`, (5) short-circuited `logAttachSignatureIfNeeded()` in O(1) once `attach_type_meta.json` is complete. |
+| **App appearing "offline" / `UtilityContext` 93–100% CPU freeze until `kill -9`** | Two root causes fixed: (1) Throttled `schedulePrune()` to once per 10 min (`PRUNE_INTERVAL_MS`), called `HttpURLConnection.disconnect()`, filtered `resolveTamMapping()` to `media_platform_tam_uri_local_file_mapping_*.xml` with 10s cooldown, short-circuited `logAttachSignatureIfNeeded()`, and tore down synthetic `activePumps[tid]` on native open (`278cd0b`). (2) Disassembled `libstartup.so` and proved synthetic `reqFetch(0)` storms hit a spinloop bug (`deadline_ns` saturating to `0xFFFFFFFFFFFFFFFF` while holding `ExecutionContext::mutex`). Switched `pumpThread()` to passive `addObserver` (real `args[3]` executor, `MAX_CONCURRENT_PUMPS = 4`, `15s` TTL, `1.5s` boot delay skipped if template exists, at most 1 fallback `reqFetch(0)` at `600 ms` only when `obsDelivered == false` and network validated) behind `Prefs.MESSENGER_ANTI_RECALL_BG_PUMP` (`1b5bb15`, `8f9d491`, `05f155f`). |
 | **Outdated "open E2EE & group chat to activate" toast on every cold start** | `hasPersistedPumpTemplate()` now suppresses the cold-start toast and notification whenever `pump_template.json` matches the current `appVersionCode`. On a brand-new install, shows `"Anti-Recall active — open 1 chat once after fresh install"`. |
 | **Deterministic live-recall UI diffing** | All 4 diff hooks (`OnCheckIsSameContent`, `isEquivalentProps`, `DiffUtil.Callback.areContentsTheSame`, `baseMsg.equals`) delegate to `shouldForceRerenderPair(a, b)` using identity-only `recalledMsgInstances` (never key-based flags). |
+| **E2EE recalled photos stuck blurred / spinning (`photo_template.json` pollution)** | Deep-cloned multi-photo items (`ba26f76`), preserved `oneUuidCands.take(4) + twoUuidCands.take(12)` and added `±3 ms` drift lookup (`ab8ab68`), added off-UI-thread `photo-wait` (`4044234`), added `.bak`-backed auto-renewing templates (`6b3ab72`), nulled `tam-*` keys + real JPEG bounds + unique per-photo UUIDs (`8b7ee2b`), cleared stale `A00`/`A0A`/`A0B` pending/blur state ints, and rejected dirty E2EE templates with non-zero header slots `ints[5]`/`ints[6]` (`28f2184`). |
+| **30s+ videos truncated / corrupting at cached boundary** | Added streaming MP4 box parser/clamper `clampPartialMp4()` (rewriting `stts`/`ctts`/`stsc`/`stsz`/`stco`/`co64`/`stss`), HTTP `Range` resume for large downloads, `view-once` guard, `isPendingLocalVideo()`, zeroed E2EE template duration restoration, and `videoUriToCacheKeys` / `photoUriToCacheKeys` eviction (`345e5a1`–`cc7110e`). |
+| **Shared links / Facebook posts (`XMA`) truncated or polluted with internal tokens** | Added `TYPE_XMA` to `RICHER_RECORD_TYPES`, recursive `String`/`CharSequence`/`Uri`/`Iterable`/`Array` + `msgList` row capture, `unwrapFacebookRedirectUrl()`, and `isJunkXmaString()` / `isMediaCdnPreviewUrl()` filtering `UNKNOWN`, `XMA_MESSAGE`, `xma_*`, MIME prefixes, UUIDs, `/messaging/lightspeed/media_fallback/`, and `access_token=` (`1b5bb15`, `5eb28cf`). |
+
+### Known Notes & Limitations (`v2.6.4-beta5`)
+- **OS Doze (`mForceIdle=true`):** On devices where Android forced Doze stays enabled, background sockets for Messenger may be blocked by the OS (`Operation not permitted` / DNS failures) regardless of this module. `dumpsys deviceidle unforce` clears it temporarily.
+- **Open/Group cold-start GIFs:** Rows delivered with an earlier `video/` MIME column alongside `cTypeCol=3` and `[mp4, webp, webp]` URLs may still archive as `VIDEO` (`5nf`).
+- **Template save-guard coverage:** The dirty parcel header (`ints[5]/ints[6] != 0`) save guard currently applies to E2EE `PHOTO` templates (`photo_template.json`). `GIF` (`gif_template.json`), `STICKER_ASSET` (`sticker_asset_template.json`), and `VIDEO` (`video_template.json`) templates remain clean in testing but do not yet share an equivalent header-state guard; stale `VIDEO` durations are already handled at restore time.
+- **Temporary diagnostic logs:** One-shot `photo-dump[recalled]` / `photo-dump[live]` and `xma-dump` log lines remain enabled in `v2.6.4-beta5` for field diagnostics.
 
 ---
 
