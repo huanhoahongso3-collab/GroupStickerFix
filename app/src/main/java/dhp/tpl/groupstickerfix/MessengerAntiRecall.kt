@@ -205,6 +205,8 @@ object MessengerAntiRecall {
     private const val OPEN_VIDEO_TEMPLATE_FILE = "open_video_template.json"
     private const val STICKER_ASSET_TEMPLATE_FILE = "sticker_asset_template.json"
     private const val OPEN_STICKER_ASSET_TEMPLATE_FILE = "open_sticker_asset_template.json"
+    private const val GIF_TEMPLATE_FILE = "gif_template.json"
+    private const val OPEN_GIF_TEMPLATE_FILE = "open_gif_template.json"
     private const val ATTACH_TYPE_META_FILE = "attach_type_meta.json"
     private const val CHILD_RESULT_SET_UTILS = "com.facebook.messenger.orca.ChildResultSetUtils"
     private const val CQL_RESULT_SET_IMPL = "com.facebook.msys.mci.CQLResultSetImpl"
@@ -216,10 +218,13 @@ object MessengerAntiRecall {
     private val openVideoTemplateSaved = AtomicBoolean(false)
     private val stickerAssetTemplateSaved = AtomicBoolean(false)
     private val openStickerAssetTemplateSaved = AtomicBoolean(false)
+    private val gifTemplateSaved = AtomicBoolean(false)
+    private val openGifTemplateSaved = AtomicBoolean(false)
     @Volatile private var attachTypeMetaLoaded = false
     @Volatile private var learnedAttachTypeCol = -1
     @Volatile private var learnedStickerAssetTypeVal = -1
     @Volatile private var learnedPhotoTypeVal = -1
+    @Volatile private var learnedGifTypeVal = -1
     private val photoIntColVals = ConcurrentHashMap<Int, MutableSet<Int>>()
     private val stickerAssetIntColVals = ConcurrentHashMap<Int, MutableSet<Int>>()
     private val attachTypeMetaLock = Any()
@@ -2710,30 +2715,39 @@ object MessengerAntiRecall {
         var hasTamUri = false
         var hasFbcdn = false
         var hasFbsbx = false
+        var hasEntity6 = false
+        var hasGifHint = false
         runCatching {
             for (f in samplePhoto.javaClass.declaredFields) {
                 if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
                 f.isAccessible = true
                 when (val v = f.get(samplePhoto)) {
                     is String -> when {
-                        v.startsWith("image/") && mime == "unknown" -> mime = v
+                        v.startsWith("image/") && mime == "unknown" -> {
+                            mime = v
+                            if (v.equals("image/gif", ignoreCase = true)) hasGifHint = true
+                        }
                         v.startsWith("tam-photo:") || v.startsWith("tam-thumbnail:") -> hasTamKey = true
                         v.contains(".tam-attachment/") -> hasTamUri = true
                         v.contains("fbcdn.net") -> hasFbcdn = true
                         v.contains("fbsbx.com") -> hasFbsbx = true
+                        v.contains("entity_type=6") -> hasEntity6 = true
+                        v.contains("GIPHY", ignoreCase = true) || v.contains("Tenor", ignoreCase = true) -> hasGifHint = true
                     }
                     is Uri -> {
                         val s = v.toString()
                         if (s.contains(".tam-attachment/")) hasTamUri = true
                         if (s.contains("fbcdn.net")) hasFbcdn = true
                         if (s.contains("fbsbx.com")) hasFbsbx = true
+                        if (s.contains("entity_type=6")) hasEntity6 = true
                     }
                     else -> Unit
                 }
             }
         }
+        val effectiveKind = if (kind == "PH" && (hasGifHint || hasEntity6 || (mime == "image/webp" && hasFbsbx))) "GIF" else kind
         val mode = if (hasTamUri) "e2ee" else "open"
-        val sigKey = "$kind:$mode:$mime:$hasFbsbx:$hasFbcdn"
+        val sigKey = "$effectiveKind:$mode:$mime:$hasFbsbx:$hasFbcdn"
         if (!loggedAttachSigs.add(sigKey)) return
 
         runCatching {
@@ -2800,7 +2814,7 @@ object MessengerAntiRecall {
                     }
                 }
                 resolveAppContext()?.let { ctx ->
-                    recordAndLearnAttachTypeCol(ctx, kind, colLimit, smallIntSnapshot)
+                    recordAndLearnAttachTypeCol(ctx, effectiveKind, colLimit, smallIntSnapshot)
                 }
             }
             val msgStrLen = if (kind == "SA") {
@@ -2996,6 +3010,13 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
+    private fun isGifPhotoAscii(ascii: String): Boolean =
+        ascii.contains("image/gif", ignoreCase = true) ||
+            ascii.contains("entity_type=6") ||
+            ascii.contains("GIPHY", ignoreCase = true) ||
+            ascii.contains("Tenor", ignoreCase = true) ||
+            (ascii.contains("image/webp", ignoreCase = true) && ascii.contains("/v/t59.2708-21/"))
+
     private fun persistPhotoTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
         val items = json.optJSONArray("items") ?: return
         if (items.length() == 0) return
@@ -3003,10 +3024,21 @@ object MessengerAntiRecall {
         val raw = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
         val ascii = raw.replace(0.toByte()).decodeToString()
         if (ascii.contains("file://")) return
+        val isGif = isGifPhotoAscii(ascii)
         val isTam = ascii.contains("tam-photo:") && ascii.contains("tam-thumbnail:")
         val isOpen = !isTam && !ascii.contains(".tam-attachment/") && (ascii.contains("https://") || ascii.contains("http://"))
         val targetFile: String
-        if (isTam) {
+        if (isGif) {
+            if (isTam || ascii.contains(".tam-attachment/")) {
+                if (gifTemplateSaved.get() || !gifTemplateSaved.compareAndSet(false, true)) return
+                targetFile = GIF_TEMPLATE_FILE
+            } else if (isOpen) {
+                if (openGifTemplateSaved.get() || !openGifTemplateSaved.compareAndSet(false, true)) return
+                targetFile = OPEN_GIF_TEMPLATE_FILE
+            } else {
+                return
+            }
+        } else if (isTam) {
             if (photoTemplateSaved.get() || !photoTemplateSaved.compareAndSet(false, true)) return
             targetFile = PHOTO_TEMPLATE_FILE
         } else if (isOpen) {
@@ -3030,6 +3062,7 @@ object MessengerAntiRecall {
                     tmp.copyTo(target, overwrite = true)
                     tmp.delete()
                 }
+                if (isGif) XposedBridge.log("$TAG: [msgr-ar] saved $targetFile (seed)")
             }
         }
     }
@@ -3120,11 +3153,15 @@ object MessengerAntiRecall {
                     val col = o.optInt("col", -1)
                     val saVal = o.optInt("saVal", -1)
                     val phVal = o.optInt("phVal", -1)
+                    val gifVal = o.optInt("gifVal", -1)
                     if (col >= 0 && saVal > 0 && phVal > 0 && saVal != phVal) {
                         learnedAttachTypeCol = col
                         learnedStickerAssetTypeVal = saVal
                         learnedPhotoTypeVal = phVal
-                        XposedBridge.log("$TAG: [msgr-ar] loaded attach-type meta col=$col sa=$saVal ph=$phVal")
+                        if (gifVal > 0 && gifVal != saVal && gifVal != phVal) {
+                            learnedGifTypeVal = gifVal
+                        }
+                        XposedBridge.log("$TAG: [msgr-ar] loaded attach-type meta col=$col sa=$saVal ph=$phVal gif=$learnedGifTypeVal")
                     }
                 }
             }
@@ -3139,6 +3176,37 @@ object MessengerAntiRecall {
     ) {
         val vaultRoot = File(ctx.filesDir, VAULT_DIR)
         loadAttachTypeMetaIfNeeded(vaultRoot)
+        if (kind == "GIF" && learnedAttachTypeCol >= 0 && learnedGifTypeVal <= 0) {
+            val gv = smallIntSnapshot[learnedAttachTypeCol] ?: -1
+            if (gv > 0 && gv != learnedPhotoTypeVal && gv != learnedStickerAssetTypeVal) {
+                synchronized(attachTypeMetaLock) {
+                    if (learnedGifTypeVal <= 0) {
+                        learnedGifTypeVal = gv
+                        val payload = JSONObject().apply {
+                            put("ver", appVersionCode)
+                            put("col", learnedAttachTypeCol)
+                            put("saVal", learnedStickerAssetTypeVal)
+                            put("phVal", learnedPhotoTypeVal)
+                            put("gifVal", gv)
+                        }.toString()
+                        recordIoExecutor.execute {
+                            runCatching {
+                                vaultRoot.mkdirs()
+                                val target = File(vaultRoot, ATTACH_TYPE_META_FILE)
+                                val tmp = File(vaultRoot, "$ATTACH_TYPE_META_FILE.tmp")
+                                tmp.writeText(payload, Charsets.UTF_8)
+                                if (!tmp.renameTo(target)) {
+                                    tmp.copyTo(target, overwrite = true)
+                                    tmp.delete()
+                                }
+                                XposedBridge.log("$TAG: [msgr-ar] learned gif type meta col=$learnedAttachTypeCol gif=$gv")
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (learnedAttachTypeCol >= 0) return
         val targetMap = when (kind) {
             "PH" -> photoIntColVals
@@ -3484,10 +3552,13 @@ object MessengerAntiRecall {
         val openPhotoTemplate = loadValidTemplate(OPEN_PHOTO_TEMPLATE_FILE)
         val tamStickerAssetTemplate = loadValidTemplate(STICKER_ASSET_TEMPLATE_FILE)
         val openStickerAssetTemplate = loadValidTemplate(OPEN_STICKER_ASSET_TEMPLATE_FILE)
+        val tamGifTemplate = loadValidTemplate(GIF_TEMPLATE_FILE)
+        val openGifTemplate = loadValidTemplate(OPEN_GIF_TEMPLATE_FILE)
 
         val allUris = LinkedHashSet<String>()
         val itemsArr = JSONArray()
         val diagTokens = ArrayList<String>()
+        var archivedAsGif = false
 
         for (aRow in 0 until attCount) {
             var fullUri: String? = null
@@ -3877,9 +3948,21 @@ object MessengerAntiRecall {
                 }
             }
 
-            val selectedPhotoTemplate = if (isOpenPhoto) (openPhotoTemplate ?: tamPhotoTemplate) else tamPhotoTemplate
+            val isGif = !skipNonPhoto && mime?.startsWith("image/") == true && (
+                mime.equals("image/gif", ignoreCase = true) ||
+                    (learnedAttachTypeCol >= 0 && learnedGifTypeVal > 0 && readColInt(aRow, learnedAttachTypeCol) == learnedGifTypeVal) ||
+                    rowHttpUrls.any { u ->
+                        val low = u.lowercase()
+                        low.contains("entity_type=6") || low.contains("giphy") || low.contains("tenor")
+                    }
+                )
+            val gifTmpl = if (isGif) {
+                if (isOpenPhoto) (openGifTemplate ?: tamGifTemplate) else (tamGifTemplate ?: openGifTemplate)
+            } else null
+            val selectedPhotoTemplate = gifTmpl ?: (if (isOpenPhoto) (openPhotoTemplate ?: tamPhotoTemplate) else tamPhotoTemplate)
             val templateB64 = selectedPhotoTemplate?.optString("item").orEmpty()
             val templateMsgId = selectedPhotoTemplate?.optString("msgId").orEmpty()
+            if (isGif) archivedAsGif = true
             if (templateB64.isNotEmpty()) {
                 val photoItem = unmarshalParcelableBase64(templateB64, PHOTO_CLS, cl)
                 if (photoItem != null) {
@@ -3893,6 +3976,7 @@ object MessengerAntiRecall {
                                 is String -> when {
                                     v.startsWith("tam-photo:") -> f.set(photoItem, "tam-photo:$primaryKey:$aRow")
                                     v.startsWith("tam-thumbnail:") -> f.set(photoItem, "tam-thumbnail:$primaryKey:$aRow")
+                                    v.startsWith("msgr_media:/") -> f.set(photoItem, chosenFull)
                                     v.startsWith("msys://") || v.startsWith("file://") || v.startsWith("https://") || v.startsWith("http://") -> {
                                         val isThumb = if (v.contains(".tam-attachment/")) {
                                             v.substringAfter(".tam-attachment/").substringBefore('?').split('/').size == 3
@@ -3901,13 +3985,15 @@ object MessengerAntiRecall {
                                         }
                                         f.set(photoItem, if (isThumb) chosenThumb else chosenFull)
                                     }
-                                    v.startsWith("image/") -> f.set(photoItem, mime ?: "image/jpeg")
+                                    v.startsWith("image/") -> f.set(photoItem, mime ?: if (isGif) "image/webp" else "image/jpeg")
                                     templateMsgId.length >= 4 && v == templateMsgId -> f.set(photoItem, primaryKey)
                                     v.startsWith("$") && v.length in 32..40 -> f.set(photoItem, java.util.UUID.randomUUID().toString())
                                 }
                                 is Uri -> {
                                     val vs = v.toString()
-                                    if (vs.startsWith("msys://") || vs.startsWith("file://") || vs.startsWith("https://") || vs.startsWith("http://")) {
+                                    if (vs.startsWith("msgr_media:/")) {
+                                        f.set(photoItem, Uri.parse(chosenFull))
+                                    } else if (vs.startsWith("msys://") || vs.startsWith("file://") || vs.startsWith("https://") || vs.startsWith("http://")) {
                                         val isThumb = if (vs.contains(".tam-attachment/")) {
                                             vs.substringAfter(".tam-attachment/").substringBefore('?').split('/').size == 3
                                         } else {
@@ -3937,16 +4023,17 @@ object MessengerAntiRecall {
             return true
         }
 
+        val isAllGif = archivedAsGif && itemsArr.length() == 1
         val json = JSONObject().apply {
             put("ver", appVersionCode)
             put("ts", System.currentTimeMillis())
             put("type", TYPE_PHOTO)
             put("items", itemsArr)
-            put("summary", "[Photo x${itemsArr.length()}]")
+            put("summary", if (isAllGif) "[GIF]" else "[Photo x${itemsArr.length()}]")
         }
         archiveSnapshotAsync(ctx, MemorySnapshot(json, emptyList(), allUris.toList()), keys)
         XposedBridge.log(
-            "$TAG: [msgr-ar] cold-start archived PHOTO k=$primaryKey eq8=$hasAttach items=${itemsArr.length()} uris=${allUris.size}"
+            "$TAG: [msgr-ar] cold-start archived ${if (isAllGif) "GIF" else "PHOTO"} k=$primaryKey eq8=$hasAttach items=${itemsArr.length()} uris=${allUris.size}"
         )
         return true
     }
