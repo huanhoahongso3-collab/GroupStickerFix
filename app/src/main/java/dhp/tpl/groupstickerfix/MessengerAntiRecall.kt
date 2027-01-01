@@ -303,6 +303,10 @@ object MessengerAntiRecall {
     @Volatile private var videoDurFieldPaths: List<List<DurFieldStep>> = emptyList()
     private val videoUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
     private val photoUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
+    private val pendingPhotoKeys: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    @Volatile private var lastNativeThreadSourceRef: WeakReference<Any>? = null
+    @Volatile private var lastPendingPhotoRefreshMs: Long = 0L
+    private val pendingPhotoRefreshQueued = AtomicBoolean(false)
     private val exoDirLastSig = ConcurrentHashMap<String, String>()
     private val msysVideoProbedKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val photoUpgradeLastCheckMs = ConcurrentHashMap<String, Long>()
@@ -1629,6 +1633,7 @@ object MessengerAntiRecall {
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (inPumpCtor.get() == true) return
+                        param.thisObject?.let { lastNativeThreadSourceRef = WeakReference(it) }
                         val args = param.args ?: return
                         if (args.size == 9 && args[0] != null && args[1] != null && args[2] != null && args[3] != null) {
                             val prevSession = lastFbUserSession
@@ -2458,6 +2463,7 @@ object MessengerAntiRecall {
                     val shouldRetryUpgrade = stablePhoto && minScore < 2 &&
                         (nowMs - (photoUpgradeLastCheckMs[primaryKey] ?: 0L)) > 15_000L
                     if (stablePhoto && !shouldRetryUpgrade) {
+                        pendingPhotoKeys.removeAll(keys)
                         param.result = cached
                         return
                     }
@@ -2467,6 +2473,7 @@ object MessengerAntiRecall {
                     val finalMsg = prepareRecalledMessage(cached, forceClone = !stablePhoto, keys = keys)
                     if (isUsableMessageForCache(finalMsg)) {
                         if (isPhotoCached && isAlreadyPromotedPhoto(finalMsg)) {
+                            pendingPhotoKeys.removeAll(keys)
                             cacheLive(keys, finalMsg)
                             markRecalled(keys, finalMsg, markInstance = true)
                         } else if (!isPhotoCached) {
@@ -2496,6 +2503,9 @@ object MessengerAntiRecall {
                         val finalMsg = prepareRecalledMessage(restored, forceClone = true, keys = keys)
                         val isPhotoRestored = photoModel?.msgCls?.isInstance(finalMsg) == true
                         val photoReady = !isPhotoRestored || isAlreadyPromotedPhoto(finalMsg)
+                        if (isPhotoRestored) {
+                            if (photoReady) pendingPhotoKeys.removeAll(keys) else pendingPhotoKeys.addAll(keys)
+                        }
                         if (!pendingVid && photoReady) {
                             cacheLive(keys, if (isPhotoRestored) finalMsg else restored)
                         }
@@ -2572,6 +2582,28 @@ object MessengerAntiRecall {
         for (k in keys) {
             liveCache[k] = msg
         }
+    }
+
+    private fun requestPendingPhotoRefresh() {
+        val reqFetch = threadSourceRequestFetch ?: return
+        val src = lastNativeThreadSourceRef?.get() ?: return
+        if (pendingPhotoKeys.isEmpty()) return
+        if (!pendingPhotoRefreshQueued.compareAndSet(false, true)) return
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastPendingPhotoRefreshMs
+        val delayMs = maxOf(450L, 1_000L - elapsed)
+        mainHandler.postDelayed({
+            pendingPhotoRefreshQueued.set(false)
+            val liveSrc = lastNativeThreadSourceRef?.get() ?: return@postDelayed
+            if (pendingPhotoKeys.isEmpty()) return@postDelayed
+            lastPendingPhotoRefreshMs = System.currentTimeMillis()
+            runCatching {
+                reqFetch.invoke(liveSrc, 0)
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] photo-refresh reqFetch src=${liveSrc.javaClass.simpleName} pending=${pendingPhotoKeys.size}"
+                )
+            }
+        }, delayMs)
     }
 
     private fun evictLiveCache(keys: List<String>) {
@@ -4423,7 +4455,7 @@ object MessengerAntiRecall {
 
         val tamRetryDelaysMs = when (recType) {
             TYPE_VIDEO -> longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L, 15_000L, 20_000L, 30_000L, 30_000L)
-            TYPE_PHOTO -> longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L, 15_000L, 30_000L)
+            TYPE_PHOTO -> longArrayOf(250L, 500L, 1_000L, 1_500L, 2_000L, 3_000L, 3_000L, 3_000L, 4_000L, 4_000L, 5_000L, 8_000L, 12_000L, 15_000L, 25_000L)
             else -> longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L)
         }
 
@@ -4460,13 +4492,16 @@ object MessengerAntiRecall {
                                         scheduleMediaFlush()
                                         if (recType == TYPE_PHOTO || recType == TYPE_STICKER_ASSET) {
                                             // Immediately invalidate stale prev/unresolved cache across ALL linked keys
-                                            // (including re-keyed tombstones) so the photo swaps in without waiting.
-                                            val linked = photoUriToCacheKeys.remove(uriStr)?.toList().orEmpty()
+                                            // (keep map entry until retries finish so att.* upgrades also re-evict all rows).
+                                            val linked = photoUriToCacheKeys[uriStr]?.toList().orEmpty()
                                             val allEvict = if (linked.isEmpty()) keys else (keys + linked).distinct()
                                             evictLiveCache(allEvict)
                                             for (ek in allEvict) {
                                                 photoUpgradeLastCheckMs.remove(ek)
                                                 photoPromotedMinScore.remove(ek)
+                                            }
+                                            if (allEvict.any { it in pendingPhotoKeys }) {
+                                                requestPendingPhotoRefresh()
                                             }
                                         }
                                         if (attemptIdx > 0) {
@@ -4540,6 +4575,9 @@ object MessengerAntiRecall {
                             }
                             if (!scheduledNext) {
                                 activeTamRetries.remove(retryKey)
+                                if (recType == TYPE_PHOTO || recType == TYPE_STICKER_ASSET) {
+                                    photoUriToCacheKeys.remove(uriStr)
+                                }
                             }
                         }
                     }
@@ -4576,6 +4614,9 @@ object MessengerAntiRecall {
                                     for (ek in allEvict) {
                                         photoUpgradeLastCheckMs.remove(ek)
                                         photoPromotedMinScore.remove(ek)
+                                    }
+                                    if (allEvict.any { it in pendingPhotoKeys }) {
+                                        requestPendingPhotoRefresh()
                                     }
                                 }
                             }
