@@ -304,6 +304,8 @@ object MessengerAntiRecall {
     private val videoUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
     private val photoUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
     private val mirroredUriPathCache = ConcurrentHashMap<String, String>()
+    private val photoWaitWindowStartMs = object : ThreadLocal<Long>() { override fun initialValue() = 0L }
+    private val photoWaitWindowSpentMs = object : ThreadLocal<Long>() { override fun initialValue() = 0L }
     private val exoDirLastSig = ConcurrentHashMap<String, String>()
     private val msysVideoProbedKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val photoUpgradeLastCheckMs = ConcurrentHashMap<String, Long>()
@@ -3077,6 +3079,52 @@ object MessengerAntiRecall {
                         preferredStr = resolved.first
                         bestScore = resolved.second
                         bestSize = size
+                    }
+                }
+                // Fast-recall race: when Messenger recalls an E2EE photo right before TAM finishes writing
+                // the mapping/file (usually 1-4s), waiting briefly off the UI thread resolves it on the
+                // very first render instead of handing a dead msys:// spinner to Fresco.
+                if (preferredStr == null && ctx != null && Looper.myLooper() != Looper.getMainLooper() &&
+                    seenUris.any { it.contains(".tam-attachment/") }
+                ) {
+                    val nowWait = System.currentTimeMillis()
+                    if (nowWait - (photoWaitWindowStartMs.get() ?: 0L) > 15_000L) {
+                        photoWaitWindowStartMs.set(nowWait)
+                        photoWaitWindowSpentMs.set(0L)
+                    }
+                    val spentBefore = photoWaitWindowSpentMs.get() ?: 0L
+                    val remainingBudget = (6_000L - spentBefore).coerceAtMost(5_000L)
+                    if (remainingBudget >= 200L) {
+                        val startWait = System.currentTimeMillis()
+                        val deadline = startWait + remainingBudget
+                        while (preferredStr == null && System.currentTimeMillis() < deadline) {
+                            try {
+                                Thread.sleep(200L)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                            for (u in seenUris) {
+                                val resolved = resolveLocalPhotoCandidate(ctx, itemLookupKeys, u, allowAnyFallback) ?: continue
+                                val size = extractLocalFilePath(resolved.first)?.let { File(it).length() } ?: 0L
+                                if (size <= 0L) continue
+                                if (resolved.second > bestScore || (resolved.second == bestScore && size > bestSize)) {
+                                    preferredStr = resolved.first
+                                    bestScore = resolved.second
+                                    bestSize = size
+                                }
+                            }
+                        }
+                        val waitedMs = System.currentTimeMillis() - startWait
+                        photoWaitWindowSpentMs.set(spentBefore + waitedMs)
+                        if (preferredStr != null) {
+                            XposedBridge.log(
+                                "$TAG: [msgr-ar] photo-wait ok k=${keys.firstOrNull()} waited=${waitedMs}ms bytes=$bestSize score=$bestScore"
+                            )
+                        } else {
+                            XposedBridge.log(
+                                "$TAG: [msgr-ar] photo-wait timeout k=${keys.firstOrNull()} waited=${waitedMs}ms"
+                            )
+                        }
                     }
                 }
                 var keyRw = 0
