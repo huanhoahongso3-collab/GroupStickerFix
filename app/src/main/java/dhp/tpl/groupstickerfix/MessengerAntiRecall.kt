@@ -191,7 +191,7 @@ object MessengerAntiRecall {
     // Headless MailboxThreadDataSource pump state (archives messages even while chat is closed)
     private const val PUMP_DEBOUNCE_MS = 3_000L
     private const val PUMP_TTL_SECONDS = 15L
-    private const val PUMP_BOOT_DELAY_MS = 12_000L
+    private const val PUMP_BOOT_DELAY_MS = 1_500L
     private const val MAX_CONCURRENT_PUMPS = 4
     private val moduleLoadElapsedMs = android.os.SystemClock.elapsedRealtime()
     private val xmaDumpedOnce = AtomicBoolean(false)
@@ -2313,7 +2313,7 @@ object MessengerAntiRecall {
         if (threadId <= 0L) return
         if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)) return
         val bootAge = android.os.SystemClock.elapsedRealtime() - moduleLoadElapsedMs
-        if (bootAge < PUMP_BOOT_DELAY_MS) {
+        if (threadSourceTemplateArgs == null && bootAge < PUMP_BOOT_DELAY_MS) {
             val waitMs = PUMP_BOOT_DELAY_MS - bootAge
             mainHandler.postDelayed({ pumpThread(threadId) }, waitMs)
             return
