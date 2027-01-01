@@ -359,6 +359,7 @@ object MessengerAntiRecall {
     @Volatile private var stickerAssetBuilderPhotoField: Field? = null
     @Volatile private var stickerAssetMsgStrField: Field? = null
     @Volatile private var stickerAssetBuilderStrField: Field? = null
+    private val loggedAttachSigs = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     // Notification Model getters
     @Volatile private var notifMsgTextGetter: Method? = null
@@ -2381,6 +2382,7 @@ object MessengerAntiRecall {
                     // Normal message (or Open Chat recalled message rendered natively after isUnsent=false)
                     if (!wasRecalled) {
                         cacheLive(keys, msg)
+                        logAttachSignatureIfNeeded(msg, msgList, row, keys, cType, cSubType)
                         resolveAppContext()?.let { ctx ->
                             archiveMessageAsync(ctx, msg, keys)
                         }
@@ -2672,9 +2674,135 @@ object MessengerAntiRecall {
         allowAnyMediaFallback: Boolean = true,
     ): String? = resolveLocalPhotoCandidate(ctx, keys, rawUri, allowAnyMediaFallback)?.first
 
+    private fun logAttachSignatureIfNeeded(
+        msg: Any,
+        msgList: Any,
+        row: Int,
+        keys: List<String>,
+        cType: Int?,
+        cSubType: Int?,
+    ) {
+        if (loggedAttachSigs.size >= 16) return
+        val kind = when {
+            stickerAssetModel?.msgCls?.isInstance(msg) == true -> "SA"
+            photoModel?.msgCls?.isInstance(msg) == true -> "PH"
+            else -> return
+        }
+        val samplePhoto: Any? = if (kind == "SA") {
+            runCatching { stickerAssetMsgPhotoField?.get(msg) }.getOrNull()
+        } else {
+            runCatching { (photoMsgListField?.get(msg) as? List<*>)?.firstOrNull() }.getOrNull()
+        } ?: return
+        var mime = "unknown"
+        var hasTamKey = false
+        var hasTamUri = false
+        var hasFbcdn = false
+        var hasFbsbx = false
+        runCatching {
+            for (f in samplePhoto.javaClass.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                f.isAccessible = true
+                when (val v = f.get(samplePhoto)) {
+                    is String -> when {
+                        v.startsWith("image/") && mime == "unknown" -> mime = v
+                        v.startsWith("tam-photo:") || v.startsWith("tam-thumbnail:") -> hasTamKey = true
+                        v.contains(".tam-attachment/") -> hasTamUri = true
+                        v.contains("fbcdn.net") -> hasFbcdn = true
+                        v.contains("fbsbx.com") -> hasFbsbx = true
+                    }
+                    is Uri -> {
+                        val s = v.toString()
+                        if (s.contains(".tam-attachment/")) hasTamUri = true
+                        if (s.contains("fbcdn.net")) hasFbcdn = true
+                        if (s.contains("fbsbx.com")) hasFbsbx = true
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        val mode = if (hasTamUri) "e2ee" else "open"
+        val sigKey = "$kind:$mode:$mime:$hasFbsbx:$hasFbcdn"
+        if (!loggedAttachSigs.add(sigKey)) return
+
+        runCatching {
+            val wrap = coldAttachWrapperMethod
+            val msgRs = findCqlResultSet(msgList)
+            val attRs: Any? = run {
+                val fromWrap = if (wrap != null) {
+                    val w = runCatching { wrap.invoke(null, msgList, row) }.getOrNull()
+                    if (w != null) findCqlResultSet(w) ?: w else null
+                } else null
+                if (fromWrap != null) fromWrap
+                else if (msgRs != null && msgRs.javaClass.name == CQL_RESULT_SET_IMPL) {
+                    val cl = msgList.javaClass.classLoader ?: return@run null
+                    val attM = ensureColdAttachMethods(cl)?.first ?: return@run null
+                    runCatching { attM.invoke(null, msgRs, row) }.getOrNull()
+                } else null
+            }
+            if (attRs == null) {
+                XposedBridge.log("$TAG: [msgr-ar] att-sig $sigKey k=${keys.firstOrNull()} cType=$cType/$cSubType attRs=NULL")
+                return
+            }
+            val attCls = attRs.javaClass
+            val cnt = runCatching { attCls.getMethod("getCount").invoke(attRs) as? Int }.getOrNull() ?: 0
+            val colLimit = runCatching {
+                val f = attCls.getDeclaredField("mColumnCount").apply { isAccessible = true }
+                (f.get(attRs) as? Number)?.toInt()?.coerceIn(1, 320)
+            }.getOrNull() ?: 260
+            val nIntM = runCatching { attCls.getMethod("getNullableInteger", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType) }.getOrNull()
+            val intM = runCatching { attCls.getMethod("getInteger", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType) }.getOrNull()
+            val nBoolM = runCatching { attCls.getMethod("getNullableBoolean", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType) }.getOrNull()
+            val boolM = runCatching { attCls.getMethod("getBoolean", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType) }.getOrNull()
+            val strM = runCatching { attCls.getMethod("getString", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType) }.getOrNull()
+            val nLongM = runCatching { attCls.getMethod("getNullableLong", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType) }.getOrNull()
+            val longM = runCatching { attCls.getMethod("getLong", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType) }.getOrNull()
+            val ints = ArrayList<String>()
+            val bools = ArrayList<String>()
+            val longs = ArrayList<String>()
+            val strs = ArrayList<String>()
+            if (cnt > 0) {
+                for (col in 0 until colLimit) {
+                    val iv = nIntM?.let { try { it.invoke(attRs, 0, col) as? Int } catch (_: Throwable) { null } }
+                        ?: intM?.let { try { it.invoke(attRs, 0, col) as? Int } catch (_: Throwable) { null } }
+                    if (iv != null && iv != 0 && ints.size < 40) ints.add("c$col=$iv")
+                    val bv = nBoolM?.let { try { it.invoke(attRs, 0, col) as? Boolean } catch (_: Throwable) { null } }
+                        ?: boolM?.let { try { it.invoke(attRs, 0, col) as? Boolean } catch (_: Throwable) { null } }
+                    if (bv == true && bools.size < 40) bools.add("c$col")
+                    val lv = nLongM?.let { try { it.invoke(attRs, 0, col) as? Long } catch (_: Throwable) { null } }
+                        ?: longM?.let { try { it.invoke(attRs, 0, col) as? Long } catch (_: Throwable) { null } }
+                    if (lv != null && lv in 1L..999L && longs.size < 30) longs.add("c$col=$lv")
+                    val sv = strM?.let {
+                        try { it.invoke(attRs, 0, col) as? String } catch (_: Throwable) { null }
+                    }
+                    if (!sv.isNullOrEmpty() && sv.length <= 48 && strs.size < 20) {
+                        val low = sv.lowercase()
+                        if (low.startsWith("image/") || low.startsWith("video/") || low.startsWith("audio/") ||
+                            low.contains("sticker") || low.contains("gif") || low.contains("webp") ||
+                            low.contains("png") || low.contains("jpeg") || low.contains("photo") ||
+                            low.contains("entity") || low.contains("attachment")
+                        ) {
+                            strs.add("c$col=$sv")
+                        }
+                    }
+                }
+            }
+            val msgStrLen = if (kind == "SA") {
+                runCatching { (stickerAssetMsgStrField?.get(msg) as? String)?.length }.getOrNull() ?: -1
+            } else -1
+            XposedBridge.log(
+                "$TAG: [msgr-ar] att-sig $sigKey k=${keys.firstOrNull()} cType=$cType/$cSubType " +
+                    "cnt=$cnt cols=$colLimit rs=${attCls.simpleName} hasTamKey=$hasTamKey saStrLen=$msgStrLen " +
+                    "ints=$ints boolsT=$bools longs=$longs strs=$strs"
+            )
+        }
+    }
+
     private fun promoteThumbnailToFullRes(msg: Any, keys: List<String> = emptyList()) {
-        if (photoModel?.msgCls?.isInstance(msg) != true) return
-        val list = runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull()
+        val list: List<*>? = when {
+            photoModel?.msgCls?.isInstance(msg) == true -> runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull()
+            stickerAssetModel?.msgCls?.isInstance(msg) == true -> runCatching { stickerAssetMsgPhotoField?.get(msg)?.let { listOf(it) } }.getOrNull()
+            else -> return
+        }
         if (list.isNullOrEmpty()) {
             XposedBridge.log(
                 "$TAG: [msgr-ar] photo-fix EMPTY k=${keys.firstOrNull()} list=${if (list == null) "null" else "0"}"
@@ -4090,7 +4218,7 @@ object MessengerAntiRecall {
                 } else fallbackText(tombstone, fallbackSummary)
                 TYPE_STICKER -> rebuildStickerMessage(tombstone, json, sameVersion) ?: fallbackText(tombstone, fallbackSummary)
                 TYPE_STICKER_ASSET -> if (sameVersion) {
-                    rebuildStickerAssetMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
+                    rebuildStickerAssetMessage(tombstone, json, remappedPaths) ?: fallbackText(tombstone, fallbackSummary)
                 } else fallbackText(tombstone, fallbackSummary)
                 else -> fallbackText(tombstone, fallbackSummary)
             }
@@ -4788,12 +4916,17 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
-    private fun rebuildStickerAssetMessage(tombstone: Any, json: JSONObject): Any? {
+    private fun rebuildStickerAssetMessage(
+        tombstone: Any,
+        json: JSONObject,
+        remappedPaths: Map<String, String>,
+    ): Any? {
         val model = stickerAssetModel ?: return null
         val bPhoto = stickerAssetBuilderPhotoField ?: return null
         val buildM = model.buildMethod ?: return null
         val cl = model.msgCls.classLoader ?: return null
         val photo = unmarshalParcelableBase64(json.optString("item"), PHOTO_CLS, cl) ?: return null
+        remapMediaUrisOnObject(photo, remappedPaths)
         val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
         if (!copyBaseBuilderFields(tombstone, builder)) return null
         return runCatching {
