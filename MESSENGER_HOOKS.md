@@ -423,6 +423,10 @@ When a message arrives while the chat (or app) is closed (e.g., lock screen or a
   3. Spawns a short-lived headless `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer and calls `requestFetch(0)` (debounced `3s` per thread, max `8` concurrent, `45s` TTL). Messenger's own pipeline runs `adapterHook` and archives **all** message types (text, photos, videos, voice notes, files, stickers, emojis, XMA) as if the user had opened the chat.
 - **Media mirroring (`mirrorUriToVault`):**
   - Collects `msys://`, `content://`, and `https://` URIs from Photo, Video, Audio, Sticker, and StickerAsset payloads and downloads/copies the bytes into `filesDir/gsf_recalled_vault/media/` (respecting `MAX_SINGLE_MEDIA_BYTES` / `MAX_TOTAL_MEDIA_BYTES`).
+- **Cold-start template seeds & self-learning attachment types (`v2.6.4-beta4`):**
+  - Persists 10 version-tagged JSON files under `filesDir/gsf_recalled_vault/`: `pump_template.json`, `{photo,open_photo}_template.json`, `{video,open_video}_template.json`, `{sticker_asset,open_sticker_asset}_template.json`, `{gif,open_gif}_template.json`, and `attach_type_meta.json` (`{ver, col, saVal, phVal, gifVal}` — zero hardcoded JQL column indices).
+  - `rebuildStickerAssetMessage()` remaps mirrored local files and `promoteThumbnailToFullRes()` promotes `stickerAssetModel` (`5nd`) payloads identically to `photoModel` (`5na`).
+  - **Known partial issue:** Cold-start Open/Group GIF rows with an earlier `video/` MIME column alongside `cTypeCol=3` and `[mp4, webp, webp]` URLs may still archive as `VIDEO` (`5nf`); E2EE GIFs, E2EE custom stickers (`5nd`), store stickers (`5nc`), voice/audio (`5nZ`), photos (`5na`), videos (`5nf`), and warm Open/Group GIFs are verified live.
 - **How to re-find if changed:**
   ```bash
   grep -rn "MailboxThreadDataSource\|addObserver: \|removeObserver: \|MAILBOX_MESSAGE_LIST_ADAPT_START" smali_out/
