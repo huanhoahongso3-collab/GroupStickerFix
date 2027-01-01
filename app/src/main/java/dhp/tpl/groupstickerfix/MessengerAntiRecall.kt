@@ -2891,7 +2891,7 @@ object MessengerAntiRecall {
         val ascii = raw.replace(0.toByte()).decodeToString()
         if (ascii.contains("file://")) return
         val isTam = ascii.contains(".tam-attachment/")
-        val isOpen = !isTam && (ascii.contains("https://") || ascii.contains("http://"))
+        val isOpen = !isTam && !ascii.contains("ENCRYPTED_VIDEO") && (ascii.contains("https://") || ascii.contains("http://"))
         val targetFile: String
         if (isTam) {
             if (videoTemplateSaved.get() || !videoTemplateSaved.compareAndSet(false, true)) return
@@ -2985,10 +2985,11 @@ object MessengerAntiRecall {
         newUuid: String,
         visited: MutableSet<Any>,
         depth: Int = 0,
+        targetVideoEnumName: String? = null,
     ) {
         if (obj == null || depth > 4 || !visited.add(obj)) return
         if (obj is Iterable<*>) {
-            for (el in obj) rewriteVideoTemplateRecursive(el, uriMap, tmplMsgId, newMsgId, newUuid, visited, depth + 1)
+            for (el in obj) rewriteVideoTemplateRecursive(el, uriMap, tmplMsgId, newMsgId, newUuid, visited, depth + 1, targetVideoEnumName)
             return
         }
         val pkg = obj.javaClass.name
@@ -3004,9 +3005,18 @@ object MessengerAntiRecall {
                             val mapped = uriMap[v]
                             when {
                                 mapped != null -> f.set(obj, mapped)
+                                targetVideoEnumName != null && v == "ENCRYPTED_VIDEO" -> f.set(obj, targetVideoEnumName)
+                                v.contains("<MPD") || v.startsWith("data:image/") -> f.set(obj, null)
                                 tmplMsgId.length >= 4 && v == tmplMsgId -> f.set(obj, newMsgId)
                                 v.length == 36 && v[8] == '-' && v[13] == '-' && v[18] == '-' && v[23] == '-' &&
                                     uriMap.keys.none { it.contains(v, ignoreCase = true) } -> f.set(obj, newUuid)
+                            }
+                        }
+                        is Enum<*> -> {
+                            if (targetVideoEnumName != null && v.name == "ENCRYPTED_VIDEO") {
+                                v.declaringClass.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == targetVideoEnumName }?.let {
+                                    f.set(obj, it)
+                                }
                             }
                         }
                         is Uri -> {
@@ -3014,7 +3024,7 @@ object MessengerAntiRecall {
                             if (mapped != null) f.set(obj, Uri.parse(mapped))
                         }
                         null -> Unit
-                        else -> rewriteVideoTemplateRecursive(v, uriMap, tmplMsgId, newMsgId, newUuid, visited, depth + 1)
+                        else -> rewriteVideoTemplateRecursive(v, uriMap, tmplMsgId, newMsgId, newUuid, visited, depth + 1, targetVideoEnumName)
                     }
                 }
             }
@@ -3341,6 +3351,7 @@ object MessengerAntiRecall {
                                 primaryKey,
                                 java.util.UUID.randomUUID().toString().uppercase(),
                                 rwVisited,
+                                targetVideoEnumName = "VIDEO",
                             )
                             val b64 = (vItem as? Parcelable)?.let { marshalParcelableBase64(it) }
                             if (b64 != null) {
@@ -3351,11 +3362,12 @@ object MessengerAntiRecall {
                                     put("item", b64)
                                     put("summary", "[Video]")
                                 }
-                                // Keep open-chat video on server (metadata only, no local mirroring)
-                                archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), emptyList()), keys)
+                                // Keep open-chat video on server (zero .mp4 mirroring); mirror thumbnail image only
+                                val thumbOnly = if (thumbUrl != videoUrl && isLikelyImageCdnUrl(thumbUrl)) listOf(thumbUrl) else emptyList()
+                                archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), thumbOnly), keys)
                                 XposedBridge.log(
                                     "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach open=true " +
-                                        "urls=${rowHttpUrls.size} thumbDiff=${thumbUrl != videoUrl} (server-only)"
+                                        "urls=${rowHttpUrls.size} thumbDiff=${thumbUrl != videoUrl} thumbMirrored=${thumbOnly.isNotEmpty()} (server-only)"
                                 )
                                 return true
                             }
