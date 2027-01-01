@@ -3235,17 +3235,36 @@ object MessengerAntiRecall {
                     for ((f, v) in uriFields) {
                         if (v.toString() != preferredStr) { f.set(item, preferredUri); cnt++ }
                     }
-                    // Replace tam-photo:/tam-thumbnail: stable cache keys so Fresco/TAM never stalls
-                    // on a dead/in-flight download entry or blurhash placeholder when we already have the file.
-                    val localName = extractLocalFilePath(preferredStr)?.let { File(it).name } ?: preferredStr.hashCode().toString()
-                    val localKey = "gsf-local:$localName"
-                    if (fullKeyField != null && fullKeyField.get(item) != localKey) {
-                        fullKeyField.set(item, localKey)
+                    // Clear tam-photo:/tam-thumbnail: stable cache keys when rewriting to local file://
+                    // (matching OPEN_PHOTO, GIF, and STICKER_ASSET) so Messenger/TAM never stalls
+                    // on a missing/in-flight keyed cache entry showing blur + spinner.
+                    if (fullKeyField != null && fullKeyField.get(item) != null) {
+                        fullKeyField.set(item, null)
                         keyRw++
                     }
-                    if (thumbKeyField != null && thumbKeyField.get(item) != localKey) {
-                        thumbKeyField.set(item, localKey)
+                    if (thumbKeyField != null && thumbKeyField.get(item) != null) {
+                        thumbKeyField.set(item, null)
                         keyRw++
+                    }
+                    // Give each restored photo a deterministic UUID derived from its local file name
+                    // so cold-start photos don't all collide on the template's shared photo UUID.
+                    val localName = extractLocalFilePath(preferredStr)?.let { File(it).name }
+                    if (localName != null) {
+                        val detUuid = java.util.UUID.nameUUIDFromBytes(localName.toByteArray(Charsets.UTF_8)).toString().uppercase()
+                        for (f in item.javaClass.declaredFields) {
+                            if (Modifier.isStatic(f.modifiers) || f.type != String::class.java) continue
+                            if (f === fullKeyField || f === thumbKeyField) continue
+                            runCatching {
+                                f.isAccessible = true
+                                val sv = f.get(item) as? String ?: return@runCatching
+                                if (sv.length == 36 && sv[8] == '-' && sv[13] == '-' && sv[18] == '-' && sv[23] == '-' &&
+                                    sv.all { c -> c == '-' || c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' } &&
+                                    sv != detUuid
+                                ) {
+                                    f.set(item, detUuid)
+                                }
+                            }
+                        }
                     }
                     applyRealPhotoBoundsIfTemplate(item, preferredStr)
                     if (isPhotoMsg && idx == 0 && photoDumpedRecalled.compareAndSet(false, true)) {
@@ -3335,33 +3354,34 @@ object MessengerAntiRecall {
 
     private fun applyRealPhotoBoundsIfTemplate(item: Any, localFileUri: String) {
         val path = extractLocalFilePath(localFileUri) ?: return
-        val intFields = item.javaClass.declaredFields.filter {
-            !Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType
-        }
-        var has675 = false
-        var has1200 = false
-        for (f in intFields) {
-            runCatching {
-                f.isAccessible = true
-                when (f.getInt(item)) {
-                    675 -> has675 = true
-                    1200 -> has1200 = true
-                }
+        val dimFields = item.javaClass.declaredFields
+            .filter { !Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+            .sortedBy { it.name }
+            .mapNotNull { f ->
+                runCatching {
+                    f.isAccessible = true
+                    val v = f.getInt(item)
+                    if (v > 50) f to v else null
+                }.getOrNull()
             }
-        }
-        if (!has675 || !has1200) return
+        // Expect (fullW, fullH, thumbW, thumbH) where pair 0..1 matches pair 2..3 (or 2 fields W, H).
+        val isQuad = dimFields.size == 4 &&
+            dimFields[0].second == dimFields[2].second &&
+            dimFields[1].second == dimFields[3].second
+        val isPair = dimFields.size == 2
+        if (!isQuad && !isPair) return
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         runCatching { BitmapFactory.decodeFile(path, opts) }
         val rw = opts.outWidth
         val rh = opts.outHeight
-        if (rw <= 0 || rh <= 0 || (rw == 675 && rh == 1200)) return
-        for (f in intFields) {
-            runCatching {
-                f.isAccessible = true
-                when (f.getInt(item)) {
-                    675 -> f.setInt(item, rw)
-                    1200 -> f.setInt(item, rh)
-                }
+        if (rw <= 0 || rh <= 0) return
+        if (dimFields[0].second == rw && dimFields[1].second == rh) return
+        runCatching {
+            dimFields[0].first.setInt(item, rw)
+            dimFields[1].first.setInt(item, rh)
+            if (isQuad) {
+                dimFields[2].first.setInt(item, rw)
+                dimFields[3].first.setInt(item, rh)
             }
         }
     }
@@ -4436,7 +4456,8 @@ object MessengerAntiRecall {
                                     }
                                     v.startsWith("image/") -> f.set(photoItem, mime ?: if (isGif) "image/webp" else "image/jpeg")
                                     templateMsgId.length >= 4 && v == templateMsgId -> f.set(photoItem, primaryKey)
-                                    v.startsWith("$") && v.length in 32..40 -> f.set(photoItem, java.util.UUID.randomUUID().toString())
+                                    (v.startsWith("$") && v.length in 32..40) || isUuidStr(v) ->
+                                        f.set(photoItem, java.util.UUID.randomUUID().toString().uppercase())
                                 }
                                 is Uri -> {
                                     val vs = v.toString()
