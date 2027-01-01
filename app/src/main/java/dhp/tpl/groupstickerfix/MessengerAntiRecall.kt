@@ -5184,9 +5184,16 @@ object MessengerAntiRecall {
     private fun bootstrapVideoDurFieldPaths(): List<List<DurFieldStep>> {
         val cached = videoDurFieldPaths
         if (cached.isNotEmpty()) return cached
+        val ctx = resolveAppContext() ?: return emptyList()
+        val vaultRoot = File(ctx.filesDir, VAULT_DIR)
         val cl = videoModel?.msgCls?.classLoader ?: return emptyList()
         for (fn in arrayOf(VIDEO_TEMPLATE_FILE, OPEN_VIDEO_TEMPLATE_FILE)) {
-            val tmpl = loadValidTemplate(fn) ?: continue
+            val tf = File(vaultRoot, fn)
+            if (!tf.isFile) continue
+            val tmpl = runCatching { JSONObject(tf.readText(Charsets.UTF_8)) }.getOrNull()?.takeIf {
+                val ver = it.optLong("ver", -1L)
+                ver <= 0L || appVersionCode <= 0L || ver == appVersionCode
+            } ?: continue
             val vid = unmarshalParcelableBase64(tmpl.optString("item"), VIDEO_CLS, cl) ?: continue
             val dur = readParcelHeadDurationMs(vid, allowZero = false) ?: continue
             val visited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
