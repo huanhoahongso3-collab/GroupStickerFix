@@ -2880,24 +2880,68 @@ object MessengerAntiRecall {
         }
     }
 
+    private fun cloneParcelable(p: Parcelable, cl: ClassLoader): Parcelable? {
+        val parcel = Parcel.obtain()
+        return try {
+            p.writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            val cls = Class.forName(p.javaClass.name, false, cl)
+            @Suppress("UNCHECKED_CAST")
+            val creator = cls.getField("CREATOR").get(null) as Parcelable.Creator<Any>
+            creator.createFromParcel(parcel) as? Parcelable
+        } catch (_: Throwable) {
+            null
+        } finally {
+            parcel.recycle()
+        }
+    }
+
     private fun promoteThumbnailToFullRes(msg: Any, keys: List<String> = emptyList()) {
-        val list: List<*>? = when {
-            photoModel?.msgCls?.isInstance(msg) == true -> runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull()
-            stickerAssetModel?.msgCls?.isInstance(msg) == true -> runCatching { stickerAssetMsgPhotoField?.get(msg)?.let { listOf(it) } }.getOrNull()
+        val isPhotoMsg = photoModel?.msgCls?.isInstance(msg) == true
+        val isStickerAssetMsg = !isPhotoMsg && stickerAssetModel?.msgCls?.isInstance(msg) == true
+        val rawList: List<*>? = when {
+            isPhotoMsg -> runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull()
+            isStickerAssetMsg -> runCatching { stickerAssetMsgPhotoField?.get(msg)?.let { listOf(it) } }.getOrNull()
             else -> return
         }
-        if (list.isNullOrEmpty()) {
+        if (rawList.isNullOrEmpty()) {
             XposedBridge.log(
-                "$TAG: [msgr-ar] photo-fix EMPTY k=${keys.firstOrNull()} list=${if (list == null) "null" else "0"}"
+                "$TAG: [msgr-ar] photo-fix EMPTY k=${keys.firstOrNull()} list=${if (rawList == null) "null" else "0"}"
             )
             return
         }
+        val cl = msg.javaClass.classLoader
+        val list = ArrayList<Any?>(rawList.size)
+        var anyCloned = false
+        for (orig in rawList) {
+            val cloned = if (orig is Parcelable && cl != null) cloneParcelable(orig, cl) else null
+            if (cloned != null) {
+                list.add(cloned)
+                anyCloned = true
+            } else {
+                list.add(orig)
+            }
+        }
+        if (anyCloned) {
+            if (isPhotoMsg) {
+                runCatching {
+                    val copyOf = immutableListCopyOf
+                    val newList = if (copyOf != null) copyOf.invoke(null, list.filterNotNull()) else list.filterNotNull()
+                    photoMsgListField?.set(msg, newList)
+                }
+            } else if (isStickerAssetMsg) {
+                runCatching {
+                    list.firstOrNull()?.let { stickerAssetMsgPhotoField?.set(msg, it) }
+                }
+            }
+        }
         val ctx = resolveAppContext()
-        for (item in list) {
+        for ((idx, item) in list.withIndex()) {
             if (item == null) continue
             runCatching {
                 var thumbKeyField: Field? = null
                 var fullKeyField: Field? = null
+                val extraKeys = LinkedHashSet<String>()
                 val strUriFields = ArrayList<Pair<Field, String>>()
                 val uriFields = ArrayList<Pair<Field, Uri>>()
                 for (f in item.javaClass.declaredFields) {
@@ -2905,8 +2949,14 @@ object MessengerAntiRecall {
                     f.isAccessible = true
                     when (val v = f.get(item)) {
                         is String -> when {
-                            v.startsWith("tam-thumbnail:") -> thumbKeyField = f
-                            v.startsWith("tam-photo:") -> fullKeyField = f
+                            v.startsWith("tam-thumbnail:") -> {
+                                thumbKeyField = f
+                                v.removePrefix("tam-thumbnail:").substringBefore(':').takeIf { it.length >= 6 }?.let(extraKeys::add)
+                            }
+                            v.startsWith("tam-photo:") -> {
+                                fullKeyField = f
+                                v.removePrefix("tam-photo:").substringBefore(':').takeIf { it.length >= 6 }?.let(extraKeys::add)
+                            }
                             v.startsWith("msys://") || v.startsWith("https://") || v.startsWith("http://") || v.startsWith("file://") ->
                                 strUriFields.add(f to v)
                         }
@@ -2918,6 +2968,7 @@ object MessengerAntiRecall {
                         }
                     }
                 }
+                val itemLookupKeys = if (extraKeys.isEmpty()) keys else (keys + extraKeys).distinct()
                 // Evaluate all URI candidates and pick content_type=1 over content_type=0,
                 // tie-breaking by largest non-empty local file size.
                 val allowAnyFallback = (list.size == 1)
@@ -2930,7 +2981,7 @@ object MessengerAntiRecall {
                 for ((_, u) in uriFields) candidateUris.add(u.toString())
                 for (u in candidateUris) {
                     if (!seenUris.add(u)) continue
-                    val resolved = resolveLocalPhotoCandidate(ctx, keys, u, allowAnyFallback) ?: continue
+                    val resolved = resolveLocalPhotoCandidate(ctx, itemLookupKeys, u, allowAnyFallback) ?: continue
                     val size = extractLocalFilePath(resolved.first)?.let { File(it).length() } ?: 0L
                     if (size <= 0L) continue
                     if (resolved.second > bestScore || (resolved.second == bestScore && size > bestSize)) {
@@ -2963,13 +3014,9 @@ object MessengerAntiRecall {
                     }
                     cnt
                 } else {
-                    if (thumbKeyField != null && fullKeyField != null) {
-                        val thumbKey = thumbKeyField.get(item) as? String
-                        if (!thumbKey.isNullOrEmpty()) {
-                            fullKeyField.set(item, thumbKey)
-                            keyRw++
-                        }
-                    }
+                    // Do not overwrite fullKeyField with thumbKey when unresolved (especially on multi-photo
+                    // albums where sibling items finish downloading at different times); only switch to an
+                    // already-mapped URI if present.
                     if (strUriFields.size >= 2) {
                         val fallback = strUriFields.firstOrNull { (_, u) ->
                             ctx != null && resolveTamMapping(ctx, u) != null
@@ -2993,8 +3040,9 @@ object MessengerAntiRecall {
                     -1
                 }
                 if (rewrittenCount != 0 || keyRw != 0 || preferredStr == null) {
+                    val itemTag = if (list.size > 1) " item=${idx + 1}/${list.size}" else ""
                     XposedBridge.log(
-                        "$TAG: [msgr-ar] photo-fix k=${keys.firstOrNull()} strUris=${strUriFields.size} " +
+                        "$TAG: [msgr-ar] photo-fix k=${keys.firstOrNull()}$itemTag strUris=${strUriFields.size} " +
                             "pref=${preferredStr?.takeLast(40) ?: "NULL"} score=$bestScore bytes=$bestSize rw=$rewrittenCount keyRw=$keyRw"
                     )
                 }
@@ -3700,7 +3748,8 @@ object MessengerAntiRecall {
                     }
                 }
                 val matched = candidates.filter { resolveTamMapping(ctx, it) != null }
-                val chosen = if (matched.isNotEmpty()) matched else candidates.take(6)
+                val synthCap = if (attCount >= 2) 4 else 6
+                val chosen = if (matched.isNotEmpty()) matched.take(2) else candidates.take(synthCap)
                 for (u in chosen) {
                     rowUris.add(u)
                     val segs = u.substringAfter(".tam-attachment/").substringBefore('?').split('/').size
