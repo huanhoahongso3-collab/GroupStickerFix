@@ -2,8 +2,8 @@
 
 This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) implements Messenger Anti-Recall (pure Kotlin + **100% pure DexKit**, zero hardcoded obfuscated names, zero bundled third-party `.so` libraries) and how to diagnose or redo any piece of it on future Messenger versions.
 
-> **Branch note:** `main` uses pure Kotlin/DexKit only. All references below correspond to `main` at commit `00d155c` (`v2.6.4-beta2`).
-> **Testing note:** Verified live on E2EE 1:1 chats for text, full-res photos, and server-only videos (including `kill -9` / `LOW_MEMORY` cold starts). **Group chats have not been tested yet** (deferred for a later test pass).
+> **Branch note:** `main` uses pure Kotlin/DexKit only. All references below correspond to `main` at commit `c571f52` (`v2.6.4-beta3`).
+> **Testing note:** Verified live after `kill -9` cold starts on **both Open/Group chats (`e2ee=false`) and E2EE 1:1 chats (`e2ee=true`)** for text, full-res photos, and locally saved videos (including `13.57s` duration fix on Open/Group and `2,655,864 B` `.v3.exo` assembly on E2EE). **Cold-start audio (voice notes) and stickers have been implemented but not tested yet.**
 
 ---
 
@@ -238,27 +238,33 @@ When the chat (or Messenger UI) is closed or the screen is off, `adapterHook` do
    - Keeps retrying if only `prev.*` was mapped until `att.*` appears (via `upgradePrevToAttPath()`), and backfills missing `1-UUID` full-res TAM mappings (`deriveFullResTamKey()`).
 
 ### Cold-Start Persistence (Survives `LOW_MEMORY` / `SIGKILL` Without Opening a Chat)
-Previously, `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` lived only in RAM — after Android's Low Memory Killer (`reason=3 (LOW_MEMORY)`) killed Messenger, FCM wakeups logged `pump skipped (no template yet)` until a chat was opened once. On `main` (`d57866f`–`00d155c`), **three** version-tagged templates are persisted atomically under `filesDir/gsf_recalled_vault/`:
+Previously, `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` lived only in RAM — after Android's Low Memory Killer (`reason=3 (LOW_MEMORY)`) killed Messenger, FCM wakeups logged `pump skipped (no template yet)` until a chat was opened once. On `main` (`d57866f`–`c571f52`), **five** version-tagged templates are persisted atomically under `filesDir/gsf_recalled_vault/`:
 
-1. **`pump_template.json` (Headless `MailboxThreadDataSource` args, `d57866f`):**
-   - Persists pure-value config fields (`I`, `J`, `Z`, `String`, boxed primitives) + `args[5..8]` booleans for both `e2ee` and `open` buckets.
+1. **`pump_template.json` (Headless `MailboxThreadDataSource` args, `d57866f`, `91404e2`):**
+   - Persists `"ver": appVersionCode` (invalidated automatically on Messenger updates) + pure-value config fields (`I`, `J`, `Z`, `String`, boxed primitives) + `args[5..8]` booleans for both `e2ee` and `open` buckets.
    - `buildColdStartTemplateArgs()` synthesizes constructor args on a fresh process using `lastFbUserSession` + `lastThreadKeyById` (captured from `MessagesNotificationManager` / `X.5eu.<init>`) + `Unsafe.allocateInstance()` + `pumpBgExecutor`.
    - Logs `[msgr-ar] pump using cold-start template for <tid> (e2ee=<bool>)`.
 
-2. **`photo_template.json` (Cold-start `PHOTO` archiving without `adapterArgs`, `9cda079`–`d52aed9`):**
-   - In `archiveFromObserverCallback`, when `lastAdapterArgs == null`, `extractColdStartPhotosFromRow()` runs on every non-recalled row.
-   - **Does not gate on `EQ8` (`hasAttachmentsMethod`, col 117):** verified live that `EQ8` returns `false` on E2EE `JQLResultSet` photo rows, while `ChildResultSetUtils.A01(msgList, row)` (`msgr_ar_cold_attach_v1`) returns the attachment row directly.
-   - Reads exact `mColumnCount` (`coerceIn(1, 320)`, covering `X.6rK`'s `245+` columns) with `getString` and `getNullableLong`/`getLong` — discovers `pk` (`c0`), MIME (`c19`), and UUID tokens (`c173`/`c174`/`c175`) structurally with **zero** hardcoded column indices.
-   - Normalizes `https://...tam-attachment/` → `msys://...tam-attachment/`; when `JQLResultSet` omits raw URIs (Messenger constructs them at adapter time), synthesizes `1-UUID` and `2-UUID` candidates (`content_type=1&is_decouple_tam=true`), preferring immediate `shared_prefs` matches or feeding up to 6 candidates into `tam-retry` + `tam-backfill`.
-   - Clones `photo_template.json` (`ver`, `item`, `msgId`), rewrites `tam-photo:` / `tam-thumbnail:` / URIs / UUIDs, and archives via `archiveSnapshotAsync()`.
+2. **`photo_template.json` & `open_photo_template.json` (Cold-start `PHOTO` archiving, `9cda079`–`1452960`):**
+   - In `archiveFromObserverCallback`, when `lastAdapterArgs == null`, `extractColdStartPhotosFromRow()` runs on every non-recalled row (checking `rf.isFile` rather than `> 500L` so small `~125 B` `STICKER` records are never overwritten).
+   - **Does not gate on `EQ8` (`hasAttachmentsMethod`, col 117):** verified live that `EQ8` returns `false` on both E2EE and Open `JQLResultSet` media rows, while `ChildResultSetUtils.A01(msgList, row)` (`msgr_ar_cold_attach_v1`) returns the attachment row directly.
+   - Reads exact `mColumnCount` (`coerceIn(1, 320)`, covering `X.6rK`'s `245+` columns) with `getString` and `getNullableLong`/`getLong` — zero hardcoded column indices.
+   - **E2EE (`photo_template.json`):** Normalizes `https://...tam-attachment/` → `msys://...tam-attachment/`; when raw URIs are omitted, synthesizes `1-UUID` and `2-UUID` candidates (`content_type=1&is_decouple_tam=true`), preferring immediate `shared_prefs` matches or feeding up to 6 candidates into `tam-retry` + `tam-backfill`.
+   - **Open/Group (`open_photo_template.json`, falling back to `photo_template.json`):** Scans direct signed `https://scontent.*.fbcdn.net/...` CDN URLs (excluding `static.xx.fbcdn.net/rsrc.php/` spinner GIFs), prefers full-res over resized `stp=` preview tokens (`isOpenThumbUrl()`), and downloads images locally via `httpMediaExecutor`.
 
-3. **`video_template.json` (Cold-start server-only `VIDEO` archiving, `4ad86b8`–`00d155c`):**
-   - Persists `video_template.json` (`ver`, `item`, `msgId`) from any real `VIDEO` (`X.5nf`) containing `.tam-attachment/` (excluding `file://`).
-   - On cold-start `video/*` rows with `pk` + UUID tokens, clones `VideoAttachment` recursively (`collectTamUrisRecursive` + `rewriteVideoTemplateRecursive` across `videoSources` `ImmutableList` and `MediaResource`).
-   - Picks `videoUuid = matchedUuid ?: uList.getOrElse(1) { uList[0] }` (putting the `shared_prefs`-matched or `c174` UUID in `videoSources`, and the other UUID in `thumbnailUri`).
-   - Calls `archiveSnapshotAsync(..., emptyList(), emptyList())` — **metadata-only / server-only (zero local `.mp4` or thumbnail mirroring)**, avoiding lag and disk bloat on long videos.
+3. **`video_template.json` & `open_video_template.json` (Cold-start & warm local `VIDEO` archiving, `4ad86b8`–`c571f52`):**
+   - Persists `video_template.json` (E2EE `.tam-attachment/` videos) and `open_video_template.json` (non-`ENCRYPTED_VIDEO` `https://` videos) from real `VIDEO` (`X.5nf`) messages.
+   - **Open/Group (`e2ee=false`):** Detects videos by URL (`.mp4`/`.webm`/`.mov`/`/video`/`efg=`) even when the MIME column reports `image/jpeg`, skips `rsrc.php` spinner GIFs, switches `ENCRYPTED_VIDEO` → `VIDEO` (`declaringJavaClass`), preserves `[thumb, video]` parcel slot order (`vSlot=1 tSlot=0`), strips stale `<MPD>` DASH manifests and `data:image/` blur previews, downloads both `.mp4` (capped at `50 MB`) and real thumbnail locally via `httpMediaExecutor`, and replaces stale template `durationMs` (`parcel[8..16]`) with the real MP4 `moov`/`mvhd` duration on restore (`video-dur-fix durMs=... rw=2`).
+   - **E2EE (`e2ee=true`):** Deterministically inspects `2-UUID` `shared_prefs` mappings (`<pk>/<THUMB_UUID>/<VIDEO_UUID>`) to pick segment 2 as `videoUuid` and segment 1 as `thumbUuid`. In `attemptTamMirror()`, `tryAssembleExoVideoToVault()` stitches contiguous `*.v3.exo` chunks from `filesDir/bankAndEcho/media_bank/AdvancedCrypto/<uid>/persistent/<VIDEO_UUID_UNDERSCORED>/` into `gsf_recalled_vault/media/<hash>_video.mp4` once MP4 `mdat` matches expected end (capped at `50 MB`, logged as `exo-video ok ... full=true`).
+   - **Warm capture & offline restore:** `buildSnapshotInMemory()` collects nested `videoSources` URIs recursively (`includeHttp = true`), and `rebuildVideoMessage()` uses `remapMediaUrisRecursive()` + `stripDashManifestRecursive()` so recalled videos play offline from local disk instead of hitting revoked remote chunks or stale `<MPD>` manifests.
 
-> **Caveat on Android `force-stop`:** `am force-stop` / Settings Force Stop sets `stopped=true`, which blocks **all** FCM/push broadcasts at the OS level until Messenger is opened manually. `kill -9` / `LOW_MEMORY` keeps `stopped=false` and is fully covered by the three persisted templates above.
+4. **Cold-start `AUDIO` (voice notes) & `STICKER` capture (`9c43d9f`, *not tested live yet*):**
+   - Plain JSON records (no Parcelable template required).
+   - **`AUDIO`:** Open/Group mirrors `https://cdn.fbsbx.com/...` (`.ogg`/`.m4a`/`.aac`/`.wav`/`.opus`/`.mp3`/`audioclip`) via `httpMediaExecutor`; E2EE synthesizes `msys://...tam-attachment/<pk>/<uuid>?content_type=1&is_decouple_tam=true` and mirrors via `tam-retry`. `rebuildAudioMessage()` now checks `remappedPaths[uriStr]` first so mirrored `https://`/`msys://` voice clips remap to local `file://`.
+   - **`STICKER`:** `extractColdStartStickerFromRow()` reads DexKit-resolved `stickerIdMethod` (`java.lang.Long`) and archives `{"type":"STICKER","strs":[null, stickerId, null]}` (incl. Like / thumbs-up). Custom `.webp` `STICKER_ASSET`s are captured by the Open-chat photo path.
+
+> **Caveat on Android `force-stop`:** `am force-stop` / Settings Force Stop sets `stopped=true`, which blocks **all** FCM/push broadcasts at the OS level until Messenger is opened manually. `kill -9` / `LOW_MEMORY` keeps `stopped=false` and is fully covered by the five persisted templates above.
+> **Non-root LSPatch:** All anti-recall hooks read prefs through `HookPrefs` (`PrefsProvider` ContentProvider IPC + `ACTION_SYNC_PREFS` broadcast + `filesDir/gsf_prefs_cache.json`), with zero direct `XSharedPreferences` calls.
 
 ---
 
@@ -277,9 +283,12 @@ Every one of these addresses a real failure mode verified on-device:
 | **Recalled tombstone text archived as a real message** (`"[Recalled] X deleted a message"`) | `isPlaceholderTombstoneText()` / `tombstoneTextRegex` blocks EN/VI tombstone strings from `buildSnapshotInMemory()`, `archiveFromObserverCallback()`, and `liveCache`. |
 | **Open vs E2EE template cross-contamination in background pump** | Separate `threadSourceTemplateE2ee` and `threadSourceTemplateOpen` partitioned by `E2EE_THREAD_ID_CUTOFF = 1_000_000_000_000L`. |
 | **Bogus IDs flooding `MAX_CONCURRENT_PUMPS`** | Do **not** hook `MailboxSDKJNI` dispatch with guessed numeric IDs; only trigger `pumpThread()` from real thread IDs parsed out of `NotificationManager.notify`, `MessagesNotificationManager`, and `Activity.onResume`. |
-| **In-RAM `MailboxThreadDataSource` template lost on `LOW_MEMORY` kills** | Persisted pure-value `pump_template.json` (`e2ee` & `open` buckets) + `buildColdStartTemplateArgs()` (`lastFbUserSession` + `lastThreadKeyById` + `Unsafe.allocateInstance()`). |
+| **In-RAM `MailboxThreadDataSource` template lost on `LOW_MEMORY` kills** | Persisted version-tagged pure-value `pump_template.json` (`e2ee` & `open` buckets) + `buildColdStartTemplateArgs()` (`lastFbUserSession` + `lastThreadKeyById` + `Unsafe.allocateInstance()`). |
 | **Cold-start E2EE `PHOTO` rows missed (`no adapterArgs yet`, `eq8=false`, no `msys://` URI in `JQLResultSet`)** | Removed `EQ8` gate when `msgr_ar_cold_attach_v1` wrapper is resolved; scanned all `mColumnCount` columns (`<= 320`); synthesized `1-UUID`/`2-UUID` `tam-attachment` URIs from `pk` + UUID tokens and cloned `photo_template.json`. |
-| **Cold-start E2EE `VIDEO` rows skipped (and avoiding `.mp4` mirroring bloat)** | Persisted `video_template.json` and recursively cloned `VideoAttachment` (`videoSources` + `MediaResource`) using matched/`c174` UUID as `videoSources` with `emptyList()` local/download paths (server-only, zero `.mp4` mirroring). |
+| **Cold-start Open/Group `PHOTO` rows missed (`scontent` CDN URLs, no `.tam-attachment/`)** | Added `open_photo_template.json` (fallback `photo_template.json`), dynamic `https://` CDN URL scanning excluding `rsrc.php` spinner GIFs, `isOpenThumbUrl()` full-res preference, and `httpMediaExecutor` local mirroring. |
+| **Open/Group cold-start `VIDEO` misclassified as `PHOTO`, swapped slots, or cut off at `2s`** | URL-based video detection (`.mp4`/`.webm`/`/video`/`efg=`), `ENCRYPTED_VIDEO` → `VIDEO` enum conversion, `[thumb, video]` slot order fix (`vSlot=1 tSlot=0`), stale `<MPD>`/`data:image/` strip, and `parseMp4DurationMs()` (`moov`/`mvhd`) rewriting template `durationMs` (`video-dur-fix durMs=... rw=2`). |
+| **Recalled E2EE `VIDEO` cut off after cached ExoPlayer prefix (`0 B` server tail)** | Revived local video saving (`50 MB`/file cap): `tryAssembleExoVideoToVault()` stitches complete `*.v3.exo` chunks from `AdvancedCrypto/<uid>/persistent/<VIDEO_UUID_UNDERSCORED>/` once MP4 `mdat` matches expected end, and `rebuildVideoMessage()` remaps nested `videoSources` recursively + strips `<MPD>`. |
+| **Cold-start `AUDIO` / `STICKER` skipped & `https://` audio not remapped on restore** | Added template-free cold-start `AUDIO` (Open + E2EE) and `STICKER` (`stickerIdMethod`) capture, `rf.isFile` skip guard (protects `~125 B` `STICKER` records), and `remappedPaths[uriStr]` lookup in `rebuildAudioMessage()` (*not tested live yet*). |
 | **Deterministic live-recall UI diffing** | All 4 diff hooks (`OnCheckIsSameContent`, `isEquivalentProps`, `DiffUtil.Callback.areContentsTheSame`, `baseMsg.equals`) delegate to `shouldForceRerenderPair(a, b)` using identity-only `recalledMsgInstances` (never key-based flags). |
 
 ---
@@ -334,8 +343,12 @@ adb -s 127.0.0.1:5555 shell "su -c 'f=\$(ls -t /data/adb/lspd/log/modules_*.log 
 ```
 What healthy output looks like:
 - Cold-start pump after `LOW_MEMORY`/`kill -9`: `pump using cold-start template for <tid> (e2ee=true|false)`
-- Cold-start photo capture: `cold-start attach synth k=<id> eq8=false ...` → `cold-start archived PHOTO k=<id> ... items=1 uris=1|6`
-- Cold-start server-only video capture: `cold-start archived VIDEO k=<id> eq8=false pk=<pk> video=<8hex> thumb=<8hex> ... (server-only)`
+- Cold-start E2EE photo capture: `cold-start attach synth k=<id> eq8=false ...` → `cold-start archived PHOTO k=<id> ... items=1 uris=1|6`
+- Cold-start Open/Group photo capture: `cold-start attach open k=<id> eq8=false mime=image/... urls=2 thumbDiff=true` → `cold-start archived PHOTO ...`
+- Cold-start Open/Group video capture: `cold-start archived VIDEO k=<id> eq8=false open=true urls=2 vSlot=1 tSlot=0 vExt=mp4 tExt=jpg dlCount=2 localSave=true`
+- Open/Group video duration fix on restore: `video-dur-fix durMs=13567 rw=2`
+- Cold-start E2EE video capture & assembly: `cold-start archived VIDEO k=<id> eq8=false pk=<pk> video=<8hex> thumb=<8hex> ... localSave=true` → `exo-video ok k=<id> try=1..7 bytes=<size> full=true`
+- Cold-start voice/sticker capture (*not tested yet*): `cold-start archived AUDIO ...` / `cold-start archived STICKER k=<id> sid=<id>`
 - Fast background send: `tam-retry ok k=<id> try=1..7 kind=att bytes=<size>`
 - Missing 1-UUID key healed: `tam-backfill k=<id> 1-uuid -> <name>.jpg`
 - Recalled photo restore: `photo-fix k=<id> strUris=2 pref=<name>.jpg score=2 bytes=<fullres> rw=0..2 keyRw=0..2`
