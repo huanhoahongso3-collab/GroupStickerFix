@@ -3014,7 +3014,7 @@ object MessengerAntiRecall {
                         }
                         is Enum<*> -> {
                             if (targetVideoEnumName != null && v.name == "ENCRYPTED_VIDEO") {
-                                v.declaringClass.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == targetVideoEnumName }?.let {
+                                v.declaringJavaClass.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == targetVideoEnumName }?.let {
                                     f.set(obj, it)
                                 }
                             }
