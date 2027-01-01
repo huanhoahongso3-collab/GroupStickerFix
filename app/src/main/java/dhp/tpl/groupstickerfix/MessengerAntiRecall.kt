@@ -2033,9 +2033,9 @@ object MessengerAntiRecall {
         }
     }
 
-    private fun archiveFromObserverCallback(args: Array<out Any?>?) {
-        if (args.isNullOrEmpty()) return
-        val msgListCls = id1Method?.declaringClass ?: textMethod?.declaringClass ?: return
+    private fun archiveFromObserverCallback(args: Array<out Any?>?): Boolean {
+        if (args.isNullOrEmpty()) return false
+        val msgListCls = id1Method?.declaringClass ?: textMethod?.declaringClass ?: return false
         fun findInstanceOf(targetCls: Class<*>, obj: Any?, depth: Int, seen: MutableSet<Any>): Any? {
             if (obj == null || depth > 5) return null
             if (!seen.add(obj)) return null
@@ -2075,7 +2075,7 @@ object MessengerAntiRecall {
         val seen = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
         val msgList = args.firstNotNullOfOrNull { findInstanceOf(msgListCls, it, 0, seen) } ?: run {
             XposedBridge.log("$TAG: [msgr-ar] observer callback had no msgList (args=${args.joinToString { it?.javaClass?.simpleName ?: "null" }})")
-            return
+            return false
         }
         val count = runCatching {
             val m = msgList.javaClass.methods.firstOrNull { it.name == "getCount" && it.parameterCount == 0 && it.returnType == Int::class.javaPrimitiveType }
@@ -2087,8 +2087,8 @@ object MessengerAntiRecall {
                 rs?.javaClass?.methods?.firstOrNull { it.name == "getCount" && it.parameterCount == 0 && it.returnType == Int::class.javaPrimitiveType }
                     ?.invoke(rs) as? Int
             }
-        }.getOrNull() ?: return
-        if (count <= 0) return
+        }.getOrNull() ?: return false
+        if (count <= 0) return false
 
         val rows = LinkedHashSet<Int>()
         for (i in 0 until minOf(16, count)) rows.add(i)
@@ -2172,9 +2172,9 @@ object MessengerAntiRecall {
                 toWrite.add(keys to text)
             }
         }
-        if (toWrite.isEmpty()) return
+        if (toWrite.isEmpty()) return true
         XposedBridge.log("$TAG: [msgr-ar] observer archiving ${toWrite.size}/$count row(s)")
-        val ctx = resolveAppContext() ?: return
+        val ctx = resolveAppContext() ?: return true
         recordIoExecutor.execute {
             runCatching {
                 val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR).apply { mkdirs() }
@@ -2197,6 +2197,7 @@ object MessengerAntiRecall {
                 }
             }
         }
+        return true
     }
 
     private fun hasValidatedNetwork(ctx: Context?): Boolean {
@@ -2396,8 +2397,8 @@ object MessengerAntiRecall {
                             else -> null
                         }
                         else -> {
-                            obsDelivered.set(true)
-                            runCatching { archiveFromObserverCallback(mArgs) }
+                            val delivered = runCatching { archiveFromObserverCallback(mArgs) }.getOrDefault(false)
+                            if (delivered) obsDelivered.set(true)
                             when (method.returnType) {
                                 Boolean::class.javaPrimitiveType -> false
                                 Int::class.javaPrimitiveType -> 0
@@ -2418,13 +2419,18 @@ object MessengerAntiRecall {
                 // Prefer passive addObserver snapshot delivery; avoid hammering remote reqFetch(src, 0)
                 // on a synthetic MailboxThreadDataSource (which can trigger UtilityContext spinlocks).
                 mainHandler.postDelayed({
-                    if (!tornDown.get() && !obsDelivered.get() && hasValidatedNetwork(resolveAppContext())) {
-                        runCatching {
-                            reqFetch.invoke(src, 0)
-                            XposedBridge.log("$TAG: [msgr-ar] pump fallback reqFetch sent for $threadId")
+                    if (!tornDown.get() && !obsDelivered.get()) {
+                        val hasNet = hasValidatedNetwork(resolveAppContext())
+                        if (hasNet) {
+                            runCatching {
+                                reqFetch.invoke(src, 0)
+                                XposedBridge.log("$TAG: [msgr-ar] pump fallback reqFetch sent for $threadId")
+                            }
+                        } else {
+                            XposedBridge.log("$TAG: [msgr-ar] pump fallback skipped (no net) for $threadId")
                         }
                     }
-                }, 1_200L)
+                }, 600L)
                 XposedBridge.log(
                     "$TAG: [msgr-ar] pumped thread $threadId " +
                         "(e2ee=$isE2ee cold=$usedColdStart perThread=${perThreadTemplates.containsKey(threadId)} " +
