@@ -3442,6 +3442,7 @@ object MessengerAntiRecall {
                                 rwVisited,
                                 targetVideoEnumName = "VIDEO",
                             )
+                            resetStaleVideoDuration(vItem, 0L)
                             val b64 = (vItem as? Parcelable)?.let { marshalParcelableBase64(it) }
                             if (b64 != null) {
                                 val vJson = JSONObject().apply {
@@ -4428,6 +4429,157 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
+    private fun readU32Be(b: ByteArray, off: Int): Long =
+        ((b[off].toLong() and 0xFF) shl 24) or
+            ((b[off + 1].toLong() and 0xFF) shl 16) or
+            ((b[off + 2].toLong() and 0xFF) shl 8) or
+            (b[off + 3].toLong() and 0xFF)
+
+    private fun readU64Be(b: ByteArray, off: Int): Long {
+        var out = 0L
+        for (i in 0 until 8) out = (out shl 8) or (b[off + i].toLong() and 0xFF)
+        return out
+    }
+
+    private fun parseMp4DurationMs(file: File): Long? {
+        return runCatching {
+            val len = minOf(262_144L, file.length()).toInt()
+            if (len < 32) return null
+            val b = ByteArray(len)
+            val got = file.inputStream().use { it.read(b) }
+            if (got < 32) return null
+            var pos = 0
+            while (pos + 8 <= got) {
+                var sz = readU32Be(b, pos)
+                var hdr = 8
+                if (sz == 1L) {
+                    if (pos + 16 > got) return null
+                    sz = readU64Be(b, pos + 8)
+                    hdr = 16
+                }
+                if (sz < hdr.toLong()) return null
+                val typ = String(b, pos + 4, 4, Charsets.ISO_8859_1)
+                if (typ == "moov") {
+                    val moovEnd = minOf(got, (pos.toLong() + sz).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                    var mp = pos + hdr
+                    while (mp + 8 <= moovEnd) {
+                        var msz = readU32Be(b, mp)
+                        var mhdr = 8
+                        if (msz == 1L) {
+                            if (mp + 16 > moovEnd) break
+                            msz = readU64Be(b, mp + 8)
+                            mhdr = 16
+                        }
+                        if (msz < mhdr.toLong()) break
+                        val mtyp = String(b, mp + 4, 4, Charsets.ISO_8859_1)
+                        if (mtyp == "mvhd") {
+                            val ver = b[mp + mhdr].toInt() and 0xFF
+                            if (ver == 0 && mp + mhdr + 20 <= moovEnd) {
+                                val ts = readU32Be(b, mp + mhdr + 12)
+                                val dur = readU32Be(b, mp + mhdr + 16)
+                                return if (ts > 0L && dur > 0L) (dur * 1000L) / ts else null
+                            } else if (ver == 1 && mp + mhdr + 32 <= moovEnd) {
+                                val ts = readU32Be(b, mp + mhdr + 20)
+                                val dur = readU64Be(b, mp + mhdr + 24)
+                                return if (ts > 0L && dur > 0L) (dur * 1000L) / ts else null
+                            }
+                        }
+                        mp = (mp.toLong() + msz).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    }
+                    return null
+                }
+                if (typ == "mdat") return null
+                pos = (pos.toLong() + sz).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun readParcelHeadDurationMs(vid: Any): Long? {
+        val p = vid as? Parcelable ?: return null
+        val parcel = Parcel.obtain()
+        return try {
+            p.writeToParcel(parcel, 0)
+            val raw = parcel.marshall()
+            if (raw.size < 16) return null
+            var v = 0L
+            for (i in 0 until 8) {
+                v = v or ((raw[8 + i].toLong() and 0xFF) shl (i * 8))
+            }
+            // Reject Unix timestamps or zero; accept plausible durations (1 ms .. 1 hour)
+            v.takeIf { it in 1L..3_600_000L }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            parcel.recycle()
+        }
+    }
+
+    private fun replaceVideoDurationRecursive(
+        obj: Any?,
+        oldDurMs: Long,
+        newDurMs: Long,
+        visited: MutableSet<Any>,
+        depth: Int = 0,
+    ): Int {
+        if (obj == null || depth > 4 || !visited.add(obj)) return 0
+        var count = 0
+        if (obj is Iterable<*>) {
+            for (el in obj) count += replaceVideoDurationRecursive(el, oldDurMs, newDurMs, visited, depth + 1)
+            return count
+        }
+        val pkg = obj.javaClass.name
+        if (pkg.startsWith("java.") || pkg.startsWith("android.")) return 0
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                runCatching {
+                    f.isAccessible = true
+                    when {
+                        f.type == Long::class.javaPrimitiveType -> {
+                            if (f.getLong(obj) == oldDurMs) {
+                                f.setLong(obj, newDurMs)
+                                count++
+                            }
+                        }
+                        f.type == Int::class.javaPrimitiveType -> {
+                            if (oldDurMs in 500L..3_600_000L && f.getInt(obj).toLong() == oldDurMs) {
+                                f.setInt(obj, newDurMs.toInt())
+                                count++
+                            }
+                        }
+                        !f.type.isPrimitive -> {
+                            val v = f.get(obj)
+                            when {
+                                v is Long && v == oldDurMs -> {
+                                    f.set(obj, java.lang.Long.valueOf(newDurMs))
+                                    count++
+                                }
+                                v is Int && oldDurMs in 500L..3_600_000L && v.toLong() == oldDurMs -> {
+                                    f.set(obj, Integer.valueOf(newDurMs.toInt()))
+                                    count++
+                                }
+                                v != null && v !is String && v !is Uri -> {
+                                    count += replaceVideoDurationRecursive(v, oldDurMs, newDurMs, visited, depth + 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            c = c.superclass
+        }
+        return count
+    }
+
+    private fun resetStaleVideoDuration(vid: Any, targetDurMs: Long): Int {
+        val oldDurMs = readParcelHeadDurationMs(vid) ?: return 0
+        if (oldDurMs == targetDurMs) return 0
+        val visited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        return replaceVideoDurationRecursive(vid, oldDurMs, targetDurMs, visited)
+    }
+
     private fun remapMediaUrisRecursive(
         obj: Any?,
         remappedPaths: Map<String, String>,
@@ -4513,6 +4665,12 @@ object MessengerAntiRecall {
         if (remappedLocalMp4) {
             val mpdVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
             stripDashManifestRecursive(vid, mpdVisited)
+            val localMp4Path = remappedPaths.values.firstOrNull { it.lowercase().endsWith(".mp4") && File(it).isFile }
+            val realDurMs = localMp4Path?.let { parseMp4DurationMs(File(it)) } ?: 0L
+            val durRw = resetStaleVideoDuration(vid, realDurMs)
+            if (durRw > 0) {
+                XposedBridge.log("$TAG: [msgr-ar] video-dur-fix durMs=$realDurMs rw=$durRw")
+            }
         }
         val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
         if (!copyBaseBuilderFields(tombstone, builder)) return null
