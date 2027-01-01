@@ -2695,7 +2695,7 @@ object MessengerAntiRecall {
             val obsM = lastNativeObsMethod
             val obsArgs = lastNativeObsArgs
             if (obs != null && obsM != null && obsArgs != null) {
-                val replay = {
+                val replay: () -> Unit = {
                     runCatching {
                         obsM.invoke(obs, *obsArgs)
                         XposedBridge.log(
