@@ -3267,6 +3267,35 @@ object MessengerAntiRecall {
                         }
                     }
                     applyRealPhotoBoundsIfTemplate(item, preferredStr)
+                    // Clear stale pending/loading/blur state flags inherited from an in-flight
+                    // E2EE Photo template (verified against clean E2EE Photo records: int flag=0,
+                    // boxed Integer state fields=null) so Messenger stops drawing blur + spinner
+                    // over a valid local file:// JPEG.
+                    var stateRw = 0
+                    if (isPhotoMsg) {
+                        for (f in item.javaClass.declaredFields) {
+                            if (Modifier.isStatic(f.modifiers)) continue
+                            runCatching {
+                                f.isAccessible = true
+                                when (f.type) {
+                                    Int::class.javaPrimitiveType -> {
+                                        if (f.getInt(item) == 1) {
+                                            f.setInt(item, 0)
+                                            stateRw++
+                                        }
+                                    }
+                                    java.lang.Integer::class.java -> {
+                                        val iv = f.get(item) as? Int
+                                        if (iv != null && iv in 1..3) {
+                                            f.set(item, null)
+                                            stateRw++
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (stateRw > 0) keyRw += stateRw
                     if (isPhotoMsg && idx == 0 && photoDumpedRecalled.compareAndSet(false, true)) {
                         XposedBridge.log(
                             "$TAG: [msgr-ar] photo-dump[recalled] k=${keys.firstOrNull()} cls=${item.javaClass.simpleName} ${formatPhotoItemFields(item)}"
@@ -3505,6 +3534,13 @@ object MessengerAntiRecall {
         val isGif = isGifPhotoAscii(ascii)
         val isTam = ascii.contains("tam-photo:") && ascii.contains("tam-thumbnail:")
         val isOpen = !isTam && !ascii.contains(".tam-attachment/") && (ascii.contains("https://") || ascii.contains("http://"))
+        // Skip E2EE Photo templates carrying in-flight/pending/blur state ints at parcel header slots 5..6
+        // (clean E2EE Photo parcels have ints[5]=0, ints[6]=0, ints[7]=36 UUID length).
+        if (!isGif && isTam && raw.size >= 32) {
+            val h5 = java.nio.ByteBuffer.wrap(raw, 20, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+            val h6 = java.nio.ByteBuffer.wrap(raw, 24, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+            if (h5 != 0 || h6 != 0) return
+        }
         val targetFile: String = when {
             isGif && (isTam || ascii.contains(".tam-attachment/")) -> GIF_TEMPLATE_FILE
             isGif && isOpen -> OPEN_GIF_TEMPLATE_FILE
@@ -3523,7 +3559,11 @@ object MessengerAntiRecall {
             } else if (!isGif && isTam) {
                 val exRaw = runCatching { Base64.decode(existing.optString("item"), Base64.DEFAULT) }.getOrNull()
                 val exAscii = exRaw?.replace(0.toByte())?.decodeToString().orEmpty()
-                if (!exAscii.contains("tam-photo:") || !exAscii.contains("tam-thumbnail:") || exAscii.contains("file://")) {
+                val exDirty = exRaw != null && exRaw.size >= 32 && run {
+                    val bb = java.nio.ByteBuffer.wrap(exRaw, 20, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    bb.int != 0 || bb.int != 0
+                }
+                if (exDirty || !exAscii.contains("tam-photo:") || !exAscii.contains("tam-thumbnail:") || exAscii.contains("file://")) {
                     forceUpgrade = true
                 }
             }
