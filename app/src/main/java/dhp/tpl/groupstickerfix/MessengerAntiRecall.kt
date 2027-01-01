@@ -296,6 +296,9 @@ object MessengerAntiRecall {
         }
     )
 
+    private data class DurFieldStep(val field: Field, val listIdx: Int = -1)
+    @Volatile private var videoDurFieldPaths: List<List<DurFieldStep>> = emptyList()
+
     @Volatile
     private var appContextRef: Context? = null
 
@@ -2529,6 +2532,12 @@ object MessengerAntiRecall {
         }
     }
 
+    private fun evictLiveCache(keys: List<String>) {
+        for (k in keys) {
+            liveCache.remove(k)
+        }
+    }
+
     private fun recalledPrefix(): String =
         Strings.pick(Strings.isVietnamese(resolveAppContext()), "[Recalled] ", "[Đã thu hồi] ")
 
@@ -3849,6 +3858,7 @@ object MessengerAntiRecall {
                                 java.util.UUID.randomUUID().toString().uppercase(),
                                 rwVisited,
                             )
+                            resetStaleVideoDuration(vItem, 0L)
                             val b64 = (vItem as? Parcelable)?.let { marshalParcelableBase64(it) }
                             if (b64 != null) {
                                 val vJson = JSONObject().apply {
@@ -4355,18 +4365,25 @@ object MessengerAntiRecall {
                                 }
                             }
                             if (recType == TYPE_VIDEO && !gotFull && uriStr.contains(".tam-attachment/")) {
+                                val prevName = mediaConcurrent[uriStr]
+                                val prevLen = if (prevName != null) File(mediaDir, prevName).length() else 0L
                                 val exoRes = tryAssembleExoVideoToVault(ctx, mediaDir, uriStr)
                                 if (exoRes != null) {
                                     val (mirroredName, isComplete) = exoRes
-                                    if (mediaConcurrent[uriStr] != mirroredName) {
+                                    val newLen = File(mediaDir, mirroredName).length()
+                                    val changed = (prevName != mirroredName) || (newLen > prevLen)
+                                    if (prevName != mirroredName) {
                                         mediaConcurrent[uriStr] = mirroredName
                                         scheduleMediaFlush()
                                     }
+                                    if (changed || isComplete) {
+                                        // Drop stale pre-MP4 video from RAM cache so next render uses local .mp4 + real duration.
+                                        evictLiveCache(keys)
+                                    }
                                     if (isComplete) {
                                         gotFull = true
-                                        val sz = File(mediaDir, mirroredName).length()
                                         XposedBridge.log(
-                                            "$TAG: [msgr-ar] exo-video ok k=${keys.firstOrNull()} try=$attemptIdx bytes=$sz full=true"
+                                            "$TAG: [msgr-ar] exo-video ok k=${keys.firstOrNull()} try=$attemptIdx bytes=$newLen full=true"
                                         )
                                     }
                                 }
@@ -5033,11 +5050,11 @@ object MessengerAntiRecall {
                             if (ver == 0 && mp + mhdr + 20 <= moovEnd) {
                                 val ts = readU32Be(b, mp + mhdr + 12)
                                 val dur = readU32Be(b, mp + mhdr + 16)
-                                return if (ts > 0L && dur > 0L) (dur * 1000L) / ts else null
+                                return if (ts > 0L && dur > 0L) (dur * 1000L + ts / 2L) / ts else null
                             } else if (ver == 1 && mp + mhdr + 32 <= moovEnd) {
                                 val ts = readU32Be(b, mp + mhdr + 20)
                                 val dur = readU64Be(b, mp + mhdr + 24)
-                                return if (ts > 0L && dur > 0L) (dur * 1000L) / ts else null
+                                return if (ts > 0L && dur > 0L) (dur * 1000L + ts / 2L) / ts else null
                             }
                         }
                         mp = (mp.toLong() + msz).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -5051,7 +5068,7 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
-    private fun readParcelHeadDurationMs(vid: Any): Long? {
+    private fun readParcelHeadDurationMs(vid: Any, allowZero: Boolean = false): Long? {
         val p = vid as? Parcelable ?: return null
         val parcel = Parcel.obtain()
         return try {
@@ -5062,8 +5079,9 @@ object MessengerAntiRecall {
             for (i in 0 until 8) {
                 v = v or ((raw[8 + i].toLong() and 0xFF) shl (i * 8))
             }
-            // Reject Unix timestamps or zero; accept plausible durations (1 ms .. 1 hour)
-            v.takeIf { it in 1L..3_600_000L }
+            // Reject Unix timestamps (and optionally zero); accept plausible durations (.. 1 hour)
+            val minVal = if (allowZero) 0L else 1L
+            v.takeIf { it in minVal..3_600_000L }
         } catch (_: Throwable) {
             null
         } finally {
@@ -5077,13 +5095,12 @@ object MessengerAntiRecall {
         newDurMs: Long,
         visited: MutableSet<Any>,
         depth: Int = 0,
+        pathPrefix: List<DurFieldStep> = emptyList(),
+        foundPaths: MutableList<List<DurFieldStep>>? = null,
+        mutate: Boolean = true,
     ): Int {
         if (obj == null || depth > 4 || !visited.add(obj)) return 0
         var count = 0
-        if (obj is Iterable<*>) {
-            for (el in obj) count += replaceVideoDurationRecursive(el, oldDurMs, newDurMs, visited, depth + 1)
-            return count
-        }
         val pkg = obj.javaClass.name
         if (pkg.startsWith("java.") || pkg.startsWith("android.")) return 0
         var c: Class<*>? = obj.javaClass
@@ -5095,14 +5112,16 @@ object MessengerAntiRecall {
                     when {
                         f.type == Long::class.javaPrimitiveType -> {
                             if (f.getLong(obj) == oldDurMs) {
-                                f.setLong(obj, newDurMs)
+                                foundPaths?.add(pathPrefix + DurFieldStep(f))
+                                if (mutate) f.setLong(obj, newDurMs)
                                 count++
                             }
                             Unit
                         }
                         f.type == Int::class.javaPrimitiveType -> {
                             if (oldDurMs in 500L..3_600_000L && f.getInt(obj).toLong() == oldDurMs) {
-                                f.setInt(obj, newDurMs.toInt())
+                                foundPaths?.add(pathPrefix + DurFieldStep(f))
+                                if (mutate) f.setInt(obj, newDurMs.toInt())
                                 count++
                             }
                             Unit
@@ -5111,15 +5130,44 @@ object MessengerAntiRecall {
                             val v = f.get(obj)
                             when {
                                 v is Long && v == oldDurMs -> {
-                                    f.set(obj, java.lang.Long.valueOf(newDurMs))
+                                    foundPaths?.add(pathPrefix + DurFieldStep(f))
+                                    if (mutate) f.set(obj, java.lang.Long.valueOf(newDurMs))
                                     count++
                                 }
                                 v is Int && oldDurMs in 500L..3_600_000L && v.toLong() == oldDurMs -> {
-                                    f.set(obj, Integer.valueOf(newDurMs.toInt()))
+                                    foundPaths?.add(pathPrefix + DurFieldStep(f))
+                                    if (mutate) f.set(obj, Integer.valueOf(newDurMs.toInt()))
                                     count++
                                 }
+                                v is Iterable<*> -> {
+                                    var idx = 0
+                                    for (el in v) {
+                                        if (el != null) {
+                                            count += replaceVideoDurationRecursive(
+                                                el,
+                                                oldDurMs,
+                                                newDurMs,
+                                                visited,
+                                                depth + 1,
+                                                pathPrefix + DurFieldStep(f, idx),
+                                                foundPaths,
+                                                mutate,
+                                            )
+                                        }
+                                        idx++
+                                    }
+                                }
                                 v != null && v !is String && v !is Uri -> {
-                                    count += replaceVideoDurationRecursive(v, oldDurMs, newDurMs, visited, depth + 1)
+                                    count += replaceVideoDurationRecursive(
+                                        v,
+                                        oldDurMs,
+                                        newDurMs,
+                                        visited,
+                                        depth + 1,
+                                        pathPrefix + DurFieldStep(f),
+                                        foundPaths,
+                                        mutate,
+                                    )
                                 }
                                 else -> Unit
                             }
@@ -5133,11 +5181,99 @@ object MessengerAntiRecall {
         return count
     }
 
+    private fun bootstrapVideoDurFieldPaths(): List<List<DurFieldStep>> {
+        val cached = videoDurFieldPaths
+        if (cached.isNotEmpty()) return cached
+        val cl = videoModel?.msgCls?.classLoader ?: return emptyList()
+        for (fn in arrayOf(VIDEO_TEMPLATE_FILE, OPEN_VIDEO_TEMPLATE_FILE)) {
+            val tmpl = loadValidTemplate(fn) ?: continue
+            val vid = unmarshalParcelableBase64(tmpl.optString("item"), VIDEO_CLS, cl) ?: continue
+            val dur = readParcelHeadDurationMs(vid, allowZero = false) ?: continue
+            val visited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+            val found = ArrayList<List<DurFieldStep>>()
+            replaceVideoDurationRecursive(vid, dur, dur, visited, foundPaths = found, mutate = false)
+            if (found.isNotEmpty()) {
+                videoDurFieldPaths = found
+                return found
+            }
+        }
+        return emptyList()
+    }
+
+    private fun applyDurationPaths(root: Any, newDurMs: Long, paths: List<List<DurFieldStep>>): Int {
+        var count = 0
+        for (path in paths) {
+            if (path.isEmpty()) continue
+            runCatching {
+                var cur: Any? = root
+                for (i in 0 until path.size - 1) {
+                    val step = path[i]
+                    val next = step.field.apply { isAccessible = true }.get(cur ?: return@runCatching)
+                    cur = if (step.listIdx >= 0) {
+                        (next as? Iterable<*>)?.elementAtOrNull(step.listIdx)
+                    } else {
+                        next
+                    }
+                    if (cur == null) return@runCatching
+                }
+                val last = path.last()
+                val f = last.field.apply { isAccessible = true }
+                val target = cur ?: return@runCatching
+                when {
+                    f.type == Long::class.javaPrimitiveType -> {
+                        val curVal = f.getLong(target)
+                        if (curVal in 0L..3_600_000L && curVal != newDurMs) {
+                            f.setLong(target, newDurMs)
+                            count++
+                        }
+                        Unit
+                    }
+                    f.type == Int::class.javaPrimitiveType -> {
+                        val curVal = f.getInt(target).toLong()
+                        if (curVal in 0L..3_600_000L && curVal != newDurMs) {
+                            f.setInt(target, newDurMs.toInt())
+                            count++
+                        }
+                        Unit
+                    }
+                    else -> when (val v = f.get(target)) {
+                        is Long -> {
+                            if (v in 0L..3_600_000L && v != newDurMs) {
+                                f.set(target, java.lang.Long.valueOf(newDurMs))
+                                count++
+                            }
+                            Unit
+                        }
+                        is Int -> {
+                            if (v.toLong() in 0L..3_600_000L && v.toLong() != newDurMs) {
+                                f.set(target, Integer.valueOf(newDurMs.toInt()))
+                                count++
+                            }
+                            Unit
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        return count
+    }
+
     private fun resetStaleVideoDuration(vid: Any, targetDurMs: Long): Int {
-        val oldDurMs = readParcelHeadDurationMs(vid) ?: return 0
+        val oldDurMs = readParcelHeadDurationMs(vid, allowZero = true) ?: return 0
         if (oldDurMs == targetDurMs) return 0
+        if (oldDurMs == 0L) {
+            val paths = bootstrapVideoDurFieldPaths()
+            if (paths.isEmpty()) return 0
+            return applyDurationPaths(vid, targetDurMs, paths)
+        }
         val visited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
-        return replaceVideoDurationRecursive(vid, oldDurMs, targetDurMs, visited)
+        val found = if (videoDurFieldPaths.isEmpty()) ArrayList<List<DurFieldStep>>() else null
+        val count = replaceVideoDurationRecursive(vid, oldDurMs, targetDurMs, visited, foundPaths = found)
+        if (!found.isNullOrEmpty() && videoDurFieldPaths.isEmpty()) {
+            videoDurFieldPaths = found
+        }
+        return count
     }
 
     private fun remapMediaUrisRecursive(
@@ -5248,9 +5384,10 @@ object MessengerAntiRecall {
             stripDashManifestRecursive(vid, mpdVisited)
             val localMp4Path = effectiveRemap.values.firstOrNull { it.lowercase().endsWith(".mp4") && File(it).isFile }
             val realDurMs = localMp4Path?.let { parseMp4DurationMs(File(it)) } ?: 0L
+            val prevDurMs = readParcelHeadDurationMs(vid, allowZero = true) ?: -1L
             val durRw = resetStaleVideoDuration(vid, realDurMs)
             if (durRw > 0) {
-                XposedBridge.log("$TAG: [msgr-ar] video-dur-fix durMs=$realDurMs rw=$durRw")
+                XposedBridge.log("$TAG: [msgr-ar] video-dur-fix prev=$prevDurMs durMs=$realDurMs rw=$durRw")
             }
         }
         val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
