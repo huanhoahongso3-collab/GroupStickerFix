@@ -2699,16 +2699,17 @@ object MessengerAntiRecall {
         cType: Int?,
         cSubType: Int?,
     ) {
-        if (loggedAttachSigs.size >= 16) return
+        if (loggedAttachSigs.size >= 32) return
         val kind = when {
             stickerAssetModel?.msgCls?.isInstance(msg) == true -> "SA"
             photoModel?.msgCls?.isInstance(msg) == true -> "PH"
+            videoModel?.msgCls?.isInstance(msg) == true -> "VID"
             else -> return
         }
-        val samplePhoto = (if (kind == "SA") {
-            runCatching { stickerAssetMsgPhotoField?.get(msg) }.getOrNull()
-        } else {
-            runCatching { (photoMsgListField?.get(msg) as? List<*>)?.firstOrNull() }.getOrNull()
+        val samplePhoto = (when (kind) {
+            "SA" -> runCatching { stickerAssetMsgPhotoField?.get(msg) }.getOrNull()
+            "VID" -> runCatching { videoMsgField?.get(msg) }.getOrNull()
+            else -> runCatching { (photoMsgListField?.get(msg) as? List<*>)?.firstOrNull() }.getOrNull()
         }) ?: return
         var mime = "unknown"
         var hasTamKey = false
@@ -2717,37 +2718,67 @@ object MessengerAntiRecall {
         var hasFbsbx = false
         var hasEntity6 = false
         var hasGifHint = false
+        val enumNames = LinkedHashSet<String>()
+        val urlExts = LinkedHashSet<String>()
+        var hasT59 = false
         runCatching {
-            for (f in samplePhoto.javaClass.declaredFields) {
-                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
-                f.isAccessible = true
-                when (val v = f.get(samplePhoto)) {
-                    is String -> when {
-                        v.startsWith("image/") && mime == "unknown" -> {
-                            mime = v
-                            if (v.equals("image/gif", ignoreCase = true)) hasGifHint = true
+            if (kind == "VID") {
+                val uris = ArrayList<String>()
+                collectTamUrisRecursive(samplePhoto, uris, Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>()), includeHttp = true)
+                for (u in uris) {
+                    if (u.contains(".tam-attachment/")) hasTamUri = true
+                    if (u.contains("fbcdn.net")) hasFbcdn = true
+                    if (u.contains("fbsbx.com")) hasFbsbx = true
+                    if (u.contains("/v/t59.2708-21/")) hasT59 = true
+                    if (u.contains("entity_type=6")) hasEntity6 = true
+                    urlExts.add(u.substringBefore('?').substringAfterLast('.').take(6))
+                }
+                for (f in samplePhoto.javaClass.declaredFields) {
+                    if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                    f.isAccessible = true
+                    when (val v = f.get(samplePhoto)) {
+                        is Enum<*> -> enumNames.add(v.name)
+                        is String -> {
+                            if (v.startsWith("video/") && mime == "unknown") mime = v
+                            if (v.contains("GIF", ignoreCase = true)) hasGifHint = true
                         }
-                        v.startsWith("tam-photo:") || v.startsWith("tam-thumbnail:") -> hasTamKey = true
-                        v.contains(".tam-attachment/") -> hasTamUri = true
-                        v.contains("fbcdn.net") -> hasFbcdn = true
-                        v.contains("fbsbx.com") -> hasFbsbx = true
-                        v.contains("entity_type=6") -> hasEntity6 = true
-                        v.contains("GIPHY", ignoreCase = true) || v.contains("Tenor", ignoreCase = true) -> hasGifHint = true
+                        else -> Unit
                     }
-                    is Uri -> {
-                        val s = v.toString()
-                        if (s.contains(".tam-attachment/")) hasTamUri = true
-                        if (s.contains("fbcdn.net")) hasFbcdn = true
-                        if (s.contains("fbsbx.com")) hasFbsbx = true
-                        if (s.contains("entity_type=6")) hasEntity6 = true
+                }
+            } else {
+                for (f in samplePhoto.javaClass.declaredFields) {
+                    if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                    f.isAccessible = true
+                    when (val v = f.get(samplePhoto)) {
+                        is String -> when {
+                            v.startsWith("image/") && mime == "unknown" -> {
+                                mime = v
+                                if (v.equals("image/gif", ignoreCase = true)) hasGifHint = true
+                            }
+                            v.startsWith("tam-photo:") || v.startsWith("tam-thumbnail:") -> hasTamKey = true
+                            v.contains(".tam-attachment/") -> hasTamUri = true
+                            v.contains("fbcdn.net") -> hasFbcdn = true
+                            v.contains("fbsbx.com") -> hasFbsbx = true
+                            v.contains("/v/t59.2708-21/") -> hasT59 = true
+                            v.contains("entity_type=6") -> hasEntity6 = true
+                            v.contains("GIPHY", ignoreCase = true) || v.contains("Tenor", ignoreCase = true) -> hasGifHint = true
+                        }
+                        is Uri -> {
+                            val s = v.toString()
+                            if (s.contains(".tam-attachment/")) hasTamUri = true
+                            if (s.contains("fbcdn.net")) hasFbcdn = true
+                            if (s.contains("fbsbx.com")) hasFbsbx = true
+                            if (s.contains("/v/t59.2708-21/")) hasT59 = true
+                            if (s.contains("entity_type=6")) hasEntity6 = true
+                        }
+                        else -> Unit
                     }
-                    else -> Unit
                 }
             }
         }
         val effectiveKind = if (kind == "PH" && (hasGifHint || hasEntity6 || (mime == "image/webp" && hasFbsbx))) "GIF" else kind
         val mode = if (hasTamUri) "e2ee" else "open"
-        val sigKey = "$effectiveKind:$mode:$mime:$hasFbsbx:$hasFbcdn"
+        val sigKey = "$effectiveKind:$mode:$mime:$hasFbsbx:$hasFbcdn:$hasT59"
         if (!loggedAttachSigs.add(sigKey)) return
 
         runCatching {
@@ -2823,7 +2854,7 @@ object MessengerAntiRecall {
             XposedBridge.log(
                 "$TAG: [msgr-ar] att-sig $sigKey k=${keys.firstOrNull()} cType=$cType/$cSubType " +
                     "cnt=$cnt cols=$colLimit rs=${attCls.simpleName} hasTamKey=$hasTamKey saStrLen=$msgStrLen " +
-                    "ints=$ints boolsT=$bools longs=$longs strs=$strs"
+                    "enums=$enumNames exts=$urlExts ints=$ints boolsT=$bools longs=$longs strs=$strs"
             )
         }
     }
@@ -3820,6 +3851,9 @@ object MessengerAntiRecall {
                                         "urls=${rowHttpUrls.size} vSlot=${tmplUris.indexOf(tmplVideo)} tSlot=${if (tmplThumb != null) tmplUris.indexOf(tmplThumb) else -1} " +
                                         "vExt=${videoUrl.substringBefore('?').substringAfterLast('.').take(6)} " +
                                         "tExt=${thumbUrl.substringBefore('?').substringAfterLast('.').take(6)} " +
+                                        "cTypeCol=${if (learnedAttachTypeCol >= 0) readColInt(aRow, learnedAttachTypeCol) else -1} " +
+                                        "mime=$mime hasT59=${rowHttpUrls.any { it.contains("/v/t59.2708-21/") }} " +
+                                        "exts=${rowHttpUrls.map { it.substringBefore('?').substringAfterLast('.').take(6) }} " +
                                         "dlCount=${dlUris.size} localSave=true"
                                 )
                                 return true
