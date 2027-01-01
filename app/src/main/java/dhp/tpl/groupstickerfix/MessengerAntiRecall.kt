@@ -1806,10 +1806,12 @@ object MessengerAntiRecall {
         val doc = readTemplateJsonWithBackup(root, PUMP_TEMPLATE_FILE) ?: return null
         val prefBucket = if (isE2ee) "e2ee" else "open"
         val altBucket = if (isE2ee) "open" else "e2ee"
-        val usedBucket: String
-        val entry = doc.optJSONObject(prefBucket)?.also { usedBucket = prefBucket }
-            ?: doc.optJSONObject(altBucket)?.also { usedBucket = altBucket }
-            ?: return null
+        val usedBucket = when {
+            doc.optJSONObject(prefBucket) != null -> prefBucket
+            doc.optJSONObject(altBucket) != null -> altBucket
+            else -> return null
+        }
+        val entry = doc.optJSONObject(usedBucket) ?: return null
         val savedVer = entry.optLong("ver", -1L)
         if (savedVer > 0L && appVersionCode > 0L && savedVer != appVersionCode) {
             pumpTemplateLastRenewMs.remove(usedBucket)
