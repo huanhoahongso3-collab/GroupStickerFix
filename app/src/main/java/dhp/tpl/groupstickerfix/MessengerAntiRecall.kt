@@ -302,6 +302,7 @@ object MessengerAntiRecall {
     private data class DurFieldStep(val field: Field, val listIdx: Int = -1)
     @Volatile private var videoDurFieldPaths: List<List<DurFieldStep>> = emptyList()
     private val videoUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
+    private val photoUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
     private val exoDirLastSig = ConcurrentHashMap<String, String>()
     private val msysVideoProbedKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val photoUpgradeLastCheckMs = ConcurrentHashMap<String, Long>()
@@ -2455,7 +2456,7 @@ object MessengerAntiRecall {
                     val minScore = photoPromotedMinScore[primaryKey] ?: 0
                     val nowMs = System.currentTimeMillis()
                     val shouldRetryUpgrade = stablePhoto && minScore < 2 &&
-                        (nowMs - (photoUpgradeLastCheckMs[primaryKey] ?: 0L)) > 5_000L
+                        (nowMs - (photoUpgradeLastCheckMs[primaryKey] ?: 0L)) > 15_000L
                     if (stablePhoto && !shouldRetryUpgrade) {
                         param.result = cached
                         return
@@ -2468,14 +2469,18 @@ object MessengerAntiRecall {
                         if (isPhotoCached && isAlreadyPromotedPhoto(finalMsg)) {
                             cacheLive(keys, finalMsg)
                             markRecalled(keys, finalMsg, markInstance = true)
+                        } else if (!isPhotoCached) {
+                            markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
                         } else {
                             markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
                         }
                         param.result = finalMsg
-                        XposedBridge.log(
-                            "$TAG: [msgr-ar] recalled(B-cache) ${finalMsg.javaClass.simpleName} k=${keys.firstOrNull()} " +
-                                "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== cached}"
-                        )
+                        if (!shouldRetryUpgrade) {
+                            XposedBridge.log(
+                                "$TAG: [msgr-ar] recalled(B-cache) ${finalMsg.javaClass.simpleName} k=${keys.firstOrNull()} " +
+                                    "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== cached}"
+                            )
+                        }
                         return
                     }
                     XposedBridge.log(
@@ -2490,12 +2495,17 @@ object MessengerAntiRecall {
                         val pendingVid = isPendingLocalVideo(restored)
                         val finalMsg = prepareRecalledMessage(restored, forceClone = true, keys = keys)
                         val isPhotoRestored = photoModel?.msgCls?.isInstance(finalMsg) == true
-                        if (!pendingVid) {
-                            cacheLive(keys, if (isPhotoRestored && isAlreadyPromotedPhoto(finalMsg)) finalMsg else restored)
+                        val photoReady = !isPhotoRestored || isAlreadyPromotedPhoto(finalMsg)
+                        if (!pendingVid && photoReady) {
+                            cacheLive(keys, if (isPhotoRestored) finalMsg else restored)
                         }
                         param.result = finalMsg
                         markRecalled(keys, finalMsg, markInstance = true)
-                        val pendInfo = if (pendingVid) " pendingMp4=true" else ""
+                        val pendInfo = when {
+                            pendingVid -> " pendingMp4=true"
+                            !photoReady -> " pendingPhoto=true"
+                            else -> ""
+                        }
                         XposedBridge.log(
                             "$TAG: [msgr-ar] recalled(B-disk) ${finalMsg.javaClass.simpleName} k=${keys.firstOrNull()} " +
                                 "tomb=$isTombstone e2ee=$isE2eeUnsend cloned=${finalMsg !== restored}$pendInfo"
@@ -4411,10 +4421,10 @@ object MessengerAntiRecall {
             }
         }
 
-        val tamRetryDelaysMs = if (recType == TYPE_VIDEO) {
-            longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L, 15_000L, 20_000L, 30_000L, 30_000L)
-        } else {
-            longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L)
+        val tamRetryDelaysMs = when (recType) {
+            TYPE_VIDEO -> longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L, 15_000L, 20_000L, 30_000L, 30_000L)
+            TYPE_PHOTO -> longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L, 15_000L, 30_000L)
+            else -> longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L)
         }
 
         // Fan out every URI in parallel: msys:// -> fast local pool (deduplicated retries while
@@ -4448,6 +4458,17 @@ object MessengerAntiRecall {
                                             put("file", mirroredName)
                                         }
                                         scheduleMediaFlush()
+                                        if (recType == TYPE_PHOTO || recType == TYPE_STICKER_ASSET) {
+                                            // Immediately invalidate stale prev/unresolved cache across ALL linked keys
+                                            // (including re-keyed tombstones) so the photo swaps in without waiting.
+                                            val linked = photoUriToCacheKeys.remove(uriStr)?.toList().orEmpty()
+                                            val allEvict = if (linked.isEmpty()) keys else (keys + linked).distinct()
+                                            evictLiveCache(allEvict)
+                                            for (ek in allEvict) {
+                                                photoUpgradeLastCheckMs.remove(ek)
+                                                photoPromotedMinScore.remove(ek)
+                                            }
+                                        }
                                         if (attemptIdx > 0) {
                                             val sz = File(mediaDir, mirroredName).length()
                                             XposedBridge.log(
@@ -4548,6 +4569,14 @@ object MessengerAntiRecall {
                                     XposedBridge.log(
                                         "$TAG: [msgr-ar] open-video mirrored k=${keys.firstOrNull()} bytes=${File(mediaDir, mirroredName).length()}"
                                     )
+                                } else if (recType == TYPE_PHOTO || recType == TYPE_STICKER_ASSET) {
+                                    val linked = photoUriToCacheKeys.remove(uriStr)?.toList().orEmpty()
+                                    val allEvict = if (linked.isEmpty()) keys else (keys + linked).distinct()
+                                    evictLiveCache(allEvict)
+                                    for (ek in allEvict) {
+                                        photoUpgradeLastCheckMs.remove(ek)
+                                        photoPromotedMinScore.remove(ek)
+                                    }
                                 }
                             }
                         }
@@ -4772,7 +4801,7 @@ object MessengerAntiRecall {
                     if (text.isNotEmpty() && !isPlaceholderTombstoneText(text)) buildTextMessageFromTombstone(tombstone, text, json) else null
                 }
                 TYPE_PHOTO -> if (sameVersion) {
-                    rebuildPhotoMessage(tombstone, json, remappedPaths) ?: run {
+                    rebuildPhotoMessage(tombstone, json, remappedPaths, keys) ?: run {
                         XposedBridge.log("$TAG: [msgr-ar] restoreFromDiskVault rebuildPhotoMessage failed for ${keys.firstOrNull()}")
                         fallbackText(tombstone, fallbackSummary)
                     }
@@ -5010,7 +5039,12 @@ object MessengerAntiRecall {
         }
     }
 
-    private fun rebuildPhotoMessage(tombstone: Any, json: JSONObject, remappedPaths: Map<String, String>): Any? {
+    private fun rebuildPhotoMessage(
+        tombstone: Any,
+        json: JSONObject,
+        remappedPaths: Map<String, String>,
+        cacheKeys: List<String> = emptyList(),
+    ): Any? {
         val model = photoModel ?: return null
         val bList = photoBuilderListField ?: return null
         val buildM = model.buildMethod ?: return null
@@ -5020,6 +5054,22 @@ object MessengerAntiRecall {
         val items = ArrayList<Any>(arr.length())
         for (i in 0 until arr.length()) {
             unmarshalParcelableBase64(arr.optString(i), PHOTO_CLS, cl)?.let { item ->
+                if (cacheKeys.isNotEmpty()) {
+                    for (f in item.javaClass.declaredFields) {
+                        if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                        val s = runCatching {
+                            f.isAccessible = true
+                            when (val v = f.get(item)) {
+                                is String -> v
+                                is Uri -> v.toString()
+                                else -> null
+                            }
+                        }.getOrNull() ?: continue
+                        if (s.contains(".tam-attachment/") || s.startsWith("https://") || s.startsWith("http://")) {
+                            photoUriToCacheKeys.getOrPut(s) { ConcurrentHashMap.newKeySet() }.addAll(cacheKeys)
+                        }
+                    }
+                }
                 remapMediaUrisOnObject(item, remappedPaths)
                 items.add(item)
             }
