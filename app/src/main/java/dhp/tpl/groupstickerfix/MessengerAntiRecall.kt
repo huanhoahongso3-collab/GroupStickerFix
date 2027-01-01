@@ -2305,6 +2305,7 @@ object MessengerAntiRecall {
 
     private fun pumpThread(threadId: Long) {
         if (threadId <= 0L) return
+        if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)) return
         recentThreadIds[threadId] = System.currentTimeMillis()
         val ctor = threadSourceCtor ?: return
         val addObs = threadSourceAddObserver ?: return
