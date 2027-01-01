@@ -304,7 +304,12 @@ object MessengerAntiRecall {
     private val videoUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
     private val photoUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
     private val pendingPhotoKeys: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val nativeObsProxyMap: MutableMap<Any, Any> = Collections.synchronizedMap(WeakHashMap())
     @Volatile private var lastNativeThreadSourceRef: WeakReference<Any>? = null
+    @Volatile private var lastNativeObsRef: WeakReference<Any>? = null
+    @Volatile private var lastNativeObsMethod: Method? = null
+    @Volatile private var lastNativeObsArgs: Array<Any?>? = null
+    @Volatile private var lastNativeObsOnMain: Boolean = false
     @Volatile private var lastPendingPhotoRefreshMs: Long = 0L
     private val pendingPhotoRefreshQueued = AtomicBoolean(false)
     private val exoDirLastSig = ConcurrentHashMap<String, String>()
@@ -1673,6 +1678,66 @@ object MessengerAntiRecall {
             XposedBridge.log(
                 "$TAG: [msgr-ar] thread source resolved (${srcCls.name}, add=${addObs.name}, rm=${removeObs.name}, fetch=${reqFetch.name})"
             )
+            // Wrap native thread-source observer so when a visible pendingPhoto finishes saving in tam-retry,
+            // we can replay the latest snapshot to the open chat's observer and swap the image in immediately.
+            val obsIfaceLocal = addObs.parameterTypes.firstOrNull()
+            if (obsIfaceLocal != null && obsIfaceLocal.isInterface) {
+                val obsCl = obsIfaceLocal.classLoader
+                if (obsCl != null) {
+                    XposedBridge.hookMethod(
+                        addObs,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (inPumpCtor.get() == true) return
+                                val realObs = param.args?.getOrNull(0) ?: return
+                                if (Proxy.isProxyClass(realObs.javaClass)) return
+                                val wrapped = nativeObsProxyMap[realObs] ?: run {
+                                    val p = Proxy.newProxyInstance(obsCl, arrayOf(obsIfaceLocal)) { proxy, method, mArgs ->
+                                        when {
+                                            method.declaringClass == Any::class.java -> when (method.name) {
+                                                "equals" -> mArgs?.getOrNull(0) === proxy || mArgs?.getOrNull(0) === realObs
+                                                "hashCode" -> System.identityHashCode(realObs)
+                                                "toString" -> realObs.toString()
+                                                else -> runCatching { method.invoke(realObs, *(mArgs ?: emptyArray())) }.getOrNull()
+                                            }
+                                            else -> {
+                                                if (mArgs != null && mArgs.isNotEmpty()) {
+                                                    lastNativeObsRef = WeakReference(realObs)
+                                                    lastNativeObsMethod = method
+                                                    lastNativeObsArgs = mArgs.clone()
+                                                    lastNativeObsOnMain = (Looper.myLooper() == Looper.getMainLooper())
+                                                }
+                                                if (mArgs == null) method.invoke(realObs) else method.invoke(realObs, *mArgs)
+                                            }
+                                        }
+                                    }
+                                    nativeObsProxyMap[realObs] = p
+                                    p
+                                }
+                                lastNativeObsRef = WeakReference(realObs)
+                                param.args[0] = wrapped
+                            }
+                        },
+                    )
+                    XposedBridge.hookMethod(
+                        removeObs,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                val realObs = param.args?.getOrNull(0) ?: return
+                                val wrapped = nativeObsProxyMap.remove(realObs)
+                                if (wrapped != null) {
+                                    param.args[0] = wrapped
+                                }
+                                if (lastNativeObsRef?.get() === realObs) {
+                                    lastNativeObsRef = null
+                                    lastNativeObsMethod = null
+                                    lastNativeObsArgs = null
+                                }
+                            }
+                        },
+                    )
+                }
+            }
             // Also resolve ChildResultSetUtils attachment wrapper via pure DexKit (works on JQLResultSet & CQLResultSetImpl)
             runCatching {
                 val wrap = Resolver.resolve(lp, modulePath, 1, "msgr_ar_cold_attach_v1") { bridge ->
@@ -2476,7 +2541,9 @@ object MessengerAntiRecall {
                             pendingPhotoKeys.removeAll(keys)
                             cacheLive(keys, finalMsg)
                             markRecalled(keys, finalMsg, markInstance = true)
-                        } else if (!isPhotoCached) {
+                        } else if (isPhotoCached) {
+                            registerPhotoUriKeys(finalMsg, keys)
+                            pendingPhotoKeys.addAll(keys)
                             markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
                         } else {
                             markRecalled(keys, finalMsg, markInstance = (finalMsg !== cached))
@@ -2504,7 +2571,12 @@ object MessengerAntiRecall {
                         val isPhotoRestored = photoModel?.msgCls?.isInstance(finalMsg) == true
                         val photoReady = !isPhotoRestored || isAlreadyPromotedPhoto(finalMsg)
                         if (isPhotoRestored) {
-                            if (photoReady) pendingPhotoKeys.removeAll(keys) else pendingPhotoKeys.addAll(keys)
+                            if (photoReady) {
+                                pendingPhotoKeys.removeAll(keys)
+                            } else {
+                                registerPhotoUriKeys(finalMsg, keys)
+                                pendingPhotoKeys.addAll(keys)
+                            }
                         }
                         if (!pendingVid && photoReady) {
                             cacheLive(keys, if (isPhotoRestored) finalMsg else restored)
@@ -2577,16 +2649,39 @@ object MessengerAntiRecall {
         else -> true
     }
 
+    private fun registerPhotoUriKeys(msg: Any, keys: List<String>) {
+        if (keys.isEmpty() || photoModel?.msgCls?.isInstance(msg) != true) return
+        val list = runCatching { photoMsgListField?.get(msg) as? List<*> }.getOrNull() ?: return
+        for (item in list) {
+            if (item == null) continue
+            for (f in item.javaClass.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                val s = runCatching {
+                    f.isAccessible = true
+                    when (val v = f.get(item)) {
+                        is String -> v
+                        is Uri -> v.toString()
+                        else -> null
+                    }
+                }.getOrNull() ?: continue
+                if (s.contains(".tam-attachment/") || s.startsWith("https://") || s.startsWith("http://")) {
+                    photoUriToCacheKeys.getOrPut(s) { ConcurrentHashMap.newKeySet() }.addAll(keys)
+                }
+            }
+        }
+    }
+
     private fun cacheLive(keys: List<String>, msg: Any) {
         if (!isUsableMessageForCache(msg)) return
+        if (photoModel?.msgCls?.isInstance(msg) == true) {
+            registerPhotoUriKeys(msg, keys)
+        }
         for (k in keys) {
             liveCache[k] = msg
         }
     }
 
     private fun requestPendingPhotoRefresh() {
-        val reqFetch = threadSourceRequestFetch ?: return
-        val src = lastNativeThreadSourceRef?.get() ?: return
         if (pendingPhotoKeys.isEmpty()) return
         if (!pendingPhotoRefreshQueued.compareAndSet(false, true)) return
         val now = System.currentTimeMillis()
@@ -2594,9 +2689,31 @@ object MessengerAntiRecall {
         val delayMs = maxOf(450L, 1_000L - elapsed)
         mainHandler.postDelayed({
             pendingPhotoRefreshQueued.set(false)
-            val liveSrc = lastNativeThreadSourceRef?.get() ?: return@postDelayed
             if (pendingPhotoKeys.isEmpty()) return@postDelayed
             lastPendingPhotoRefreshMs = System.currentTimeMillis()
+            val obs = lastNativeObsRef?.get()
+            val obsM = lastNativeObsMethod
+            val obsArgs = lastNativeObsArgs
+            if (obs != null && obsM != null && obsArgs != null) {
+                val replay = {
+                    runCatching {
+                        obsM.invoke(obs, *obsArgs)
+                        XposedBridge.log(
+                            "$TAG: [msgr-ar] photo-refresh replayObs m=${obsM.name} pending=${pendingPhotoKeys.size} main=$lastNativeObsOnMain"
+                        )
+                    }.onFailure { t ->
+                        XposedBridge.log("$TAG: [msgr-ar] photo-refresh replayObs failed: $t")
+                    }
+                }
+                if (lastNativeObsOnMain) {
+                    replay()
+                } else {
+                    ioExecutor.execute(replay)
+                }
+                return@postDelayed
+            }
+            val reqFetch = threadSourceRequestFetch ?: return@postDelayed
+            val liveSrc = lastNativeThreadSourceRef?.get() ?: return@postDelayed
             runCatching {
                 reqFetch.invoke(liveSrc, 0)
                 XposedBridge.log(
@@ -6525,6 +6642,12 @@ object MessengerAntiRecall {
         val recB = isRecalledInstance(sa7B)
         if (recA != recB) return true
         if (sa7A === sa7B && !recA && isRecalledMsg(sa7A)) return true
+        if (sa7A !== sa7B && recA && recB &&
+            photoModel?.msgCls?.isInstance(sa7A) == true &&
+            photoModel?.msgCls?.isInstance(sa7B) == true
+        ) {
+            if (isAlreadyPromotedPhoto(sa7A) != isAlreadyPromotedPhoto(sa7B)) return true
+        }
         return false
     }
 
