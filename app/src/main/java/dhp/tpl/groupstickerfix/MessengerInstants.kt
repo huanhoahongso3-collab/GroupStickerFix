@@ -1711,7 +1711,8 @@ object MessengerInstants {
         if (reason == null) {
             var c: Class<*>? = frag.javaClass
             while (c != null && c != Any::class.java && reason == null) {
-                for (f in runCatching { c.declaredFields }.getOrDefault(emptyArray())) {
+                val cur = c
+                for (f in runCatching { cur.declaredFields }.getOrDefault(emptyArray())) {
                     if (Modifier.isStatic(f.modifiers)) continue
                     if (f.type.name == MEDIA_MSG_ITEM) {
                         val item = runCatching { f.isAccessible = true; f.get(frag) }.getOrNull() ?: continue
@@ -1770,7 +1771,8 @@ object MessengerInstants {
         if (clsName.startsWith("java.") || clsName.startsWith("android.")) return false
         var c: Class<*>? = obj.javaClass
         while (c != null && c != Any::class.java) {
-            for (f in runCatching { c.declaredFields }.getOrDefault(emptyArray())) {
+            val cur = c
+            for (f in runCatching { cur.declaredFields }.getOrDefault(emptyArray())) {
                 if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
                 val tName = f.type.name
                 if (tName == "com.facebook.messaging.model.attachment.EphemeralMediaData" ||
