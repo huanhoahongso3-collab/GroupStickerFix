@@ -203,6 +203,9 @@ object MessengerAntiRecall {
     private const val OPEN_PHOTO_TEMPLATE_FILE = "open_photo_template.json"
     private const val VIDEO_TEMPLATE_FILE = "video_template.json"
     private const val OPEN_VIDEO_TEMPLATE_FILE = "open_video_template.json"
+    private const val STICKER_ASSET_TEMPLATE_FILE = "sticker_asset_template.json"
+    private const val OPEN_STICKER_ASSET_TEMPLATE_FILE = "open_sticker_asset_template.json"
+    private const val ATTACH_TYPE_META_FILE = "attach_type_meta.json"
     private const val CHILD_RESULT_SET_UTILS = "com.facebook.messenger.orca.ChildResultSetUtils"
     private const val CQL_RESULT_SET_IMPL = "com.facebook.msys.mci.CQLResultSetImpl"
     private const val JQL_RESULT_SET_CLS = "com.facebook.msys.mci.JQLResultSet"
@@ -211,6 +214,15 @@ object MessengerAntiRecall {
     private val openPhotoTemplateSaved = AtomicBoolean(false)
     private val videoTemplateSaved = AtomicBoolean(false)
     private val openVideoTemplateSaved = AtomicBoolean(false)
+    private val stickerAssetTemplateSaved = AtomicBoolean(false)
+    private val openStickerAssetTemplateSaved = AtomicBoolean(false)
+    @Volatile private var attachTypeMetaLoaded = false
+    @Volatile private var learnedAttachTypeCol = -1
+    @Volatile private var learnedStickerAssetTypeVal = -1
+    @Volatile private var learnedPhotoTypeVal = -1
+    private val photoIntColVals = ConcurrentHashMap<Int, MutableSet<Int>>()
+    private val stickerAssetIntColVals = ConcurrentHashMap<Int, MutableSet<Int>>()
+    private val attachTypeMetaLock = Any()
     @Volatile private var coldAttachWrapperMethod: Method? = null
     @Volatile private var coldAttachMethod: Method? = null
     @Volatile private var cqlGetCountMethod: Method? = null
@@ -2760,11 +2772,13 @@ object MessengerAntiRecall {
             val bools = ArrayList<String>()
             val longs = ArrayList<String>()
             val strs = ArrayList<String>()
+            val smallIntSnapshot = HashMap<Int, Int>()
             if (cnt > 0) {
                 for (col in 0 until colLimit) {
                     val iv = nIntM?.let { try { it.invoke(attRs, 0, col) as? Int } catch (_: Throwable) { null } }
                         ?: intM?.let { try { it.invoke(attRs, 0, col) as? Int } catch (_: Throwable) { null } }
                     if (iv != null && iv != 0 && ints.size < 40) ints.add("c$col=$iv")
+                    if (iv != null && iv in 1..20) smallIntSnapshot[col] = iv
                     val bv = nBoolM?.let { try { it.invoke(attRs, 0, col) as? Boolean } catch (_: Throwable) { null } }
                         ?: boolM?.let { try { it.invoke(attRs, 0, col) as? Boolean } catch (_: Throwable) { null } }
                     if (bv == true && bools.size < 40) bools.add("c$col")
@@ -2784,6 +2798,9 @@ object MessengerAntiRecall {
                             strs.add("c$col=$sv")
                         }
                     }
+                }
+                resolveAppContext()?.let { ctx ->
+                    recordAndLearnAttachTypeCol(ctx, kind, colLimit, smallIntSnapshot)
                 }
             }
             val msgStrLen = if (kind == "SA") {
@@ -3053,6 +3070,129 @@ object MessengerAntiRecall {
         }
     }
 
+    private fun persistStickerAssetTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
+        val b64 = json.optString("item").takeIf { it.isNotEmpty() } ?: return
+        val raw = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
+        val ascii = raw.replace(0.toByte()).decodeToString()
+        if (ascii.contains("file://")) return
+        val isTam = ascii.contains(".tam-attachment/")
+        val isOpen = !isTam && (ascii.contains("https://") || ascii.contains("http://"))
+        val targetFile: String
+        if (isTam) {
+            if (stickerAssetTemplateSaved.get() || !stickerAssetTemplateSaved.compareAndSet(false, true)) return
+            targetFile = STICKER_ASSET_TEMPLATE_FILE
+        } else if (isOpen) {
+            if (openStickerAssetTemplateSaved.get() || !openStickerAssetTemplateSaved.compareAndSet(false, true)) return
+            targetFile = OPEN_STICKER_ASSET_TEMPLATE_FILE
+        } else {
+            return
+        }
+        val payload = JSONObject().apply {
+            put("ver", appVersionCode)
+            put("item", b64)
+            if (!msgId.isNullOrEmpty()) put("msgId", msgId)
+        }.toString()
+        recordIoExecutor.execute {
+            runCatching {
+                val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
+                val target = File(root, targetFile)
+                val tmp = File(root, "$targetFile.tmp")
+                tmp.writeText(payload, Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                XposedBridge.log("$TAG: [msgr-ar] saved $targetFile (seed)")
+            }
+        }
+    }
+
+    private fun loadAttachTypeMetaIfNeeded(vaultRoot: File) {
+        if (attachTypeMetaLoaded) return
+        synchronized(attachTypeMetaLock) {
+            if (attachTypeMetaLoaded) return
+            attachTypeMetaLoaded = true
+            val f = File(vaultRoot, ATTACH_TYPE_META_FILE)
+            if (!f.isFile) return
+            runCatching {
+                val o = JSONObject(f.readText(Charsets.UTF_8))
+                if (o.optLong("ver", -1L) == appVersionCode) {
+                    val col = o.optInt("col", -1)
+                    val saVal = o.optInt("saVal", -1)
+                    val phVal = o.optInt("phVal", -1)
+                    if (col >= 0 && saVal > 0 && phVal > 0 && saVal != phVal) {
+                        learnedAttachTypeCol = col
+                        learnedStickerAssetTypeVal = saVal
+                        learnedPhotoTypeVal = phVal
+                        XposedBridge.log("$TAG: [msgr-ar] loaded attach-type meta col=$col sa=$saVal ph=$phVal")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun recordAndLearnAttachTypeCol(
+        ctx: Context,
+        kind: String,
+        colLimit: Int,
+        smallIntSnapshot: Map<Int, Int>,
+    ) {
+        val vaultRoot = File(ctx.filesDir, VAULT_DIR)
+        loadAttachTypeMetaIfNeeded(vaultRoot)
+        if (learnedAttachTypeCol >= 0) return
+        val targetMap = when (kind) {
+            "PH" -> photoIntColVals
+            "SA" -> stickerAssetIntColVals
+            else -> return
+        }
+        synchronized(attachTypeMetaLock) {
+            if (learnedAttachTypeCol >= 0) return
+            for (col in 0 until colLimit) {
+                val v = smallIntSnapshot[col] ?: 0
+                val set = targetMap.getOrPut(col) { HashSet() }
+                set.add(v)
+            }
+            if (photoIntColVals.isEmpty() || stickerAssetIntColVals.isEmpty()) return
+            val candidates = ArrayList<Triple<Int, Int, Int>>()
+            for ((col, pSet) in photoIntColVals) {
+                if (pSet.size != 1) continue
+                val pVal = pSet.first()
+                if (pVal <= 0) continue
+                val sSet = stickerAssetIntColVals[col] ?: continue
+                if (sSet.size != 1) continue
+                val sVal = sSet.first()
+                if (sVal <= 0 || sVal == pVal) continue
+                candidates.add(Triple(col, sVal, pVal))
+            }
+            val best = candidates.minByOrNull { (_, sVal, pVal) ->
+                (if (sVal == 1 && pVal == 2) 0 else 1)
+            } ?: return
+            val (col, sVal, pVal) = best
+            learnedAttachTypeCol = col
+            learnedStickerAssetTypeVal = sVal
+            learnedPhotoTypeVal = pVal
+            val payload = JSONObject().apply {
+                put("ver", appVersionCode)
+                put("col", col)
+                put("saVal", sVal)
+                put("phVal", pVal)
+            }.toString()
+            recordIoExecutor.execute {
+                runCatching {
+                    vaultRoot.mkdirs()
+                    val target = File(vaultRoot, ATTACH_TYPE_META_FILE)
+                    val tmp = File(vaultRoot, "$ATTACH_TYPE_META_FILE.tmp")
+                    tmp.writeText(payload, Charsets.UTF_8)
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                    XposedBridge.log("$TAG: [msgr-ar] learned attach-type meta col=$col sa=$sVal ph=$pVal")
+                }
+            }
+        }
+    }
+
     private fun collectTamUrisRecursive(
         obj: Any?,
         out: MutableList<String>,
@@ -3317,6 +3457,21 @@ object MessengerAntiRecall {
         }
 
         val vaultRoot = File(ctx.filesDir, VAULT_DIR)
+        loadAttachTypeMetaIfNeeded(vaultRoot)
+        val nIntM = runCatching {
+            attRs.javaClass.getMethod("getNullableInteger", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        }.getOrNull()
+        val intM = runCatching {
+            attRs.javaClass.getMethod("getInteger", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        }.getOrNull()
+        val readColInt: (Int, Int) -> Int? = { aRow, col ->
+            val ni = nIntM?.let {
+                try { it.invoke(attRs, aRow, col) as? Int } catch (_: Throwable) { null }
+            }
+            if (ni != null) ni else intM?.let {
+                try { it.invoke(attRs, aRow, col) as? Int } catch (_: Throwable) { null }
+            }
+        }
         val loadValidTemplate: (String) -> JSONObject? = { fname ->
             val tf = File(vaultRoot, fname)
             if (tf.isFile) {
@@ -3327,6 +3482,8 @@ object MessengerAntiRecall {
         }
         val tamPhotoTemplate = loadValidTemplate(PHOTO_TEMPLATE_FILE)
         val openPhotoTemplate = loadValidTemplate(OPEN_PHOTO_TEMPLATE_FILE)
+        val tamStickerAssetTemplate = loadValidTemplate(STICKER_ASSET_TEMPLATE_FILE)
+        val openStickerAssetTemplate = loadValidTemplate(OPEN_STICKER_ASSET_TEMPLATE_FILE)
 
         val allUris = LinkedHashSet<String>()
         val itemsArr = JSONArray()
@@ -3661,6 +3818,65 @@ object MessengerAntiRecall {
             }
             allUris.addAll(rowUris)
 
+            val isStickerAsset = !skipNonPhoto && mime?.startsWith("image/") == true &&
+                learnedAttachTypeCol >= 0 && learnedStickerAssetTypeVal > 0 &&
+                readColInt(aRow, learnedAttachTypeCol) == learnedStickerAssetTypeVal
+            if (isStickerAsset) {
+                val saTmpl = if (isOpenPhoto) {
+                    openStickerAssetTemplate ?: tamStickerAssetTemplate
+                } else {
+                    tamStickerAssetTemplate ?: openStickerAssetTemplate
+                }
+                val fallbackPhotoTmpl = if (isOpenPhoto) (openPhotoTemplate ?: tamPhotoTemplate) else tamPhotoTemplate
+                val chosenTmpl = saTmpl ?: fallbackPhotoTmpl
+                val saB64Tmpl = chosenTmpl?.optString("item").orEmpty()
+                val saMsgIdTmpl = chosenTmpl?.optString("msgId").orEmpty()
+                if (saB64Tmpl.isNotEmpty()) {
+                    val photoItem = unmarshalParcelableBase64(saB64Tmpl, PHOTO_CLS, cl)
+                    if (photoItem != null) {
+                        val chosenFull = fullUri ?: thumbUri ?: rowUris.first()
+                        for (f in photoItem.javaClass.declaredFields) {
+                            if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                            runCatching {
+                                f.isAccessible = true
+                                when (val v = f.get(photoItem)) {
+                                    is String -> when {
+                                        v.startsWith("tam-photo:") || v.startsWith("tam-thumbnail:") -> f.set(photoItem, null)
+                                        v.startsWith("msys://") || v.startsWith("file://") || v.startsWith("https://") || v.startsWith("http://") ->
+                                            f.set(photoItem, chosenFull)
+                                        v.startsWith("image/") -> f.set(photoItem, mime ?: "image/webp")
+                                        saMsgIdTmpl.length >= 4 && v == saMsgIdTmpl -> f.set(photoItem, primaryKey)
+                                        v.startsWith("$") && v.length in 32..40 -> f.set(photoItem, java.util.UUID.randomUUID().toString())
+                                    }
+                                    is Uri -> {
+                                        val vs = v.toString()
+                                        if (vs.startsWith("msys://") || vs.startsWith("file://") || vs.startsWith("https://") || vs.startsWith("http://")) {
+                                            f.set(photoItem, Uri.parse(chosenFull))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val b64 = (photoItem as? Parcelable)?.let { marshalParcelableBase64(it) }
+                        if (b64 != null) {
+                            val saJson = JSONObject().apply {
+                                put("ver", appVersionCode)
+                                put("ts", System.currentTimeMillis())
+                                put("type", TYPE_STICKER_ASSET)
+                                put("item", b64)
+                                put("summary", "[Sticker]")
+                            }
+                            archiveSnapshotAsync(ctx, MemorySnapshot(saJson, emptyList(), rowUris.toList()), keys)
+                            XposedBridge.log(
+                                "$TAG: [msgr-ar] cold-start archived STICKER_ASSET k=$primaryKey eq8=$hasAttach " +
+                                    "open=$isOpenPhoto mime=$mime tmpl=${if (saTmpl != null) "sticker" else "photo-fb"} uris=${rowUris.size}"
+                            )
+                            return true
+                        }
+                    }
+                }
+            }
+
             val selectedPhotoTemplate = if (isOpenPhoto) (openPhotoTemplate ?: tamPhotoTemplate) else tamPhotoTemplate
             val templateB64 = selectedPhotoTemplate?.optString("item").orEmpty()
             val templateMsgId = selectedPhotoTemplate?.optString("msgId").orEmpty()
@@ -3754,6 +3970,7 @@ object MessengerAntiRecall {
         when (record.json.optString("type")) {
             TYPE_PHOTO -> persistPhotoTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
             TYPE_VIDEO -> persistVideoTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
+            TYPE_STICKER_ASSET -> persistStickerAssetTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
         }
         archiveSnapshotAsync(ctx, record, keys)
     }
