@@ -302,6 +302,8 @@ object MessengerAntiRecall {
     private val mirroredUriPathCache = ConcurrentHashMap<String, String>()
     private val photoWaitWindowStartMs = object : ThreadLocal<Long>() { override fun initialValue() = 0L }
     private val photoWaitWindowSpentMs = object : ThreadLocal<Long>() { override fun initialValue() = 0L }
+    private val photoDumpedRecalled = AtomicBoolean(false)
+    private val photoDumpedLive = AtomicBoolean(false)
     private val exoDirLastSig = ConcurrentHashMap<String, String>()
     private val msysVideoProbedKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val photoUpgradeLastCheckMs = ConcurrentHashMap<String, Long>()
@@ -2481,6 +2483,16 @@ object MessengerAntiRecall {
                     // Normal message (or Open Chat recalled message rendered natively after isUnsent=false)
                     if (!wasRecalled) {
                         cacheLive(keys, msg)
+                        if (photoModel?.msgCls?.isInstance(msg) == true && photoDumpedLive.compareAndSet(false, true)) {
+                            runCatching {
+                                val first = (photoMsgListField?.get(msg) as? List<*>)?.firstOrNull()
+                                if (first != null) {
+                                    XposedBridge.log(
+                                        "$TAG: [msgr-ar] photo-dump[live] k=${keys.firstOrNull()} cls=${first.javaClass.simpleName} ${formatPhotoItemFields(first)}"
+                                    )
+                                }
+                            }
+                        }
                         logAttachSignatureIfNeeded(msg, msgList, row, keys, cType, cSubType)
                         resolveAppContext()?.let { ctx ->
                             archiveMessageAsync(ctx, msg, keys)
@@ -3037,6 +3049,42 @@ object MessengerAntiRecall {
         }
     }
 
+    private fun formatPhotoItemFields(item: Any): String {
+        val sb = StringBuilder()
+        var c: Class<*>? = item.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers)) continue
+                val valStr = runCatching {
+                    f.isAccessible = true
+                    when (val v = f.get(item)) {
+                        null -> "null"
+                        is String -> when {
+                            v.contains("://") -> "${v.substringBefore("://")}://...${v.takeLast(22)}(len=${v.length})"
+                            v.length > 44 -> "${v.take(24)}...${v.takeLast(12)}(len=${v.length})"
+                            else -> "\"$v\""
+                        }
+                        is Uri -> {
+                            val s = v.toString()
+                            "Uri(${s.substringBefore("://")}://...${s.takeLast(22)})"
+                        }
+                        is Boolean, is Number, is Char -> v.toString()
+                        is Enum<*> -> "Enum(${v.name})"
+                        is Collection<*> -> "Col(n=${v.size})"
+                        is Map<*, *> -> "Map(n=${v.size})"
+                        else -> v.javaClass.simpleName
+                    }
+                }.getOrDefault("err")
+                if (valStr != "null" && valStr != "0" && valStr != "false") {
+                    if (sb.isNotEmpty()) sb.append(" ")
+                    sb.append(f.name).append(':').append(f.type.simpleName).append('=').append(valStr)
+                }
+            }
+            c = c.superclass
+        }
+        return sb.toString()
+    }
+
     private fun promoteThumbnailToFullRes(msg: Any, keys: List<String> = emptyList()) {
         val isPhotoMsg = photoModel?.msgCls?.isInstance(msg) == true
         val isStickerAssetMsg = !isPhotoMsg && stickerAssetModel?.msgCls?.isInstance(msg) == true
@@ -3200,6 +3248,11 @@ object MessengerAntiRecall {
                         keyRw++
                     }
                     applyRealPhotoBoundsIfTemplate(item, preferredStr)
+                    if (isPhotoMsg && idx == 0 && photoDumpedRecalled.compareAndSet(false, true)) {
+                        XposedBridge.log(
+                            "$TAG: [msgr-ar] photo-dump[recalled] k=${keys.firstOrNull()} cls=${item.javaClass.simpleName} ${formatPhotoItemFields(item)}"
+                        )
+                    }
                     cnt
                 } else {
                     // Do not overwrite fullKeyField with thumbKey when unresolved (especially on multi-photo
