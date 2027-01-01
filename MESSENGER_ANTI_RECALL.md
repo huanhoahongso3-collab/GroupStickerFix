@@ -11,6 +11,23 @@ This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/gr
 
 ---
 
+## Module Layout (Post-`v2.6.4-beta5` Modular Split)
+
+All files share `package dhp.tpl.groupstickerfix` using `internal` extension functions on `MessengerAntiRecall` (zero behavior change, 100% pure DexKit):
+
+| File | Lines | Responsibility |
+| --- | ---: | --- |
+| [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) | 977 | Core constants, shared state, `install()`, context hook, `isUnsentHook`, `adapterHook`, live cache, prefix/clone helpers |
+| [ArResolvers.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArResolvers.kt) | 891 | Pure-DexKit resolvers (getters, models, adapter, poison metadata, deleted flags) |
+| [ArBackgroundPump.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBackgroundPump.kt) | 1,124 | Notification hooks, recall alerts, passive headless `MailboxThreadDataSource` pump |
+| [ArColdStart.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArColdStart.kt) | 1,342 | `.bak`-backed template persistence, `attach_type_meta.json` learning, cold-start extractors |
+| [ArPhotoHelper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArPhotoHelper.kt) | 620 | Photo quality scoring, TAM resolution/backfill, `promoteThumbnailToFullRes()` |
+| [ArMp4Helper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArMp4Helper.kt) | 970 | MP4 box parser & `clampPartialMp4()`, `.v3.exo` assembly, duration/DASH helpers |
+| [ArVault.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArVault.kt) | 1,397 | `XMA`/link capture & filtering, snapshots, disk vault, media mirroring, pruning, `rebuild*Message()` |
+| [ArBorderHooks.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBorderHooks.kt) | 1,217 | Recalled borders, corner-radius matching, Litho/DiffUtil/`equals` hooks |
+
+---
+
 ## Supported Recalled Message Types
 
 | Type | Model | E2EE (`e2ee=true`) | Open / Group (`e2ee=false`) | Notes |
