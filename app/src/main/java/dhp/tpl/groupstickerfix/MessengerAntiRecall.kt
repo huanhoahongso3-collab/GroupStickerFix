@@ -2688,11 +2688,11 @@ object MessengerAntiRecall {
             photoModel?.msgCls?.isInstance(msg) == true -> "PH"
             else -> return
         }
-        val samplePhoto: Any? = if (kind == "SA") {
+        val samplePhoto = (if (kind == "SA") {
             runCatching { stickerAssetMsgPhotoField?.get(msg) }.getOrNull()
         } else {
             runCatching { (photoMsgListField?.get(msg) as? List<*>)?.firstOrNull() }.getOrNull()
-        } ?: return
+        }) ?: return
         var mime = "unknown"
         var hasTamKey = false
         var hasTamUri = false
