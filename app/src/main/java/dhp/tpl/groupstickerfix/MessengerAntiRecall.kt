@@ -4293,7 +4293,11 @@ object MessengerAntiRecall {
             }
         }
 
-        val tamRetryDelaysMs = longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L)
+        val tamRetryDelaysMs = if (recType == TYPE_VIDEO) {
+            longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L, 15_000L, 20_000L, 30_000L, 30_000L)
+        } else {
+            longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L)
+        }
 
         // Fan out every URI in parallel: msys:// -> fast local pool (deduplicated retries while
         // screen-off Doze finishes downloading full-res att.* over prev.*), https/http -> HTTP pool.
@@ -5216,12 +5220,33 @@ object MessengerAntiRecall {
         val buildM = model.buildMethod ?: return null
         val cl = model.msgCls.classLoader ?: return null
         val vid = unmarshalParcelableBase64(json.optString("item"), VIDEO_CLS, cl) ?: return null
+        val effectiveRemap = if (remappedPaths.keys.any { it.contains(".tam-attachment/") }) {
+            val ctx = resolveAppContext()
+            if (ctx != null) {
+                val mediaDir = File(File(ctx.filesDir, VAULT_DIR), MEDIA_DIR)
+                val updated = HashMap(remappedPaths)
+                for (k in remappedPaths.keys) {
+                    if (!k.contains(".tam-attachment/")) continue
+                    val prevLen = File(updated[k] ?: "").length()
+                    tryAssembleExoVideoToVault(ctx, mediaDir, k)?.let { (name, isComplete) ->
+                        val f = File(mediaDir, name)
+                        if (f.isFile && f.length() > 0L) {
+                            updated[k] = f.absolutePath
+                            if (f.length() > prevLen) {
+                                XposedBridge.log("$TAG: [msgr-ar] exo-video refresh bytes=${f.length()} prev=$prevLen full=$isComplete")
+                            }
+                        }
+                    }
+                }
+                updated
+            } else remappedPaths
+        } else remappedPaths
         val rwVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
-        val remappedLocalMp4 = remapMediaUrisRecursive(vid, remappedPaths, rwVisited)
+        val remappedLocalMp4 = remapMediaUrisRecursive(vid, effectiveRemap, rwVisited)
         if (remappedLocalMp4) {
             val mpdVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
             stripDashManifestRecursive(vid, mpdVisited)
-            val localMp4Path = remappedPaths.values.firstOrNull { it.lowercase().endsWith(".mp4") && File(it).isFile }
+            val localMp4Path = effectiveRemap.values.firstOrNull { it.lowercase().endsWith(".mp4") && File(it).isFile }
             val realDurMs = localMp4Path?.let { parseMp4DurationMs(File(it)) } ?: 0L
             val durRw = resetStaleVideoDuration(vid, realDurMs)
             if (durRw > 0) {
