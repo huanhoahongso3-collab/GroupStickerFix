@@ -4918,22 +4918,28 @@ object MessengerAntiRecall {
         }.getOrDefault(cleaned)
     }
 
+    private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
     private fun isJunkXmaString(s: String): Boolean {
         if (s.isBlank()) return true
         val t = s.trim()
         if (t.length <= 1) return true
-        if (t == "true" || t == "false" || t == "null") return true
+        if (t == "true" || t == "false" || t == "null" || t == "UNKNOWN" || t == "XMA_MESSAGE") return true
+        if (t.startsWith("xma_")) return true
+        if (t.startsWith("image/") || t.startsWith("video/") || t.startsWith("audio/")) return true
+        if (UUID_REGEX.matches(t)) return true
         if (t.startsWith("ee.mid.") || t.startsWith("mid.$") || t.startsWith("m_")) return true
         if (t.startsWith("msys://") || t.startsWith("msgr_media:") || t.startsWith("content://") || t.startsWith("file://")) return true
         if (t.all { it in '0'..'9' }) return true
-        if (isStaticPlaceholderUrl(t)) return true
+        if (isStaticPlaceholderUrl(t) || isMediaCdnPreviewUrl(t)) return true
         return false
     }
 
     private fun isMediaCdnPreviewUrl(url: String): Boolean {
         val low = url.lowercase()
         return low.contains("scontent") || low.contains("fbcdn.net") || low.contains("cdninstagram.com") ||
-            low.contains("fbsbx.com")
+            low.contains("fbsbx.com") || low.contains("/messaging/lightspeed/media_fallback/") ||
+            low.contains("access_token=")
     }
 
     private fun extractUrlsFromText(text: String): List<String> {
