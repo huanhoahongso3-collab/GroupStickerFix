@@ -1608,10 +1608,12 @@ object MessengerInstants {
     }
 
     private fun captureMp4IfValid(f: File) {
+        if (!ephemeralActive) return
         if (inMp4Check.get() == true) return
         inMp4Check.set(true)
         try {
             if (f.name == "gsf_vo_video.mp4" || f.name == "gsf_instant_pick.bin") return
+            if (f.path.contains("gsf_recalled_vault")) return
             if (!f.exists() || !f.isFile) return
             val len = f.length()
             if (len < 30_000L || len > 150_000_000L) return
