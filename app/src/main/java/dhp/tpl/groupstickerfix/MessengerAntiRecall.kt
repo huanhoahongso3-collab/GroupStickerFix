@@ -3036,13 +3036,19 @@ object MessengerAntiRecall {
         }
     }
 
-    private fun isLikelyAudioCdnUrl(url: String): Boolean {
+    private fun isStaticPlaceholderUrl(url: String): Boolean =
+        url.contains("static.xx.fbcdn.net/rsrc.php/") || url.contains("/rsrc.php/")
+
+    private fun isStrictAudioCdnUrl(url: String): Boolean {
         val low = url.lowercase()
         val path = low.substringBefore('?')
         return path.endsWith(".ogg") || path.endsWith(".m4a") || path.endsWith(".aac") ||
             path.endsWith(".wav") || path.endsWith(".opus") || path.endsWith(".mp3") ||
-            path.contains("audioclip") || low.contains("cdn.fbsbx.com")
+            path.contains("audioclip")
     }
+
+    private fun isLikelyAudioCdnUrl(url: String): Boolean =
+        isStrictAudioCdnUrl(url) || url.lowercase().contains("cdn.fbsbx.com")
 
     private fun extractColdStartStickerFromRow(ctx: Context, msgList: Any, row: Int): Boolean {
         val stkId = runCatching { stickerIdMethod?.invoke(msgList, row) as? Long }.getOrNull() ?: return false
@@ -3298,9 +3304,19 @@ object MessengerAntiRecall {
                         "uuids=${uList.size} matched=${matched.size} chosen=${chosen.size} diag=$diagTokens"
                 )
             }
+            // Some open-chat video rows report a thumbnail MIME (e.g. image/jpeg) alongside a direct .mp4 URL
+            // and a static rsrc.php spinner GIF; classify by URL so videos are never archived as PHOTO.
+            if (!isVideo && rowHttpUrls.any(::isLikelyVideoCdnUrl)) {
+                isVideo = true
+                skipNonPhoto = true
+            } else if (!isVideo && !isAudio && mime?.startsWith("image/") != true && rowHttpUrls.any(::isStrictAudioCdnUrl)) {
+                isAudio = true
+                skipNonPhoto = true
+            }
             val isOpenPhoto = rowUris.isEmpty() && !skipNonPhoto && mime?.startsWith("image/") == true && rowHttpUrls.isNotEmpty()
             if (isOpenPhoto) {
-                val imageUrls = rowHttpUrls.filter(::isLikelyImageCdnUrl).ifEmpty { rowHttpUrls.toList() }
+                val nonPlaceholder = rowHttpUrls.filterNot(::isStaticPlaceholderUrl)
+                val imageUrls = nonPlaceholder.filter(::isLikelyImageCdnUrl).ifEmpty { nonPlaceholder }.ifEmpty { rowHttpUrls.toList() }
                 val chosenFull = imageUrls.firstOrNull { !isOpenThumbUrl(it) } ?: imageUrls.first()
                 val chosenThumb = imageUrls.firstOrNull { it != chosenFull && isOpenThumbUrl(it) }
                     ?: imageUrls.firstOrNull { it != chosenFull }
@@ -3382,8 +3398,9 @@ object MessengerAntiRecall {
                         val scanVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
                         collectTamUrisRecursive(vItem, tmplUris, scanVisited, includeHttp = true)
                         val videoUrl = rowHttpUrls.firstOrNull(::isLikelyVideoCdnUrl) ?: rowHttpUrls.first()
-                        val thumbUrl = rowHttpUrls.firstOrNull { it != videoUrl && isLikelyImageCdnUrl(it) }
-                            ?: rowHttpUrls.firstOrNull { it != videoUrl }
+                        val realThumbs = rowHttpUrls.filter { it != videoUrl && !isStaticPlaceholderUrl(it) }
+                        val thumbUrl = realThumbs.firstOrNull(::isLikelyImageCdnUrl)
+                            ?: realThumbs.firstOrNull()
                             ?: videoUrl
                         if (tmplUris.isNotEmpty()) {
                             val uriMap = HashMap<String, String>()
@@ -3412,8 +3429,12 @@ object MessengerAntiRecall {
                                     put("item", b64)
                                     put("summary", "[Video]")
                                 }
-                                // Keep open-chat video on server (zero .mp4 mirroring); mirror thumbnail image only
-                                val thumbOnly = if (thumbUrl != videoUrl && isLikelyImageCdnUrl(thumbUrl)) listOf(thumbUrl) else emptyList()
+                                // Keep open-chat video on server (zero .mp4 mirroring); mirror real thumbnail image only
+                                val thumbOnly = if (thumbUrl != videoUrl && isLikelyImageCdnUrl(thumbUrl) && !isStaticPlaceholderUrl(thumbUrl)) {
+                                    listOf(thumbUrl)
+                                } else {
+                                    emptyList()
+                                }
                                 archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), thumbOnly), keys)
                                 XposedBridge.log(
                                     "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach open=true " +
