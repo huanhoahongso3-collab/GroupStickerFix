@@ -10,6 +10,21 @@ This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/gr
 
 ---
 
+## Supported Recalled Message Types
+
+| Type | Model | E2EE (`e2ee=true`) | Open / Group (`e2ee=false`) | Notes |
+| --- | --- | --- | --- | --- |
+| **Text** | `TEXT` (`5ne`) | Verified live | Verified live | `[Recalled]` / `[Đã thu hồi]` prefix; standalone emojis kept clean |
+| **Images / Photos** | `PHOTO` (`5na`) | Verified live | Verified live | Full-res local mirroring (`content_type=1` on E2EE, full-res CDN on Open) |
+| **Videos** | `VIDEO` (`5nf`) | Verified live | Verified live | Local save (`50 MB`/file, `150 MB` total); E2EE `.v3.exo` assembly, Open MP4 `mvhd` duration fix |
+| **Voice / Audio** | `AUDIO` (`5nZ`) | Verified live | Verified live | Template-free cold-start capture + `remappedPaths[uriStr]` local remap |
+| **Stickers** | `STICKER` (`5nc`) & `STICKER_ASSET` (`5nd`) | Verified live (`5nd` custom PNG/WebP + `5nc`) | Verified live (`5nc` store/thumbs-up) | Dedicated `sticker_asset_template.json` / `open_sticker_asset_template.json` seeds + `attach_type_meta.json` |
+| **GIFs** | `PHOTO` (`5na`) | Verified live | Warm verified live; cold-start *partial* | Dedicated `gif_template.json` / `open_gif_template.json` seeds; some Open cold-start GIFs with `video/` MIME + `.mp4` + `.webp` still archive as `VIDEO` |
+| **Docs / Files** | `DOC` (`5ng`) | Supported | Supported | Parcelable snapshot restore |
+| **XMA / Links** | `XMA` | Supported | Supported | Text preview fallback |
+
+---
+
 ## 1. End-to-End Architecture
 
 ```text
@@ -301,6 +316,8 @@ Every one of these addresses a real failure mode verified on-device:
 | **Cold-start `AUDIO` / `STICKER` skipped & `https://` audio not remapped on restore** | Added template-free cold-start `AUDIO` (Open + E2EE) and `STICKER` (`stickerIdMethod`) capture, `rf.isFile` skip guard (protects `~125 B` `STICKER` records), and `remappedPaths[uriStr]` lookup in `rebuildAudioMessage()` (verified live). |
 | **Cold-start custom sticker (`STICKER_ASSET` / `5nd`) rendered as static `PHOTO` (`5na`)** | Added self-learning `attach_type_meta.json` (zero hardcoded column indices; learned `col=8, sa=1, ph=2, gif=3`), `sticker_asset_template.json` / `open_sticker_asset_template.json` seeds, `remapMediaUrisOnObject()` in `rebuildStickerAssetMessage()`, and `stickerAssetModel` support in `promoteThumbnailToFullRes()` (verified live on E2EE PNG sticker `66,072 B`). |
 | **Cold-start `GIF` polluting `photo_template.json` or picking static preview** | Added `gif_template.json` / `open_gif_template.json` seeds, `gifVal` learning in `attach_type_meta.json`, `msgr_media:/` rewrite, and `isGifByCol` check before video URL fallback. Verified live on E2EE GIF (`1,119,780 B` & `270,637 B` `.gif`) and warm Open/Group GIF (`242,472 B` animated WebP); *partial*: some cold-start Open/Group GIF rows (`video/` MIME + `cTypeCol=3` + `.mp4` + `.webp`) still archive as `VIDEO`. |
+| **App appearing "offline" (couldn't receive/load/send) until `kill -9` / force stop** | Found `dumpsys activity exit-info` showing `EXCESSIVE CPU USAGE (104.77s / 300s)`. Fixed: (1) throttled `schedulePrune()` to once per 10 min instead of scanning `12,069` `records/` files on every message, (2) always call `HttpURLConnection.disconnect()` in `mirrorUriToVault()` and check deterministic filename before `mediaDir.listFiles()`, (3) filtered `resolveTamMapping()` to `media_platform_tam_uri_local_file_mapping_*.xml` with 10s re-scan cooldown, (4) cut `pumpThread()` TTL `45s→15s` and fetches `7→3`, tore down synthetic `activePumps[tid]` when Messenger opens the thread natively, cleared `perThreadTemplates` on session change, skipped already-archived rows in `archiveFromObserverCallback()`, and removed `pumpRecentThreads()` from `Activity.onResume`, (5) short-circuited `logAttachSignatureIfNeeded()` in O(1) once `attach_type_meta.json` is complete. |
+| **Outdated "open E2EE & group chat to activate" toast on every cold start** | `hasPersistedPumpTemplate()` now suppresses the cold-start toast and notification whenever `pump_template.json` matches the current `appVersionCode`. On a brand-new install, shows `"Anti-Recall active — open 1 chat once after fresh install"`. |
 | **Deterministic live-recall UI diffing** | All 4 diff hooks (`OnCheckIsSameContent`, `isEquivalentProps`, `DiffUtil.Callback.areContentsTheSame`, `baseMsg.equals`) delegate to `shouldForceRerenderPair(a, b)` using identity-only `recalledMsgInstances` (never key-based flags). |
 
 ---

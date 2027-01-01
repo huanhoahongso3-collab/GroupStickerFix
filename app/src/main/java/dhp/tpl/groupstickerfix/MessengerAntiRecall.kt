@@ -166,6 +166,9 @@ object MessengerAntiRecall {
     }
     private val contextHookInstalled = AtomicBoolean(false)
     private val pruneScheduled = AtomicBoolean(false)
+    private const val PRUNE_INTERVAL_MS = 10L * 60L * 1000L
+    private val lastPruneMs = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+    @Volatile private var lastTamPrefScanMs = 0L
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val inPumpCtor = object : ThreadLocal<Boolean>() {
@@ -183,7 +186,7 @@ object MessengerAntiRecall {
 
     // Headless MailboxThreadDataSource pump state (archives messages even while chat is closed)
     private const val PUMP_DEBOUNCE_MS = 3_000L
-    private const val PUMP_TTL_SECONDS = 45L
+    private const val PUMP_TTL_SECONDS = 15L
     private const val MAX_CONCURRENT_PUMPS = 8
 
     @Volatile private var threadSourceCtor: Constructor<*>? = null
@@ -509,13 +512,14 @@ object MessengerAntiRecall {
                         if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL) && threadSourceTemplateArgs == null && coldStartTipShown.compareAndSet(false, true)) {
                             mainHandler.postDelayed({
                                 if (threadSourceTemplateArgs != null) return@postDelayed
+                                val ctx = resolveAppContext() ?: act
+                                if (hasPersistedPumpTemplate(ctx)) return@postDelayed
                                 runCatching {
-                                    val ctx = resolveAppContext() ?: act
                                     val vi = Strings.isVietnamese(ctx)
                                     val tip = Strings.pick(
                                         vi,
-                                        "Anti-Recall: open an E2EE (DM) & group chat to activate",
-                                        "Chống thu hồi: mở 1 chat mã hoá & 1 nhóm để kích hoạt",
+                                        "Anti-Recall active — open 1 chat once after fresh install",
+                                        "Chống thu hồi đã bật — mở 1 chat 1 lần sau khi cài mới",
                                     )
                                     android.widget.Toast.makeText(
                                         ctx,
@@ -544,8 +548,8 @@ object MessengerAntiRecall {
                                             .setContentText(
                                                 Strings.pick(
                                                     vi,
-                                                    "Open an E2EE (DM) & group chat to activate",
-                                                    "Mở 1 chat mã hoá & 1 nhóm để kích hoạt",
+                                                    "Open 1 chat once after fresh install",
+                                                    "Mở 1 chat 1 lần sau khi cài mới",
                                                 )
                                             )
                                             .setAutoCancel(true)
@@ -553,9 +557,6 @@ object MessengerAntiRecall {
                                     }
                                 }
                             }, 1_200L)
-                        }
-                        if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL) && hasValidatedNetwork(act)) {
-                            pumpRecentThreads()
                         }
                     }
                 },
@@ -1618,12 +1619,22 @@ object MessengerAntiRecall {
                         if (inPumpCtor.get() == true) return
                         val args = param.args ?: return
                         if (args.size == 9 && args[0] != null && args[1] != null && args[2] != null && args[3] != null) {
+                            val prevSession = lastFbUserSession
+                            if (prevSession != null && prevSession !== args[0]) {
+                                perThreadTemplates.clear()
+                                threadSourceTemplateE2ee = null
+                                threadSourceTemplateOpen = null
+                            }
                             lastFbUserSession = args[0]
                             val wasNull = threadSourceTemplateArgs == null
                             val cloned = args.clone()
                             threadSourceTemplateArgs = cloned
                             val tid = extractMsysThreadIdFromConfig(args[2])
                             if (tid != null && tid > 0L) {
+                                // Tear down any synthetic headless pump on this thread once Messenger opens it natively
+                                activePumps.remove(tid)?.let { (oldSrc, oldObs) ->
+                                    runCatching { removeObs.invoke(oldSrc, oldObs) }
+                                }
                                 findFieldByTypeName(args[1]!!, THREAD_KEY)?.let { lastThreadKeyById[tid] = it }
                                 perThreadTemplates[tid] = cloned
                                 if (tid < E2EE_THREAD_ID_CUTOFF) {
@@ -1723,6 +1734,17 @@ object MessengerAntiRecall {
             }
         }
     }
+
+    private fun hasPersistedPumpTemplate(ctx: Context): Boolean = runCatching {
+        val f = File(File(ctx.filesDir, VAULT_DIR), PUMP_TEMPLATE_FILE)
+        if (!f.isFile) return@runCatching false
+        val doc = JSONObject(f.readText(Charsets.UTF_8))
+        val verOk: (String) -> Boolean = { key ->
+            val o = doc.optJSONObject(key)
+            o != null && o.optLong("ver", -1L) == appVersionCode && o.optString("cfgClass").isNotEmpty()
+        }
+        verOk("e2ee") || verOk("open")
+    }.getOrDefault(false)
 
     private fun buildColdStartTemplateArgs(ctx: Context, ctor: Constructor<*>, threadId: Long, isE2ee: Boolean): Array<Any?>? {
         val session = lastFbUserSession ?: return null
@@ -2027,6 +2049,8 @@ object MessengerAntiRecall {
             for (row in rows) {
                 runCatching {
                     if (isRowRecalledOrDeleted(row)) return@runCatching
+                    val rowKeys = extractRowKeys(msgList, row, msg = null)
+                    if (rowKeys.isNotEmpty() && rowKeys.any { vaultKeyTypes.containsKey(hashKey(it)) }) return@runCatching
                     callArgs[7] = row
                     adapterM.invoke(null, *callArgs)
                     adapted++
@@ -2248,9 +2272,6 @@ object MessengerAntiRecall {
                 val existing = activePumps[threadId]
                 if (existing != null) {
                     reqFetch.invoke(existing.first, 0)
-                    mainHandler.postDelayed({ if (activePumps[threadId]?.first === existing.first) runCatching { reqFetch.invoke(existing.first, 0) } }, 150L)
-                    mainHandler.postDelayed({ if (activePumps[threadId]?.first === existing.first) runCatching { reqFetch.invoke(existing.first, 0) } }, 400L)
-                    mainHandler.postDelayed({ if (activePumps[threadId]?.first === existing.first) runCatching { reqFetch.invoke(existing.first, 0) } }, 900L)
                     return@runCatching
                 }
                 val args = tmpl.clone()
@@ -2314,12 +2335,8 @@ object MessengerAntiRecall {
                 addObs.invoke(src, noOpObserver)
                 activePumps[threadId] = src to noOpObserver
                 reqFetch.invoke(src, 0)
-                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 150L)
-                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 400L)
-                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 900L)
-                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 1_500L)
-                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 2_200L)
-                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 3_500L)
+                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 600L)
+                mainHandler.postDelayed({ if (!tornDown.get()) runCatching { reqFetch.invoke(src, 0) } }, 1_800L)
                 XposedBridge.log(
                     "$TAG: [msgr-ar] pumped thread $threadId " +
                         "(e2ee=$isE2ee perThread=${perThreadTemplates.containsKey(threadId)} " +
@@ -2699,6 +2716,10 @@ object MessengerAntiRecall {
         cType: Int?,
         cSubType: Int?,
     ) {
+        if (!attachTypeMetaLoaded) {
+            resolveAppContext()?.let { ctx -> loadAttachTypeMetaIfNeeded(File(ctx.filesDir, VAULT_DIR)) }
+        }
+        if (learnedAttachTypeCol >= 0 && learnedGifTypeVal > 0) return
         if (loggedAttachSigs.size >= 32) return
         val kind = when {
             stickerAssetModel?.msgCls?.isInstance(msg) == true -> "SA"
@@ -4653,8 +4674,13 @@ object MessengerAntiRecall {
                 return TamMapping(prefName, lookupKey, upgradePrevToAttPath(path))
             }
         }
+        val now = System.currentTimeMillis()
+        if (cachedTamPrefName != null && now - lastTamPrefScanMs < 10_000L) return null
+        lastTamPrefScanMs = now
         val prefsDir = File(ctx.applicationInfo.dataDir, "shared_prefs")
-        val xmlFiles = prefsDir.listFiles { f -> f.isFile && f.name.endsWith(".xml") } ?: return null
+        val xmlFiles = prefsDir.listFiles { f ->
+            f.isFile && f.name.startsWith("media_platform_tam_uri_local_file_mapping_") && f.name.endsWith(".xml")
+        } ?: return null
         for (xml in xmlFiles) {
             val prefName = xml.name.removeSuffix(".xml")
             val path = runCatching {
@@ -5341,24 +5367,24 @@ object MessengerAntiRecall {
     }
 
     private fun mirrorUriToVault(ctx: Context, mediaDir: File, uriStr: String): String? {
+        var httpConn: HttpURLConnection? = null
         return runCatching {
             val hash = hashKey(uriStr).take(24)
-            mediaDir.listFiles()?.firstOrNull { it.name.startsWith("${hash}_") && it.length() > 0L }?.let {
-                return@runCatching it.name
-            }
             val safeTail = uriStr.substringAfterLast('/').substringBefore('?')
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(40).ifEmpty { "bin" }
             val dstName = "${hash}_$safeTail"
             val dst = File(mediaDir, dstName)
+            if (dst.isFile && dst.length() > 0L) return@runCatching dstName
             val tmp = File(mediaDir, "$dstName.tmp")
             var total = 0L
             val buf = ByteArray(16 * 1024)
             val input = if (uriStr.startsWith("https://") || uriStr.startsWith("http://")) {
                 val conn = (URL(uriStr).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
+                    connectTimeout = 10_000
+                    readTimeout = 20_000
                     instanceFollowRedirects = true
                 }
+                httpConn = conn
                 if (conn.responseCode !in 200..299) return@runCatching null
                 conn.inputStream
             } else {
@@ -5382,6 +5408,8 @@ object MessengerAntiRecall {
                 tmp.delete()
                 null
             }
+        }.also {
+            runCatching { httpConn?.disconnect() }
         }.getOrNull()
     }
 
@@ -5437,7 +5465,10 @@ object MessengerAntiRecall {
     }
 
     private fun schedulePrune(root: File) {
+        val now = System.currentTimeMillis()
+        if (now - lastPruneMs.get() < PRUNE_INTERVAL_MS) return
         if (!pruneScheduled.compareAndSet(false, true)) return
+        lastPruneMs.set(now)
         try {
             val recDir = File(root, RECORDS_DIR)
             val records = recDir.listFiles()?.sortedBy { it.lastModified() }.orEmpty()
