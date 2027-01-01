@@ -2024,6 +2024,10 @@ object MessengerAntiRecall {
                 for (row in rows) {
                     try {
                         if (isRowRecalledOrDeleted(row)) continue
+                        if (extractColdStartStickerFromRow(ctx, msgList, row)) {
+                            coldPhotos++
+                            continue
+                        }
                         if (extractColdStartPhotosFromRow(ctx, msgList, row)) {
                             coldPhotos++
                         }
@@ -3032,6 +3036,48 @@ object MessengerAntiRecall {
         }
     }
 
+    private fun isLikelyAudioCdnUrl(url: String): Boolean {
+        val low = url.lowercase()
+        val path = low.substringBefore('?')
+        return path.endsWith(".ogg") || path.endsWith(".m4a") || path.endsWith(".aac") ||
+            path.endsWith(".wav") || path.endsWith(".opus") || path.endsWith(".mp3") ||
+            path.contains("audioclip") || low.contains("cdn.fbsbx.com")
+    }
+
+    private fun extractColdStartStickerFromRow(ctx: Context, msgList: Any, row: Int): Boolean {
+        val stkId = runCatching { stickerIdMethod?.invoke(msgList, row) as? Long }.getOrNull() ?: return false
+        if (stkId <= 0L) return false
+        val keys = extractRowKeys(msgList, row, msg = null)
+        if (keys.isEmpty()) return false
+        val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+        for (k in keys) {
+            val h = hashKey(k)
+            val ct = vaultKeyTypes[h]
+            if (ct != null && ct in RICHER_RECORD_TYPES) return false
+            val rf = File(recDir, "$h.json")
+            if (rf.isFile) {
+                val existingType = runCatching { JSONObject(rf.readText(Charsets.UTF_8)).optString("type") }.getOrDefault("")
+                if (existingType.isNotEmpty()) vaultKeyTypes[h] = existingType
+                if (existingType in RICHER_RECORD_TYPES) return false
+            }
+        }
+        val strs = JSONArray().apply {
+            put(JSONObject.NULL)
+            put(stkId.toString())
+            put(JSONObject.NULL)
+        }
+        val sJson = JSONObject().apply {
+            put("ver", appVersionCode)
+            put("ts", System.currentTimeMillis())
+            put("type", TYPE_STICKER)
+            put("strs", strs)
+            put("summary", "[Sticker]")
+        }
+        archiveSnapshotAsync(ctx, MemorySnapshot(sJson, emptyList(), emptyList()), keys)
+        XposedBridge.log("$TAG: [msgr-ar] cold-start archived STICKER k=${keys.first()} sid=$stkId")
+        return true
+    }
+
     private fun ByteArray.replace(target: Byte): ByteArray {
         val out = ByteArray(size)
         var j = 0
@@ -3161,6 +3207,7 @@ object MessengerAntiRecall {
             val rowUuids = LinkedHashSet<String>()
             val rowPks = LinkedHashSet<Long>()
             var isVideo = false
+            var isAudio = false
             var skipNonPhoto = false
 
             for (col in 0 until colLimit) {
@@ -3183,6 +3230,7 @@ object MessengerAntiRecall {
                 } ?: continue
                 if (s.startsWith("video/") || s.startsWith("audio/")) {
                     if (s.startsWith("video/")) isVideo = true
+                    if (s.startsWith("audio/")) isAudio = true
                     skipNonPhoto = true
                     if (diagTokens.size < 16) diagTokens.add("c$col:$s")
                 } else if (s.startsWith("image/") && mime == null) {
@@ -3339,7 +3387,9 @@ object MessengerAntiRecall {
                             ?: videoUrl
                         if (tmplUris.isNotEmpty()) {
                             val uriMap = HashMap<String, String>()
-                            val tmplVideo = tmplUris.firstOrNull(::isLikelyVideoCdnUrl) ?: tmplUris[0]
+                            // On E2EE video_template fallback, parcel slot 0 is thumbnailUri and slot 1 is videoSources.uri
+                            // (matching Messenger's real open VideoAttachment parcel layout [thumb, video, thumb, video]).
+                            val tmplVideo = tmplUris.firstOrNull(::isLikelyVideoCdnUrl) ?: tmplUris.getOrElse(1) { tmplUris[0] }
                             val tmplThumb = tmplUris.firstOrNull { it != tmplVideo }
                             uriMap[tmplVideo] = videoUrl
                             if (tmplThumb != null) uriMap[tmplThumb] = thumbUrl
@@ -3367,7 +3417,10 @@ object MessengerAntiRecall {
                                 archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), thumbOnly), keys)
                                 XposedBridge.log(
                                     "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach open=true " +
-                                        "urls=${rowHttpUrls.size} thumbDiff=${thumbUrl != videoUrl} thumbMirrored=${thumbOnly.isNotEmpty()} (server-only)"
+                                        "urls=${rowHttpUrls.size} vSlot=${tmplUris.indexOf(tmplVideo)} tSlot=${if (tmplThumb != null) tmplUris.indexOf(tmplThumb) else -1} " +
+                                        "vExt=${videoUrl.substringBefore('?').substringAfterLast('.').take(6)} " +
+                                        "tExt=${thumbUrl.substringBefore('?').substringAfterLast('.').take(6)} " +
+                                        "thumbMirrored=${thumbOnly.isNotEmpty()} (server-only)"
                                 )
                                 return true
                             }
@@ -3379,6 +3432,53 @@ object MessengerAntiRecall {
                     )
                 }
                 continue
+            }
+            if (isAudio) {
+                if (rowPks.isNotEmpty() && rowUuids.isNotEmpty()) {
+                    val candidates = LinkedHashSet<String>()
+                    for (pk in rowPks) {
+                        for (u in rowUuids) {
+                            candidates.add("msys://com.facebook.orca.tam-attachment/$pk/$u?content_type=1&is_decouple_tam=true")
+                        }
+                    }
+                    val matched = candidates.filter { resolveTamMapping(ctx, it) != null }
+                    val chosen = matched.firstOrNull() ?: candidates.first()
+                    val aJson = JSONObject().apply {
+                        put("ver", appVersionCode)
+                        put("ts", System.currentTimeMillis())
+                        put("type", TYPE_AUDIO)
+                        put("uri", chosen)
+                        put("dur", 0L)
+                        put("summary", "[Voice message]")
+                    }
+                    val dlList = if (matched.isNotEmpty()) matched else candidates.take(4)
+                    archiveSnapshotAsync(ctx, MemorySnapshot(aJson, emptyList(), dlList), keys)
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] cold-start archived AUDIO k=$primaryKey eq8=$hasAttach pk=${rowPks.first()} " +
+                            "matched=${matched.size} uris=${dlList.size}"
+                    )
+                    return true
+                } else if (rowHttpUrls.isNotEmpty()) {
+                    val audioUrl = rowHttpUrls.firstOrNull(::isLikelyAudioCdnUrl) ?: rowHttpUrls.first()
+                    val aJson = JSONObject().apply {
+                        put("ver", appVersionCode)
+                        put("ts", System.currentTimeMillis())
+                        put("type", TYPE_AUDIO)
+                        put("uri", audioUrl)
+                        put("dur", 0L)
+                        put("summary", "[Voice message]")
+                    }
+                    archiveSnapshotAsync(ctx, MemorySnapshot(aJson, emptyList(), listOf(audioUrl)), keys)
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] cold-start archived AUDIO k=$primaryKey eq8=$hasAttach open=true urls=${rowHttpUrls.size}"
+                    )
+                    return true
+                } else {
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] cold-start audio skip k=$primaryKey eq8=$hasAttach pks=${rowPks.size} uuids=${rowUuids.size} diag=$diagTokens"
+                    )
+                    continue
+                }
             }
             if (rowUris.isEmpty() || (skipNonPhoto && mime == null)) {
                 XposedBridge.log(
@@ -4191,7 +4291,9 @@ object MessengerAntiRecall {
         val cl = model.msgCls.classLoader ?: return null
         var uriStr = json.optString("uri")
         if (uriStr.isEmpty()) return null
-        extractLocalFilePath(uriStr)?.let { origPath ->
+        remappedPaths[uriStr]?.let { mirrored ->
+            uriStr = Uri.fromFile(File(mirrored)).toString()
+        } ?: extractLocalFilePath(uriStr)?.let { origPath ->
             remappedPaths[origPath]?.let { mirrored ->
                 uriStr = Uri.fromFile(File(mirrored)).toString()
             }
