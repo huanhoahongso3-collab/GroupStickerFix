@@ -292,7 +292,7 @@ object MessengerAntiRecall {
     internal val photoDumpedRecalled = AtomicBoolean(false)
     internal val photoDumpedLive = AtomicBoolean(false)
     internal val exoDirLastSig = ConcurrentHashMap<String, String>()
-    internal val msysVideoProbedKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    internal val activeExoRefreshKeys = ConcurrentHashMap.newKeySet<String>()
     internal val photoUpgradeLastCheckMs = ConcurrentHashMap<String, Long>()
     internal val photoPromotedMinScore = ConcurrentHashMap<String, Int>()
 

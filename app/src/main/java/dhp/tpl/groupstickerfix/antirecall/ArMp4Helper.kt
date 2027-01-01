@@ -455,21 +455,7 @@ internal fun MessengerAntiRecall.clampPartialMp4(rawFile: File, playFile: File):
     }.getOrDefault(false)
 }
 
-internal fun MessengerAntiRecall.probeMsysVideoStreamOnce(ctx: Context, uriStr: String, key: String?) {
-    runCatching {
-        val res = ctx.contentResolver.openInputStream(Uri.parse(uriStr))?.use { ins ->
-            val buf = ByteArray(32)
-            val n = ins.read(buf)
-            val hasFtyp = n >= 8 && String(buf, 4, 4, Charsets.ISO_8859_1) == "ftyp"
-            "ok n=$n avail=${runCatching { ins.available() }.getOrDefault(-1)} ftyp=$hasFtyp"
-        } ?: "null"
-        XposedBridge.log("$TAG: [msgr-ar] msys-vid-probe k=$key -> $res")
-    }.onFailure { t ->
-        XposedBridge.log("$TAG: [msgr-ar] msys-vid-probe k=$key err=${t.javaClass.simpleName}:${t.message?.take(60)}")
-    }
-}
-
-internal fun MessengerAntiRecall.tryAssembleExoVideoToVault(ctx: Context, mediaDir: File, uriStr: String): Pair<String, Boolean>? {
+internal fun MessengerAntiRecall.findExoChunkDir(ctx: Context, uriStr: String): File? {
     if (!uriStr.contains(".tam-attachment/")) return null
     val pathPart = uriStr.substringAfter(".tam-attachment/").substringBefore('?')
     val parts = pathPart.split('/')
@@ -478,15 +464,25 @@ internal fun MessengerAntiRecall.tryAssembleExoVideoToVault(ctx: Context, mediaD
     val sanitized = videoUuid.uppercase().replace(Regex("[A-Z]"), "_")
     val acRoot = File(ctx.filesDir, "bankAndEcho/media_bank/AdvancedCrypto")
     val userDirs = acRoot.listFiles { f -> f.isDirectory } ?: return null
-    var exoDir: File? = null
     for (ud in userDirs) {
         val cand = File(File(ud, "persistent"), sanitized)
-        if (cand.isDirectory) {
-            exoDir = cand
-            break
-        }
+        if (cand.isDirectory) return cand
     }
-    val dir = exoDir ?: return null
+    return null
+}
+
+internal fun MessengerAntiRecall.latestExoChunkAgeMs(ctx: Context, uriStr: String): Long? {
+    val dir = findExoChunkDir(ctx, uriStr) ?: return null
+    var newest = dir.lastModified()
+    for (f in dir.listFiles { c -> c.isFile && c.name.endsWith(".v3.exo") && c.length() > 0L } ?: emptyArray()) {
+        val mt = f.lastModified()
+        if (mt > newest) newest = mt
+    }
+    return if (newest > 0L) (System.currentTimeMillis() - newest).coerceAtLeast(0L) else null
+}
+
+internal fun MessengerAntiRecall.tryAssembleExoVideoToVault(ctx: Context, mediaDir: File, uriStr: String): Pair<String, Boolean>? {
+    val dir = findExoChunkDir(ctx, uriStr) ?: return null
     // Deduplicate chunks sharing the same start offset, preferring the largest non-empty file.
     val byOffset = java.util.TreeMap<Long, File>()
     for (f in dir.listFiles { c -> c.isFile && c.name.endsWith(".v3.exo") && c.length() > 0L } ?: return null) {

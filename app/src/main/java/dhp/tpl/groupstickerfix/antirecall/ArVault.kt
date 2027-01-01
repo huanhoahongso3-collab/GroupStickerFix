@@ -243,9 +243,6 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                             }
                         }
                         if (recType == TYPE_VIDEO && !gotFull && uriStr.contains(".tam-attachment/")) {
-                            if (attemptIdx == 0 && msysVideoProbedKeys.add(uriStr)) {
-                                probeMsysVideoStreamOnce(ctx, uriStr, keys.firstOrNull())
-                            }
                             val prevName = mediaConcurrent[uriStr]
                             val prevLen = if (prevName != null) File(mediaDir, prevName).length() else 0L
                             val exoRes = tryAssembleExoVideoToVault(ctx, mediaDir, uriStr)
@@ -275,8 +272,18 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                     } catch (_: Throwable) {
                     } finally {
                         if (attemptIdx == 0) onItemDone()
-                        if (!gotFull && attemptIdx < tamRetryDelaysMs.size) {
-                            val delay = tamRetryDelaysMs[attemptIdx]
+                        val videoTailDelays = if (recType == TYPE_VIDEO && uriStr.contains(".tam-attachment/")) {
+                            longArrayOf(15_000L, 20_000L, 25_000L)
+                        } else {
+                            longArrayOf()
+                        }
+                        val totalRetries = tamRetryDelaysMs.size + videoTailDelays.size
+                        if (!gotFull && attemptIdx < totalRetries) {
+                            val delay = if (attemptIdx < tamRetryDelaysMs.size) {
+                                tamRetryDelaysMs[attemptIdx]
+                            } else {
+                                videoTailDelays[attemptIdx - tamRetryDelaysMs.size]
+                            }
                             acquireBriefWakeLockIfScreenOff(delay + 5_000L)
                             scheduledNext = runCatching {
                                 pumpExecutor.schedule(
@@ -1028,14 +1035,45 @@ internal fun MessengerAntiRecall.rebuildVideoMessage(
                 if (!k.contains(".tam-attachment/")) continue
                 val prevFile = File(updated[k] ?: "")
                 val prevLen = prevFile.length()
-                tryAssembleExoVideoToVault(ctx, mediaDir, k)?.let { (name, isComplete) ->
-                    val f = File(mediaDir, name)
-                    if (f.isFile && f.length() > 0L) {
-                        updated[k] = f.absolutePath
-                        if (f.length() > prevLen || (name.endsWith("_play.mp4") && !prevFile.name.endsWith("_play.mp4"))) {
-                            XposedBridge.log("$TAG: [msgr-ar] exo-video refresh name=$name bytes=${f.length()} prev=$prevLen full=$isComplete")
+                val prevWasPlay = prevFile.name.endsWith("_play.mp4")
+                val exoRes = tryAssembleExoVideoToVault(ctx, mediaDir, k) ?: continue
+                val (name, isComplete) = exoRes
+                val f = File(mediaDir, name)
+                if (!f.isFile || f.length() <= 0L) continue
+                if (!isComplete) {
+                    // Keep msys:// live while ExoPlayer is actively buffering chunks so we don't
+                    // lock a growing video to a truncated 500 KB / 2 MiB copy mid-stream.
+                    val ageMs = latestExoChunkAgeMs(ctx, k)
+                    val activeWindowMs = 20_000L
+                    if (ageMs != null && ageMs < activeWindowMs) {
+                        updated.remove(k)
+                        if (activeExoRefreshKeys.add(k)) {
+                            val waitMs = (activeWindowMs - ageMs + 1_000L).coerceIn(2_000L, activeWindowMs)
+                            pumpExecutor.schedule({
+                                ioExecutor.execute {
+                                    try {
+                                        val next = tryAssembleExoVideoToVault(ctx, mediaDir, k)
+                                        if (next != null) {
+                                            val nf = File(mediaDir, next.first)
+                                            if (next.second || nf.length() > f.length() || (latestExoChunkAgeMs(ctx, k) ?: activeWindowMs) >= activeWindowMs) {
+                                                videoUriToCacheKeys.remove(k)?.let { linked ->
+                                                    evictLiveCache(linked.toList())
+                                                }
+                                                evictLiveCache(cacheKeys)
+                                            }
+                                        }
+                                    } finally {
+                                        activeExoRefreshKeys.remove(k)
+                                    }
+                                }
+                            }, waitMs, TimeUnit.MILLISECONDS)
                         }
+                        continue
                     }
+                }
+                updated[k] = f.absolutePath
+                if (f.length() > prevLen || (isComplete && prevWasPlay)) {
+                    XposedBridge.log("$TAG: [msgr-ar] exo-video refresh name=$name bytes=${f.length()} prev=$prevLen full=$isComplete")
                 }
             }
             updated

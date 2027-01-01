@@ -1609,6 +1609,7 @@ object MessengerInstants {
 
     private fun captureMp4IfValid(f: File) {
         if (!ephemeralActive) return
+        if (Thread.currentThread().name.startsWith("gsf-")) return
         if (inMp4Check.get() == true) return
         inMp4Check.set(true)
         try {
