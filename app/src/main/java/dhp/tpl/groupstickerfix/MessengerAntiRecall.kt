@@ -4542,12 +4542,14 @@ object MessengerAntiRecall {
                                 f.setLong(obj, newDurMs)
                                 count++
                             }
+                            Unit
                         }
                         f.type == Int::class.javaPrimitiveType -> {
                             if (oldDurMs in 500L..3_600_000L && f.getInt(obj).toLong() == oldDurMs) {
                                 f.setInt(obj, newDurMs.toInt())
                                 count++
                             }
+                            Unit
                         }
                         !f.type.isPrimitive -> {
                             val v = f.get(obj)
@@ -4563,8 +4565,10 @@ object MessengerAntiRecall {
                                 v != null && v !is String && v !is Uri -> {
                                     count += replaceVideoDurationRecursive(v, oldDurMs, newDurMs, visited, depth + 1)
                                 }
+                                else -> Unit
                             }
                         }
+                        else -> Unit
                     }
                 }
             }
