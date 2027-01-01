@@ -3691,9 +3691,13 @@ object MessengerAntiRecall {
                         "uuids=${uList.size} matched=${matched.size} chosen=${chosen.size} diag=$diagTokens"
                 )
             }
+            val attTypeVal = if (learnedAttachTypeCol >= 0) readColInt(aRow, learnedAttachTypeCol) else null
+            val isStickerByCol = attTypeVal != null && learnedStickerAssetTypeVal > 0 && attTypeVal == learnedStickerAssetTypeVal
+            val isGifByCol = attTypeVal != null && learnedGifTypeVal > 0 && attTypeVal == learnedGifTypeVal
             // Some open-chat video rows report a thumbnail MIME (e.g. image/jpeg) alongside a direct .mp4 URL
-            // and a static rsrc.php spinner GIF; classify by URL so videos are never archived as PHOTO.
-            if (!isVideo && rowHttpUrls.any(::isLikelyVideoCdnUrl)) {
+            // and a static rsrc.php spinner GIF; classify by URL only when the attachment-type column isn't
+            // already STICKER_ASSET or GIF (Messenger also attaches a looping .mp4 alongside animated WebP GIFs).
+            if (!isVideo && !isStickerByCol && !isGifByCol && rowHttpUrls.any(::isLikelyVideoCdnUrl)) {
                 isVideo = true
                 skipNonPhoto = true
             } else if (!isVideo && !isAudio && mime?.startsWith("image/") != true && rowHttpUrls.any(::isStrictAudioCdnUrl)) {
@@ -3703,7 +3707,9 @@ object MessengerAntiRecall {
             val isOpenPhoto = rowUris.isEmpty() && !skipNonPhoto && mime?.startsWith("image/") == true && rowHttpUrls.isNotEmpty()
             if (isOpenPhoto) {
                 val nonPlaceholder = rowHttpUrls.filterNot(::isStaticPlaceholderUrl)
-                val imageUrls = nonPlaceholder.filter(::isLikelyImageCdnUrl).ifEmpty { nonPlaceholder }.ifEmpty { rowHttpUrls.toList() }
+                val nonVideo = if (isGifByCol || isStickerByCol) nonPlaceholder.filterNot(::isLikelyVideoCdnUrl) else nonPlaceholder
+                val basePool = nonVideo.ifEmpty { nonPlaceholder }.ifEmpty { rowHttpUrls.toList() }
+                val imageUrls = basePool.filter(::isLikelyImageCdnUrl).ifEmpty { basePool }
                 val chosenFull = imageUrls.firstOrNull { !isOpenThumbUrl(it) } ?: imageUrls.first()
                 val chosenThumb = imageUrls.firstOrNull { it != chosenFull && isOpenThumbUrl(it) }
                     ?: imageUrls.firstOrNull { it != chosenFull }
@@ -3712,9 +3718,14 @@ object MessengerAntiRecall {
                 thumbUri = chosenThumb
                 rowUris.add(chosenFull)
                 if (chosenThumb != chosenFull) rowUris.add(chosenThumb)
+                if (isGifByCol) {
+                    for (u in imageUrls.take(4)) rowUris.add(u)
+                }
                 XposedBridge.log(
                     "$TAG: [msgr-ar] cold-start attach open k=$primaryKey eq8=$hasAttach mime=$mime " +
-                        "urls=${imageUrls.size} thumbDiff=${chosenThumb != chosenFull}"
+                        "cTypeCol=$attTypeVal isGif=$isGifByCol isStk=$isStickerByCol " +
+                        "urls=${imageUrls.size} thumbDiff=${chosenThumb != chosenFull} " +
+                        "exts=${imageUrls.map { it.substringBefore('?').substringAfterLast('.').take(6) }}"
                 )
             }
             if (isVideo && rowPks.isNotEmpty() && rowUuids.isNotEmpty()) {
