@@ -218,14 +218,10 @@ object MessengerAntiRecall {
     private const val CQL_RESULT_SET_IMPL = "com.facebook.msys.mci.CQLResultSetImpl"
     private const val JQL_RESULT_SET_CLS = "com.facebook.msys.mci.JQLResultSet"
     private const val COLD_ATTACH_METHOD_NAME = "getOrcaTempMessageAttachmentListFromOrcaTempMessageListNative"
-    private val photoTemplateSaved = AtomicBoolean(false)
-    private val openPhotoTemplateSaved = AtomicBoolean(false)
-    private val videoTemplateSaved = AtomicBoolean(false)
-    private val openVideoTemplateSaved = AtomicBoolean(false)
-    private val stickerAssetTemplateSaved = AtomicBoolean(false)
-    private val openStickerAssetTemplateSaved = AtomicBoolean(false)
-    private val gifTemplateSaved = AtomicBoolean(false)
-    private val openGifTemplateSaved = AtomicBoolean(false)
+    private const val TEMPLATE_RENEW_INTERVAL_MS = 6L * 60L * 60L * 1000L
+    private const val PUMP_TEMPLATE_RENEW_INTERVAL_MS = 30L * 60L * 1000L
+    private val templateLastRenewMs = ConcurrentHashMap<String, Long>()
+    private val pumpTemplateLastRenewMs = ConcurrentHashMap<String, Long>()
     @Volatile private var attachTypeMetaLoaded = false
     @Volatile private var learnedAttachTypeCol = -1
     @Volatile private var learnedStickerAssetTypeVal = -1
@@ -1701,8 +1697,51 @@ object MessengerAntiRecall {
         return findFieldByTypeName(msgObj, THREAD_KEY)
     }
 
+    private fun writeFileAtomicWithBackup(root: File, fileName: String, payload: String) {
+        root.mkdirs()
+        val target = File(root, fileName)
+        if (target.isFile && target.length() > 2L) {
+            val prevValid = runCatching { JSONObject(target.readText(Charsets.UTF_8)) }.getOrNull() != null
+            if (prevValid) {
+                runCatching { target.copyTo(File(root, "$fileName.bak"), overwrite = true) }
+            }
+        }
+        val tmp = File(root, "$fileName.tmp")
+        tmp.writeText(payload, Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    private fun readTemplateJsonWithBackup(root: File, fileName: String): JSONObject? {
+        val primary = File(root, fileName)
+        if (primary.isFile) {
+            val o = runCatching { JSONObject(primary.readText(Charsets.UTF_8)) }.getOrNull()
+            if (o != null) return o
+            runCatching { primary.delete() }
+            XposedBridge.log("$TAG: [msgr-ar] template-healed corrupt $fileName")
+        }
+        val bak = File(root, "$fileName.bak")
+        if (bak.isFile) {
+            val bo = runCatching { JSONObject(bak.readText(Charsets.UTF_8)) }.getOrNull()
+            if (bo != null) {
+                runCatching { bak.copyTo(primary, overwrite = true) }
+                XposedBridge.log("$TAG: [msgr-ar] template-restored $fileName from .bak")
+                return bo
+            }
+            runCatching { bak.delete() }
+        }
+        return null
+    }
+
     private fun persistPumpTemplateAsync(ctx: Context, tid: Long, cfg: Any, args: Array<Any?>) {
         val bucket = if (tid < E2EE_THREAD_ID_CUTOFF) "e2ee" else "open"
+        val now = System.currentTimeMillis()
+        val last = pumpTemplateLastRenewMs[bucket] ?: 0L
+        if (now - last < PUMP_TEMPLATE_RENEW_INTERVAL_MS && hasPersistedPumpTemplateBucket(ctx, bucket)) {
+            return
+        }
         val snapshot = runCatching {
             val fieldsObj = JSONObject()
             for (f in cfg.javaClass.declaredFields) {
@@ -1728,52 +1767,54 @@ object MessengerAntiRecall {
             for (i in 5..8) bools.put(args.getOrNull(i) as? Boolean ?: false)
             JSONObject().apply {
                 put("ver", appVersionCode)
+                put("ts", now)
                 put("cfgClass", cfg.javaClass.name)
                 put("oldTid", tid)
                 put("fields", fieldsObj)
                 put("bools", bools)
             }
         }.getOrNull() ?: return
+        pumpTemplateLastRenewMs[bucket] = now
         recordIoExecutor.execute {
             runCatching {
                 val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
-                val f = File(root, PUMP_TEMPLATE_FILE)
-                val doc = if (f.isFile) runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject()) else JSONObject()
+                val doc = readTemplateJsonWithBackup(root, PUMP_TEMPLATE_FILE) ?: JSONObject()
                 doc.put(bucket, snapshot)
-                val tmp = File(root, "$PUMP_TEMPLATE_FILE.tmp")
-                tmp.writeText(doc.toString(), Charsets.UTF_8)
-                if (!tmp.renameTo(f)) {
-                    tmp.copyTo(f, overwrite = true)
-                    tmp.delete()
-                }
+                writeFileAtomicWithBackup(root, PUMP_TEMPLATE_FILE, doc.toString())
+            }.onFailure {
+                pumpTemplateLastRenewMs.remove(bucket)
             }
         }
     }
 
-    private fun hasPersistedPumpTemplate(ctx: Context): Boolean = runCatching {
-        val f = File(File(ctx.filesDir, VAULT_DIR), PUMP_TEMPLATE_FILE)
-        if (!f.isFile) return@runCatching false
-        val doc = JSONObject(f.readText(Charsets.UTF_8))
-        val verOk: (String) -> Boolean = { key ->
-            val o = doc.optJSONObject(key)
-            o != null && o.optLong("ver", -1L) == appVersionCode && o.optString("cfgClass").isNotEmpty()
-        }
-        verOk("e2ee") || verOk("open")
+    private fun hasPersistedPumpTemplateBucket(ctx: Context, bucket: String): Boolean = runCatching {
+        val root = File(ctx.filesDir, VAULT_DIR)
+        val doc = readTemplateJsonWithBackup(root, PUMP_TEMPLATE_FILE) ?: return@runCatching false
+        val o = doc.optJSONObject(bucket)
+        o != null && o.optLong("ver", -1L) == appVersionCode && o.optString("cfgClass").isNotEmpty()
     }.getOrDefault(false)
+
+    private fun hasPersistedPumpTemplate(ctx: Context): Boolean =
+        hasPersistedPumpTemplateBucket(ctx, "e2ee") || hasPersistedPumpTemplateBucket(ctx, "open")
 
     private fun buildColdStartTemplateArgs(ctx: Context, ctor: Constructor<*>, threadId: Long, isE2ee: Boolean): Array<Any?>? {
         val session = lastFbUserSession ?: return null
         val tk = lastThreadKeyById[threadId] ?: return null
         val pTypes = ctor.parameterTypes
         if (pTypes.size != 9) return null
-        val f = File(File(ctx.filesDir, VAULT_DIR), PUMP_TEMPLATE_FILE)
-        if (!f.isFile) return null
-        val doc = runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrNull() ?: return null
-        val entry = doc.optJSONObject(if (isE2ee) "e2ee" else "open")
-            ?: doc.optJSONObject(if (isE2ee) "open" else "e2ee")
+        val root = File(ctx.filesDir, VAULT_DIR)
+        val doc = readTemplateJsonWithBackup(root, PUMP_TEMPLATE_FILE) ?: return null
+        val prefBucket = if (isE2ee) "e2ee" else "open"
+        val altBucket = if (isE2ee) "open" else "e2ee"
+        val usedBucket: String
+        val entry = doc.optJSONObject(prefBucket)?.also { usedBucket = prefBucket }
+            ?: doc.optJSONObject(altBucket)?.also { usedBucket = altBucket }
             ?: return null
         val savedVer = entry.optLong("ver", -1L)
-        if (savedVer > 0L && appVersionCode > 0L && savedVer != appVersionCode) return null
+        if (savedVer > 0L && appVersionCode > 0L && savedVer != appVersionCode) {
+            pumpTemplateLastRenewMs.remove(usedBucket)
+            return null
+        }
         val cfgClassName = entry.optString("cfgClass").takeIf { it.isNotEmpty() } ?: return null
         val oldTid = entry.optLong("oldTid", -1L)
         val fieldsObj = entry.optJSONObject("fields") ?: return null
@@ -1842,7 +1883,14 @@ object MessengerAntiRecall {
                 boolsArr.optBoolean(3, false),
             )
         }.onFailure { t ->
-            XposedBridge.log("$TAG: [msgr-ar] cold-start template build failed: $t")
+            XposedBridge.log("$TAG: [msgr-ar] cold-start template build failed ($usedBucket): $t — scheduling re-seed")
+            pumpTemplateLastRenewMs.remove(usedBucket)
+            recordIoExecutor.execute {
+                runCatching {
+                    doc.remove(usedBucket)
+                    writeFileAtomicWithBackup(root, PUMP_TEMPLATE_FILE, doc.toString())
+                }
+            }
         }.getOrNull()
     }
 
@@ -3330,6 +3378,48 @@ object MessengerAntiRecall {
             ascii.contains("Tenor", ignoreCase = true) ||
             (ascii.contains("image/webp", ignoreCase = true) && ascii.contains("/v/t59.2708-21/"))
 
+    private fun saveMediaTemplateIfNeeded(
+        ctx: Context,
+        targetFile: String,
+        b64: String,
+        msgId: String?,
+        label: String? = null,
+        forceUpgrade: Boolean = false,
+    ) {
+        val now = System.currentTimeMillis()
+        val lastMem = templateLastRenewMs[targetFile] ?: 0L
+        if (!forceUpgrade && lastMem > 0L && now - lastMem < TEMPLATE_RENEW_INTERVAL_MS) return
+        val root = File(ctx.filesDir, VAULT_DIR)
+        if (!forceUpgrade && lastMem == 0L) {
+            val existing = readTemplateJsonWithBackup(root, targetFile)
+            if (existing != null && existing.optLong("ver", -1L) == appVersionCode && existing.optString("item").isNotEmpty()) {
+                val existingTs = existing.optLong("ts", 0L)
+                val existingAge = if (existingTs > 0L) now - existingTs else TEMPLATE_RENEW_INTERVAL_MS
+                if (existingAge < TEMPLATE_RENEW_INTERVAL_MS) {
+                    templateLastRenewMs[targetFile] = existingTs
+                    return
+                }
+            }
+        }
+        templateLastRenewMs[targetFile] = now
+        val payload = JSONObject().apply {
+            put("ver", appVersionCode)
+            put("ts", now)
+            put("item", b64)
+            if (!msgId.isNullOrEmpty()) put("msgId", msgId)
+        }.toString()
+        recordIoExecutor.execute {
+            runCatching {
+                writeFileAtomicWithBackup(root, targetFile, payload)
+                if (label != null) {
+                    XposedBridge.log("$TAG: [msgr-ar] saved $targetFile ($label)")
+                }
+            }.onFailure {
+                templateLastRenewMs.remove(targetFile)
+            }
+        }
+    }
+
     private fun persistPhotoTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
         val items = json.optJSONArray("items") ?: return
         if (items.length() == 0) return
@@ -3340,44 +3430,37 @@ object MessengerAntiRecall {
         val isGif = isGifPhotoAscii(ascii)
         val isTam = ascii.contains("tam-photo:") && ascii.contains("tam-thumbnail:")
         val isOpen = !isTam && !ascii.contains(".tam-attachment/") && (ascii.contains("https://") || ascii.contains("http://"))
-        val targetFile: String
-        if (isGif) {
-            if (isTam || ascii.contains(".tam-attachment/")) {
-                if (gifTemplateSaved.get() || !gifTemplateSaved.compareAndSet(false, true)) return
-                targetFile = GIF_TEMPLATE_FILE
-            } else if (isOpen) {
-                if (openGifTemplateSaved.get() || !openGifTemplateSaved.compareAndSet(false, true)) return
-                targetFile = OPEN_GIF_TEMPLATE_FILE
-            } else {
-                return
-            }
-        } else if (isTam) {
-            if (photoTemplateSaved.get() || !photoTemplateSaved.compareAndSet(false, true)) return
-            targetFile = PHOTO_TEMPLATE_FILE
-        } else if (isOpen) {
-            if (openPhotoTemplateSaved.get() || !openPhotoTemplateSaved.compareAndSet(false, true)) return
-            targetFile = OPEN_PHOTO_TEMPLATE_FILE
-        } else {
-            return
+        val targetFile: String = when {
+            isGif && (isTam || ascii.contains(".tam-attachment/")) -> GIF_TEMPLATE_FILE
+            isGif && isOpen -> OPEN_GIF_TEMPLATE_FILE
+            !isGif && isTam -> PHOTO_TEMPLATE_FILE
+            !isGif && isOpen -> OPEN_PHOTO_TEMPLATE_FILE
+            else -> return
         }
-        val payload = JSONObject().apply {
-            put("ver", appVersionCode)
-            put("item", b64)
-            if (!msgId.isNullOrEmpty()) put("msgId", msgId)
-        }.toString()
-        recordIoExecutor.execute {
-            runCatching {
-                val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
-                val target = File(root, targetFile)
-                val tmp = File(root, "$targetFile.tmp")
-                tmp.writeText(payload, Charsets.UTF_8)
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
+        // Check if existing template is missing/corrupt/stale/low-quality so we auto-heal immediately.
+        val root = File(ctx.filesDir, VAULT_DIR)
+        var forceUpgrade = false
+        val lastMem = templateLastRenewMs[targetFile] ?: 0L
+        if (lastMem == 0L || System.currentTimeMillis() - lastMem >= TEMPLATE_RENEW_INTERVAL_MS) {
+            val existing = readTemplateJsonWithBackup(root, targetFile)
+            if (existing == null || existing.optLong("ver", -1L) != appVersionCode) {
+                forceUpgrade = true
+            } else if (!isGif && isTam) {
+                val exRaw = runCatching { Base64.decode(existing.optString("item"), Base64.DEFAULT) }.getOrNull()
+                val exAscii = exRaw?.replace(0.toByte())?.decodeToString().orEmpty()
+                if (!exAscii.contains("tam-photo:") || !exAscii.contains("tam-thumbnail:") || exAscii.contains("file://")) {
+                    forceUpgrade = true
                 }
-                if (isGif) XposedBridge.log("$TAG: [msgr-ar] saved $targetFile (seed)")
             }
         }
+        saveMediaTemplateIfNeeded(
+            ctx,
+            targetFile,
+            b64,
+            msgId,
+            label = if (isGif) "seed" else if (forceUpgrade) "renew" else null,
+            forceUpgrade = forceUpgrade,
+        )
     }
 
     private fun persistVideoTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
@@ -3387,33 +3470,12 @@ object MessengerAntiRecall {
         if (ascii.contains("file://")) return
         val isTam = ascii.contains(".tam-attachment/")
         val isOpen = !isTam && !ascii.contains("ENCRYPTED_VIDEO") && (ascii.contains("https://") || ascii.contains("http://"))
-        val targetFile: String
-        if (isTam) {
-            if (videoTemplateSaved.get() || !videoTemplateSaved.compareAndSet(false, true)) return
-            targetFile = VIDEO_TEMPLATE_FILE
-        } else if (isOpen) {
-            if (openVideoTemplateSaved.get() || !openVideoTemplateSaved.compareAndSet(false, true)) return
-            targetFile = OPEN_VIDEO_TEMPLATE_FILE
-        } else {
-            return
+        val targetFile: String = when {
+            isTam -> VIDEO_TEMPLATE_FILE
+            isOpen -> OPEN_VIDEO_TEMPLATE_FILE
+            else -> return
         }
-        val payload = JSONObject().apply {
-            put("ver", appVersionCode)
-            put("item", b64)
-            if (!msgId.isNullOrEmpty()) put("msgId", msgId)
-        }.toString()
-        recordIoExecutor.execute {
-            runCatching {
-                val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
-                val target = File(root, targetFile)
-                val tmp = File(root, "$targetFile.tmp")
-                tmp.writeText(payload, Charsets.UTF_8)
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
-                }
-            }
-        }
+        saveMediaTemplateIfNeeded(ctx, targetFile, b64, msgId)
     }
 
     private fun persistStickerAssetTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
@@ -3423,34 +3485,12 @@ object MessengerAntiRecall {
         if (ascii.contains("file://")) return
         val isTam = ascii.contains(".tam-attachment/")
         val isOpen = !isTam && (ascii.contains("https://") || ascii.contains("http://"))
-        val targetFile: String
-        if (isTam) {
-            if (stickerAssetTemplateSaved.get() || !stickerAssetTemplateSaved.compareAndSet(false, true)) return
-            targetFile = STICKER_ASSET_TEMPLATE_FILE
-        } else if (isOpen) {
-            if (openStickerAssetTemplateSaved.get() || !openStickerAssetTemplateSaved.compareAndSet(false, true)) return
-            targetFile = OPEN_STICKER_ASSET_TEMPLATE_FILE
-        } else {
-            return
+        val targetFile: String = when {
+            isTam -> STICKER_ASSET_TEMPLATE_FILE
+            isOpen -> OPEN_STICKER_ASSET_TEMPLATE_FILE
+            else -> return
         }
-        val payload = JSONObject().apply {
-            put("ver", appVersionCode)
-            put("item", b64)
-            if (!msgId.isNullOrEmpty()) put("msgId", msgId)
-        }.toString()
-        recordIoExecutor.execute {
-            runCatching {
-                val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
-                val target = File(root, targetFile)
-                val tmp = File(root, "$targetFile.tmp")
-                tmp.writeText(payload, Charsets.UTF_8)
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
-                }
-                XposedBridge.log("$TAG: [msgr-ar] saved $targetFile (seed)")
-            }
-        }
+        saveMediaTemplateIfNeeded(ctx, targetFile, b64, msgId, label = "seed")
     }
 
     private fun loadAttachTypeMetaIfNeeded(vaultRoot: File) {
@@ -3854,12 +3894,25 @@ object MessengerAntiRecall {
             }
         }
         val loadValidTemplate: (String) -> JSONObject? = { fname ->
-            val tf = File(vaultRoot, fname)
-            if (tf.isFile) {
-                runCatching { JSONObject(tf.readText(Charsets.UTF_8)) }.getOrNull()?.takeIf {
-                    it.optLong("ver", -1L) == appVersionCode && it.optString("item").isNotEmpty()
+            val expectedCls = if (fname == VIDEO_TEMPLATE_FILE || fname == OPEN_VIDEO_TEMPLATE_FILE) VIDEO_CLS else PHOTO_CLS
+            val o = readTemplateJsonWithBackup(vaultRoot, fname)
+            if (o != null && o.optLong("ver", -1L) == appVersionCode && o.optString("item").isNotEmpty()) {
+                val ok = unmarshalParcelableBase64(o.optString("item"), expectedCls, cl) != null
+                if (ok) {
+                    o
+                } else {
+                    // Self-heal un-unmarshalable template so the next live message immediately re-seeds it.
+                    runCatching { File(vaultRoot, fname).delete() }
+                    templateLastRenewMs.remove(fname)
+                    XposedBridge.log("$TAG: [msgr-ar] template-healed bad parcel $fname")
+                    null
                 }
-            } else null
+            } else {
+                if (o != null && o.optLong("ver", -1L) != appVersionCode) {
+                    templateLastRenewMs.remove(fname)
+                }
+                null
+            }
         }
         val tamPhotoTemplate = loadValidTemplate(PHOTO_TEMPLATE_FILE)
         val openPhotoTemplate = loadValidTemplate(OPEN_PHOTO_TEMPLATE_FILE)
