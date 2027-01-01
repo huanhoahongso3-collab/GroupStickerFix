@@ -3093,7 +3093,7 @@ object MessengerAntiRecall {
                         photoWaitWindowSpentMs.set(0L)
                     }
                     val spentBefore = photoWaitWindowSpentMs.get() ?: 0L
-                    val remainingBudget = (6_000L - spentBefore).coerceAtMost(5_000L)
+                    val remainingBudget = (4_000L - spentBefore).coerceAtMost(2_500L)
                     if (remainingBudget >= 200L) {
                         val startWait = System.currentTimeMillis()
                         val deadline = startWait + remainingBudget
@@ -3945,24 +3945,36 @@ object MessengerAntiRecall {
             if (rowUris.isEmpty() && !skipNonPhoto && mime != null && rowPks.isNotEmpty() && rowUuids.isNotEmpty()) {
                 val uList = rowUuids.toList()
                 val pkList = rowPks.toList()
-                val candidates = LinkedHashSet<String>()
+                val oneUuidCands = LinkedHashSet<String>()
+                val twoUuidCands = LinkedHashSet<String>()
                 for (pk in pkList) {
                     for (u in uList) {
-                        candidates.add("msys://com.facebook.orca.tam-attachment/$pk/$u?content_type=1&is_decouple_tam=true")
+                        oneUuidCands.add("msys://com.facebook.orca.tam-attachment/$pk/$u?content_type=1&is_decouple_tam=true")
                     }
                     if (uList.size >= 2) {
                         for (i in uList.indices) {
                             for (j in uList.indices) {
-                                if (i != j && candidates.size < 12) {
-                                    candidates.add("msys://com.facebook.orca.tam-attachment/$pk/${uList[i]}/${uList[j]}?content_type=1&is_decouple_tam=true")
+                                if (i != j && twoUuidCands.size < 16) {
+                                    twoUuidCands.add("msys://com.facebook.orca.tam-attachment/$pk/${uList[i]}/${uList[j]}?content_type=1&is_decouple_tam=true")
                                 }
                             }
                         }
                     }
                 }
+                val candidates = LinkedHashSet<String>(oneUuidCands.size + twoUuidCands.size)
+                candidates.addAll(oneUuidCands)
+                candidates.addAll(twoUuidCands)
                 val matched = candidates.filter { resolveTamMapping(ctx, it) != null }
-                val synthCap = if (attCount >= 2) 4 else 6
-                val chosen = if (matched.isNotEmpty()) matched.take(2) else candidates.take(synthCap)
+                val chosen = if (matched.isNotEmpty()) {
+                    matched.take(2)
+                } else {
+                    // Always keep both 1-UUID (att.*) and 2-UUID (prev.*) candidates so multi-photo
+                    // albums don't drop every 2-UUID preview key when uList.size >= 4.
+                    val merged = ArrayList<String>(16)
+                    merged.addAll(oneUuidCands.take(4))
+                    merged.addAll(twoUuidCands.take(12))
+                    merged
+                }
                 for (u in chosen) {
                     rowUris.add(u)
                     val segs = u.substringAfter(".tam-attachment/").substringBefore('?').split('/').size
@@ -4844,7 +4856,32 @@ object MessengerAntiRecall {
 
         val recFile = keys.asSequence()
             .map { File(recDir, "${hashKey(it)}.json") }
-            .firstOrNull { it.exists() } ?: run {
+            .firstOrNull { it.exists() }
+            ?: run {
+                // Messenger occasionally bumps a recalled tombstone's sender:epochMs key by +1..+3ms
+                // relative to the archived original message. Fall back within a tight window.
+                var driftHit: File? = null
+                val offsets = intArrayOf(-1, -2, -3, 1, 2, 3)
+                for (k in keys) {
+                    val colon = k.indexOf(':')
+                    if (colon <= 0 || colon >= k.length - 1) continue
+                    val sender = k.substring(0, colon)
+                    val tsStr = k.substring(colon + 1)
+                    if (tsStr.length != 13 || !tsStr.all { it in '0'..'9' }) continue
+                    val ts = tsStr.toLongOrNull() ?: continue
+                    for (dt in offsets) {
+                        val f = File(recDir, "${hashKey("$sender:${ts + dt}")}.json")
+                        if (f.exists()) {
+                            driftHit = f
+                            XposedBridge.log("$TAG: [msgr-ar] restoreFromDiskVault drift-hit k=$k dt=${dt}ms")
+                            break
+                        }
+                    }
+                    if (driftHit != null) break
+                }
+                driftHit
+            }
+            ?: run {
                 XposedBridge.log("$TAG: [msgr-ar] restoreFromDiskVault miss for ${keys.joinToString(",")}")
                 return null
             }
