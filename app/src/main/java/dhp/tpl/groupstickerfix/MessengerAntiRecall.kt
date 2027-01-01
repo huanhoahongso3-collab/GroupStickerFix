@@ -200,13 +200,17 @@ object MessengerAntiRecall {
     private val lastThreadKeyById = ConcurrentHashMap<Long, Any>()
     private const val PUMP_TEMPLATE_FILE = "pump_template.json"
     private const val PHOTO_TEMPLATE_FILE = "photo_template.json"
+    private const val OPEN_PHOTO_TEMPLATE_FILE = "open_photo_template.json"
     private const val VIDEO_TEMPLATE_FILE = "video_template.json"
+    private const val OPEN_VIDEO_TEMPLATE_FILE = "open_video_template.json"
     private const val CHILD_RESULT_SET_UTILS = "com.facebook.messenger.orca.ChildResultSetUtils"
     private const val CQL_RESULT_SET_IMPL = "com.facebook.msys.mci.CQLResultSetImpl"
     private const val JQL_RESULT_SET_CLS = "com.facebook.msys.mci.JQLResultSet"
     private const val COLD_ATTACH_METHOD_NAME = "getOrcaTempMessageAttachmentListFromOrcaTempMessageListNative"
     private val photoTemplateSaved = AtomicBoolean(false)
+    private val openPhotoTemplateSaved = AtomicBoolean(false)
     private val videoTemplateSaved = AtomicBoolean(false)
+    private val openVideoTemplateSaved = AtomicBoolean(false)
     @Volatile private var coldAttachWrapperMethod: Method? = null
     @Volatile private var coldAttachMethod: Method? = null
     @Volatile private var cqlGetCountMethod: Method? = null
@@ -1679,6 +1683,7 @@ object MessengerAntiRecall {
             val bools = JSONArray()
             for (i in 5..8) bools.put(args.getOrNull(i) as? Boolean ?: false)
             JSONObject().apply {
+                put("ver", appVersionCode)
                 put("cfgClass", cfg.javaClass.name)
                 put("oldTid", tid)
                 put("fields", fieldsObj)
@@ -1712,6 +1717,8 @@ object MessengerAntiRecall {
         val entry = doc.optJSONObject(if (isE2ee) "e2ee" else "open")
             ?: doc.optJSONObject(if (isE2ee) "open" else "e2ee")
             ?: return null
+        val savedVer = entry.optLong("ver", -1L)
+        if (savedVer > 0L && appVersionCode > 0L && savedVer != appVersionCode) return null
         val cfgClassName = entry.optString("cfgClass").takeIf { it.isNotEmpty() } ?: return null
         val oldTid = entry.optLong("oldTid", -1L)
         val fieldsObj = entry.optJSONObject("fields") ?: return null
@@ -2841,14 +2848,24 @@ object MessengerAntiRecall {
     }
 
     private fun persistPhotoTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
-        if (photoTemplateSaved.get()) return
         val items = json.optJSONArray("items") ?: return
         if (items.length() == 0) return
         val b64 = items.optString(0).takeIf { it.isNotEmpty() } ?: return
         val raw = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
         val ascii = raw.replace(0.toByte()).decodeToString()
-        if (!ascii.contains("tam-photo:") || !ascii.contains("tam-thumbnail:") || ascii.contains("file://")) return
-        if (!photoTemplateSaved.compareAndSet(false, true)) return
+        if (ascii.contains("file://")) return
+        val isTam = ascii.contains("tam-photo:") && ascii.contains("tam-thumbnail:")
+        val isOpen = !isTam && !ascii.contains(".tam-attachment/") && (ascii.contains("https://") || ascii.contains("http://"))
+        val targetFile: String
+        if (isTam) {
+            if (photoTemplateSaved.get() || !photoTemplateSaved.compareAndSet(false, true)) return
+            targetFile = PHOTO_TEMPLATE_FILE
+        } else if (isOpen) {
+            if (openPhotoTemplateSaved.get() || !openPhotoTemplateSaved.compareAndSet(false, true)) return
+            targetFile = OPEN_PHOTO_TEMPLATE_FILE
+        } else {
+            return
+        }
         val payload = JSONObject().apply {
             put("ver", appVersionCode)
             put("item", b64)
@@ -2857,8 +2874,8 @@ object MessengerAntiRecall {
         recordIoExecutor.execute {
             runCatching {
                 val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
-                val target = File(root, PHOTO_TEMPLATE_FILE)
-                val tmp = File(root, "$PHOTO_TEMPLATE_FILE.tmp")
+                val target = File(root, targetFile)
+                val tmp = File(root, "$targetFile.tmp")
                 tmp.writeText(payload, Charsets.UTF_8)
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)
@@ -2869,12 +2886,22 @@ object MessengerAntiRecall {
     }
 
     private fun persistVideoTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
-        if (videoTemplateSaved.get()) return
         val b64 = json.optString("item").takeIf { it.isNotEmpty() } ?: return
         val raw = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
         val ascii = raw.replace(0.toByte()).decodeToString()
-        if (!ascii.contains(".tam-attachment/") || ascii.contains("file://")) return
-        if (!videoTemplateSaved.compareAndSet(false, true)) return
+        if (ascii.contains("file://")) return
+        val isTam = ascii.contains(".tam-attachment/")
+        val isOpen = !isTam && (ascii.contains("https://") || ascii.contains("http://"))
+        val targetFile: String
+        if (isTam) {
+            if (videoTemplateSaved.get() || !videoTemplateSaved.compareAndSet(false, true)) return
+            targetFile = VIDEO_TEMPLATE_FILE
+        } else if (isOpen) {
+            if (openVideoTemplateSaved.get() || !openVideoTemplateSaved.compareAndSet(false, true)) return
+            targetFile = OPEN_VIDEO_TEMPLATE_FILE
+        } else {
+            return
+        }
         val payload = JSONObject().apply {
             put("ver", appVersionCode)
             put("item", b64)
@@ -2883,8 +2910,8 @@ object MessengerAntiRecall {
         recordIoExecutor.execute {
             runCatching {
                 val root = File(ctx.filesDir, VAULT_DIR).apply { mkdirs() }
-                val target = File(root, VIDEO_TEMPLATE_FILE)
-                val tmp = File(root, "$VIDEO_TEMPLATE_FILE.tmp")
+                val target = File(root, targetFile)
+                val tmp = File(root, "$targetFile.tmp")
                 tmp.writeText(payload, Charsets.UTF_8)
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)
@@ -2899,21 +2926,25 @@ object MessengerAntiRecall {
         out: MutableList<String>,
         visited: MutableSet<Any>,
         depth: Int = 0,
+        includeHttp: Boolean = false,
     ) {
         if (obj == null || depth > 4) return
         val pkg = obj.javaClass.name
+        val matches: (String) -> Boolean = { s ->
+            s.contains(".tam-attachment/") || (includeHttp && (s.startsWith("https://") || s.startsWith("http://")))
+        }
         if (obj is String) {
-            if (obj.contains(".tam-attachment/") && !out.contains(obj)) out.add(obj)
+            if (matches(obj) && !out.contains(obj)) out.add(obj)
             return
         }
         if (obj is Uri) {
             val s = obj.toString()
-            if (s.contains(".tam-attachment/") && !out.contains(s)) out.add(s)
+            if (matches(s) && !out.contains(s)) out.add(s)
             return
         }
         if (!visited.add(obj)) return
         if (obj is Iterable<*>) {
-            for (el in obj) collectTamUrisRecursive(el, out, visited, depth + 1)
+            for (el in obj) collectTamUrisRecursive(el, out, visited, depth + 1, includeHttp)
             return
         }
         if (pkg.startsWith("java.") || pkg.startsWith("android.")) return
@@ -2922,10 +2953,28 @@ object MessengerAntiRecall {
             for (f in c.declaredFields) {
                 if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
                 val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull() ?: continue
-                collectTamUrisRecursive(v, out, visited, depth + 1)
+                collectTamUrisRecursive(v, out, visited, depth + 1, includeHttp)
             }
             c = c.superclass
         }
+    }
+
+    private fun isOpenThumbUrl(url: String): Boolean =
+        Regex("""[?&]stp=[^&]*(?:[_-]?[sp]\d+x\d+|cp0_)""").containsMatchIn(url) ||
+            url.contains("/t15.3394-10/") || url.contains("preview")
+
+    private fun isLikelyVideoCdnUrl(url: String): Boolean {
+        val path = url.substringBefore('?').lowercase()
+        return path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".mov") ||
+            path.contains("/video") || url.contains("video.") || url.contains("efg=")
+    }
+
+    private fun isLikelyImageCdnUrl(url: String): Boolean {
+        val path = url.substringBefore('?').lowercase()
+        return path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") ||
+            path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".heic") ||
+            url.contains("scontent") || url.contains("fbcdn.net") || url.contains("fbsbx.com") ||
+            url.contains("cdninstagram.com")
     }
 
     private fun rewriteVideoTemplateRecursive(
@@ -2999,7 +3048,7 @@ object MessengerAntiRecall {
             val ct = vaultKeyTypes[h]
             if (ct != null && ct in RICHER_RECORD_TYPES) return false
             val rf = File(recDir, "$h.json")
-            if (rf.isFile && rf.length() > 500L) {
+            if (rf.isFile) {
                 val existingType = runCatching { JSONObject(rf.readText(Charsets.UTF_8)).optString("type") }.getOrDefault("")
                 if (existingType.isNotEmpty()) vaultKeyTypes[h] = existingType
                 if (existingType in RICHER_RECORD_TYPES) return false
@@ -3077,13 +3126,17 @@ object MessengerAntiRecall {
             }
         }
 
-        val templateFile = File(File(ctx.filesDir, VAULT_DIR), PHOTO_TEMPLATE_FILE)
-        val templateObj = if (templateFile.isFile) runCatching { JSONObject(templateFile.readText(Charsets.UTF_8)) }.getOrNull() else null
-        val canBuildPhoto = templateObj != null &&
-            templateObj.optLong("ver", -1L) == appVersionCode &&
-            templateObj.optString("item").isNotEmpty()
-        val templateB64 = templateObj?.optString("item").orEmpty()
-        val templateMsgId = templateObj?.optString("msgId").orEmpty()
+        val vaultRoot = File(ctx.filesDir, VAULT_DIR)
+        val loadValidTemplate: (String) -> JSONObject? = { fname ->
+            val tf = File(vaultRoot, fname)
+            if (tf.isFile) {
+                runCatching { JSONObject(tf.readText(Charsets.UTF_8)) }.getOrNull()?.takeIf {
+                    it.optLong("ver", -1L) == appVersionCode && it.optString("item").isNotEmpty()
+                }
+            } else null
+        }
+        val tamPhotoTemplate = loadValidTemplate(PHOTO_TEMPLATE_FILE)
+        val openPhotoTemplate = loadValidTemplate(OPEN_PHOTO_TEMPLATE_FILE)
 
         val allUris = LinkedHashSet<String>()
         val itemsArr = JSONArray()
@@ -3094,6 +3147,7 @@ object MessengerAntiRecall {
             var thumbUri: String? = null
             var mime: String? = null
             val rowUris = LinkedHashSet<String>()
+            val rowHttpUrls = LinkedHashSet<String>()
             val rowUuids = LinkedHashSet<String>()
             val rowPks = LinkedHashSet<Long>()
             var isVideo = false
@@ -3135,6 +3189,11 @@ object MessengerAntiRecall {
                         fullUri = normalized
                     } else if (segs == 3 && thumbUri == null) {
                         thumbUri = normalized
+                    }
+                } else if (s.startsWith("https://") || s.startsWith("http://")) {
+                    rowHttpUrls.add(s)
+                    if (diagTokens.size < 16) {
+                        diagTokens.add("c$col:${s.substringBefore("://")}://${s.substringAfter("://").substringBefore('/').take(24)}")
                     }
                 } else if (isUuidStr(s)) {
                     rowUuids.add(s.uppercase())
@@ -3181,14 +3240,26 @@ object MessengerAntiRecall {
                         "uuids=${uList.size} matched=${matched.size} chosen=${chosen.size} diag=$diagTokens"
                 )
             }
+            val isOpenPhoto = rowUris.isEmpty() && !skipNonPhoto && mime?.startsWith("image/") == true && rowHttpUrls.isNotEmpty()
+            if (isOpenPhoto) {
+                val imageUrls = rowHttpUrls.filter(::isLikelyImageCdnUrl).ifEmpty { rowHttpUrls.toList() }
+                val chosenFull = imageUrls.firstOrNull { !isOpenThumbUrl(it) } ?: imageUrls.first()
+                val chosenThumb = imageUrls.firstOrNull { it != chosenFull && isOpenThumbUrl(it) }
+                    ?: imageUrls.firstOrNull { it != chosenFull }
+                    ?: chosenFull
+                fullUri = chosenFull
+                thumbUri = chosenThumb
+                rowUris.add(chosenFull)
+                if (chosenThumb != chosenFull) rowUris.add(chosenThumb)
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] cold-start attach open k=$primaryKey eq8=$hasAttach mime=$mime " +
+                        "urls=${imageUrls.size} thumbDiff=${chosenThumb != chosenFull}"
+                )
+            }
             if (isVideo && rowPks.isNotEmpty() && rowUuids.isNotEmpty()) {
-                val vFile = File(File(ctx.filesDir, VAULT_DIR), VIDEO_TEMPLATE_FILE)
-                val vObj = if (vFile.isFile) runCatching { JSONObject(vFile.readText(Charsets.UTF_8)) }.getOrNull() else null
-                val canBuildVideo = vObj != null &&
-                    vObj.optLong("ver", -1L) == appVersionCode &&
-                    vObj.optString("item").isNotEmpty()
-                if (canBuildVideo) {
-                    val vItem = unmarshalParcelableBase64(vObj!!.optString("item"), VIDEO_CLS, cl)
+                val vObj = loadValidTemplate(VIDEO_TEMPLATE_FILE)
+                if (vObj != null) {
+                    val vItem = unmarshalParcelableBase64(vObj.optString("item"), VIDEO_CLS, cl)
                     if (vItem != null) {
                         val tmplUris = ArrayList<String>()
                         val scanVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
@@ -3244,6 +3315,59 @@ object MessengerAntiRecall {
                 }
                 continue
             }
+            if (isVideo && rowHttpUrls.isNotEmpty()) {
+                val vObj = loadValidTemplate(OPEN_VIDEO_TEMPLATE_FILE) ?: loadValidTemplate(VIDEO_TEMPLATE_FILE)
+                if (vObj != null) {
+                    val vItem = unmarshalParcelableBase64(vObj.optString("item"), VIDEO_CLS, cl)
+                    if (vItem != null) {
+                        val tmplUris = ArrayList<String>()
+                        val scanVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+                        collectTamUrisRecursive(vItem, tmplUris, scanVisited, includeHttp = true)
+                        val videoUrl = rowHttpUrls.firstOrNull(::isLikelyVideoCdnUrl) ?: rowHttpUrls.first()
+                        val thumbUrl = rowHttpUrls.firstOrNull { it != videoUrl && isLikelyImageCdnUrl(it) }
+                            ?: rowHttpUrls.firstOrNull { it != videoUrl }
+                            ?: videoUrl
+                        if (tmplUris.isNotEmpty()) {
+                            val uriMap = HashMap<String, String>()
+                            val tmplVideo = tmplUris.firstOrNull(::isLikelyVideoCdnUrl) ?: tmplUris[0]
+                            val tmplThumb = tmplUris.firstOrNull { it != tmplVideo }
+                            uriMap[tmplVideo] = videoUrl
+                            if (tmplThumb != null) uriMap[tmplThumb] = thumbUrl
+                            val rwVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+                            rewriteVideoTemplateRecursive(
+                                vItem,
+                                uriMap,
+                                vObj.optString("msgId"),
+                                primaryKey,
+                                java.util.UUID.randomUUID().toString().uppercase(),
+                                rwVisited,
+                            )
+                            val b64 = (vItem as? Parcelable)?.let { marshalParcelableBase64(it) }
+                            if (b64 != null) {
+                                val vJson = JSONObject().apply {
+                                    put("ver", appVersionCode)
+                                    put("ts", System.currentTimeMillis())
+                                    put("type", TYPE_VIDEO)
+                                    put("item", b64)
+                                    put("summary", "[Video]")
+                                }
+                                // Keep open-chat video on server (metadata only, no local mirroring)
+                                archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), emptyList()), keys)
+                                XposedBridge.log(
+                                    "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach open=true " +
+                                        "urls=${rowHttpUrls.size} thumbDiff=${thumbUrl != videoUrl} (server-only)"
+                                )
+                                return true
+                            }
+                        }
+                    }
+                } else {
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] cold-start open video skip k=$primaryKey eq8=$hasAttach urls=${rowHttpUrls.size} diag=$diagTokens (no video template yet)"
+                    )
+                }
+                continue
+            }
             if (rowUris.isEmpty() || (skipNonPhoto && mime == null)) {
                 XposedBridge.log(
                     "$TAG: [msgr-ar] cold-start attach noUri k=$primaryKey eq8=$hasAttach aRow=$aRow/$attCount " +
@@ -3253,7 +3377,10 @@ object MessengerAntiRecall {
             }
             allUris.addAll(rowUris)
 
-            if (canBuildPhoto) {
+            val selectedPhotoTemplate = if (isOpenPhoto) (openPhotoTemplate ?: tamPhotoTemplate) else tamPhotoTemplate
+            val templateB64 = selectedPhotoTemplate?.optString("item").orEmpty()
+            val templateMsgId = selectedPhotoTemplate?.optString("msgId").orEmpty()
+            if (templateB64.isNotEmpty()) {
                 val photoItem = unmarshalParcelableBase64(templateB64, PHOTO_CLS, cl)
                 if (photoItem != null) {
                     val chosenFull = fullUri ?: thumbUri ?: rowUris.first()
@@ -3267,9 +3394,12 @@ object MessengerAntiRecall {
                                     v.startsWith("tam-photo:") -> f.set(photoItem, "tam-photo:$primaryKey:$aRow")
                                     v.startsWith("tam-thumbnail:") -> f.set(photoItem, "tam-thumbnail:$primaryKey:$aRow")
                                     v.startsWith("msys://") || v.startsWith("file://") || v.startsWith("https://") || v.startsWith("http://") -> {
-                                        val isTwoUuid = v.contains(".tam-attachment/") &&
+                                        val isThumb = if (v.contains(".tam-attachment/")) {
                                             v.substringAfter(".tam-attachment/").substringBefore('?').split('/').size == 3
-                                        f.set(photoItem, if (isTwoUuid) chosenThumb else chosenFull)
+                                        } else {
+                                            isOpenThumbUrl(v)
+                                        }
+                                        f.set(photoItem, if (isThumb) chosenThumb else chosenFull)
                                     }
                                     v.startsWith("image/") -> f.set(photoItem, mime ?: "image/jpeg")
                                     templateMsgId.length >= 4 && v == templateMsgId -> f.set(photoItem, primaryKey)
@@ -3278,9 +3408,12 @@ object MessengerAntiRecall {
                                 is Uri -> {
                                     val vs = v.toString()
                                     if (vs.startsWith("msys://") || vs.startsWith("file://") || vs.startsWith("https://") || vs.startsWith("http://")) {
-                                        val isTwoUuid = vs.contains(".tam-attachment/") &&
+                                        val isThumb = if (vs.contains(".tam-attachment/")) {
                                             vs.substringAfter(".tam-attachment/").substringBefore('?').split('/').size == 3
-                                        f.set(photoItem, Uri.parse(if (isTwoUuid) chosenThumb else chosenFull))
+                                        } else {
+                                            isOpenThumbUrl(vs)
+                                        }
+                                        f.set(photoItem, Uri.parse(if (isThumb) chosenThumb else chosenFull))
                                     }
                                 }
                             }
