@@ -3340,19 +3340,38 @@ object MessengerAntiRecall {
                         collectTamUrisRecursive(vItem, tmplUris, scanVisited)
                         val pk = rowPks.first()
                         val uList = rowUuids.toList()
-                        val matchedUuid = uList.firstOrNull { u ->
-                            resolveTamMapping(ctx, "msys://com.facebook.orca.tam-attachment/$pk/$u") != null
+                        var segThumb: String? = null
+                        var segVideo: String? = null
+                        for (i in uList.indices) {
+                            for (j in uList.indices) {
+                                if (i == j) continue
+                                if (resolveTamMapping(ctx, "msys://com.facebook.orca.tam-attachment/$pk/${uList[i]}/${uList[j]}") != null) {
+                                    segThumb = uList[i]
+                                    segVideo = uList[j]
+                                    break
+                                }
+                            }
+                            if (segVideo != null) break
                         }
-                        // On E2EE video rows, c174 (uList[1]) is the UUID Messenger's TAM/ExoPlayer fetches first
-                        // when present; fall back to any shared_prefs-matched UUID or uList[0].
-                        val videoUuid = matchedUuid ?: uList.getOrElse(1) { uList[0] }
-                        val thumbUuid = uList.firstOrNull { it != videoUuid } ?: videoUuid
+                        val matchedOne = if (segVideo == null) {
+                            uList.firstOrNull { u -> resolveTamMapping(ctx, "msys://com.facebook.orca.tam-attachment/$pk/$u") != null }
+                        } else null
+                        // On E2EE video rows, the 2-UUID TAM key is <pk>/<THUMB_UUID>/<VIDEO_UUID>
+                        // (verified against ExoPlayer cache dirs). Prefer segment 2 when matched;
+                        // fall back to uList[0] for video (slot 1) and uList[1] for thumb (slot 0).
+                        val videoUuid = segVideo ?: matchedOne ?: uList[0]
+                        val thumbUuid = segThumb ?: uList.firstOrNull { it != videoUuid } ?: videoUuid
                         val newVideoUri = "msys://com.facebook.orca.tam-attachment/$pk/$videoUuid"
                         val newThumbUri = "msys://com.facebook.orca.tam-attachment/$pk/$thumbUuid"
                         if (tmplUris.isNotEmpty()) {
                             val uriMap = HashMap<String, String>()
-                            uriMap[tmplUris[0]] = newVideoUri
-                            if (tmplUris.size >= 2) uriMap[tmplUris[1]] = newThumbUri
+                            // Parcel slot 0 is thumbnailUri, slot 1 is videoSources.uri (matching Messenger's layout).
+                            if (tmplUris.size >= 2) {
+                                uriMap[tmplUris[0]] = newThumbUri
+                                uriMap[tmplUris[1]] = newVideoUri
+                            } else {
+                                uriMap[tmplUris[0]] = newVideoUri
+                            }
                             val rwVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
                             rewriteVideoTemplateRecursive(
                                 vItem,
@@ -3371,12 +3390,15 @@ object MessengerAntiRecall {
                                     put("item", b64)
                                     put("summary", "[Video]")
                                 }
-                                // Keep video on server (metadata only, no local mirroring)
-                                archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), emptyList()), keys)
+                                // Mirror thumbnail + assemble full .mp4 from ExoPlayer .v3.exo cache (capped at 50 MB).
+                                val dlUris = LinkedHashSet<String>()
+                                dlUris.add(newVideoUri)
+                                dlUris.add(newThumbUri)
+                                archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), dlUris.toList()), keys)
                                 XposedBridge.log(
                                     "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach pk=$pk " +
-                                        "video=${videoUuid.take(8)} thumb=${thumbUuid.take(8)} matched=${matchedUuid != null} " +
-                                        "all=${uList.map { it.take(8) }} (server-only)"
+                                        "video=${videoUuid.take(8)} thumb=${thumbUuid.take(8)} matched=${segVideo != null || matchedOne != null} " +
+                                        "all=${uList.map { it.take(8) }} localSave=true"
                                 )
                                 return true
                             }
@@ -3429,19 +3451,19 @@ object MessengerAntiRecall {
                                     put("item", b64)
                                     put("summary", "[Video]")
                                 }
-                                // Keep open-chat video on server (zero .mp4 mirroring); mirror real thumbnail image only
-                                val thumbOnly = if (thumbUrl != videoUrl && isLikelyImageCdnUrl(thumbUrl) && !isStaticPlaceholderUrl(thumbUrl)) {
-                                    listOf(thumbUrl)
-                                } else {
-                                    emptyList()
+                                // Save open-chat video (.mp4, up to MAX_SINGLE_MEDIA_BYTES) and real thumbnail locally.
+                                val dlUris = ArrayList<String>(2)
+                                dlUris.add(videoUrl)
+                                if (thumbUrl != videoUrl && isLikelyImageCdnUrl(thumbUrl) && !isStaticPlaceholderUrl(thumbUrl)) {
+                                    dlUris.add(thumbUrl)
                                 }
-                                archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), thumbOnly), keys)
+                                archiveSnapshotAsync(ctx, MemorySnapshot(vJson, emptyList(), dlUris), keys)
                                 XposedBridge.log(
                                     "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach open=true " +
                                         "urls=${rowHttpUrls.size} vSlot=${tmplUris.indexOf(tmplVideo)} tSlot=${if (tmplThumb != null) tmplUris.indexOf(tmplThumb) else -1} " +
                                         "vExt=${videoUrl.substringBefore('?').substringAfterLast('.').take(6)} " +
                                         "tExt=${thumbUrl.substringBefore('?').substringAfterLast('.').take(6)} " +
-                                        "thumbMirrored=${thumbOnly.isNotEmpty()} (server-only)"
+                                        "dlCount=${dlUris.size} localSave=true"
                                 )
                                 return true
                             }
@@ -3780,6 +3802,23 @@ object MessengerAntiRecall {
                                     }
                                 }
                             }
+                            if (recType == TYPE_VIDEO && !gotFull && uriStr.contains(".tam-attachment/")) {
+                                val exoRes = tryAssembleExoVideoToVault(ctx, mediaDir, uriStr)
+                                if (exoRes != null) {
+                                    val (mirroredName, isComplete) = exoRes
+                                    if (mediaConcurrent[uriStr] != mirroredName) {
+                                        mediaConcurrent[uriStr] = mirroredName
+                                        scheduleMediaFlush()
+                                    }
+                                    if (isComplete) {
+                                        gotFull = true
+                                        val sz = File(mediaDir, mirroredName).length()
+                                        XposedBridge.log(
+                                            "$TAG: [msgr-ar] exo-video ok k=${keys.firstOrNull()} try=$attemptIdx bytes=$sz full=true"
+                                        )
+                                    }
+                                }
+                            }
                         } catch (_: Throwable) {
                         } finally {
                             if (attemptIdx == 0) onItemDone()
@@ -3869,6 +3908,12 @@ object MessengerAntiRecall {
                 val vid = videoMsgField?.get(msg) as? Parcelable ?: return null
                 collectLocalPaths(vid, localPaths)
                 collectDownloadUris(vid, downloadUris)
+                val nestedUris = ArrayList<String>()
+                val vVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+                collectTamUrisRecursive(vid, nestedUris, vVisited, includeHttp = true)
+                for (u in nestedUris) {
+                    if (!isStaticPlaceholderUrl(u)) downloadUris.add(u)
+                }
                 val b64 = marshalParcelableBase64(vid) ?: return null
                 json.put("type", TYPE_VIDEO)
                 json.put("item", b64)
@@ -4284,13 +4329,191 @@ object MessengerAntiRecall {
         }.getOrNull()
     }
 
+    private fun parseMp4ExpectedEnd(header: ByteArray): Long? {
+        var pos = 0
+        while (pos + 8 <= header.size) {
+            var sz = ((header[pos].toLong() and 0xFF) shl 24) or
+                ((header[pos + 1].toLong() and 0xFF) shl 16) or
+                ((header[pos + 2].toLong() and 0xFF) shl 8) or
+                (header[pos + 3].toLong() and 0xFF)
+            val typ = String(header, pos + 4, 4, Charsets.ISO_8859_1)
+            if (sz == 1L) {
+                if (pos + 16 > header.size) return null
+                sz = 0L
+                for (i in 0 until 8) sz = (sz shl 8) or (header[pos + 8 + i].toLong() and 0xFF)
+            }
+            if (sz < 8L) return null
+            if (typ == "mdat") return pos.toLong() + sz
+            if (pos.toLong() + sz > Int.MAX_VALUE) return null
+            pos += sz.toInt()
+        }
+        return null
+    }
+
+    private fun tryAssembleExoVideoToVault(ctx: Context, mediaDir: File, uriStr: String): Pair<String, Boolean>? {
+        if (!uriStr.contains(".tam-attachment/")) return null
+        val pathPart = uriStr.substringAfter(".tam-attachment/").substringBefore('?')
+        val parts = pathPart.split('/')
+        if (parts.size < 2) return null
+        val videoUuid = parts.last().takeIf { it.length == 36 && it[8] == '-' } ?: return null
+        val sanitized = videoUuid.uppercase().replace(Regex("[A-Z]"), "_")
+        val acRoot = File(ctx.filesDir, "bankAndEcho/media_bank/AdvancedCrypto")
+        val userDirs = acRoot.listFiles { f -> f.isDirectory } ?: return null
+        var exoDir: File? = null
+        for (ud in userDirs) {
+            val cand = File(File(ud, "persistent"), sanitized)
+            if (cand.isDirectory) {
+                exoDir = cand
+                break
+            }
+        }
+        val dir = exoDir ?: return null
+        val chunks = dir.listFiles { f -> f.isFile && f.name.endsWith(".v3.exo") && f.length() > 0L }
+            ?.mapNotNull { f ->
+                val segs = f.name.split('.')
+                val startOff = segs.getOrNull(1)?.toLongOrNull() ?: return@mapNotNull null
+                startOff to f
+            }
+            ?.sortedBy { it.first }
+            ?: return null
+        if (chunks.isEmpty() || chunks[0].first != 0L) return null
+
+        val contiguous = ArrayList<File>()
+        var cursor = 0L
+        for ((startOff, file) in chunks) {
+            if (startOff > cursor) break
+            if (startOff == cursor) {
+                val len = file.length()
+                if (cursor + len > MAX_SINGLE_MEDIA_BYTES) break
+                contiguous.add(file)
+                cursor += len
+            }
+        }
+        if (contiguous.isEmpty() || cursor <= 0L) return null
+
+        val headerBuf = ByteArray(minOf(131_072L, contiguous[0].length()).toInt())
+        val readLen = runCatching {
+            contiguous[0].inputStream().use { it.read(headerBuf) }
+        }.getOrDefault(0)
+        if (readLen < 16) return null
+        val expectedEnd = parseMp4ExpectedEnd(if (readLen == headerBuf.size) headerBuf else headerBuf.copyOf(readLen))
+        val isComplete = expectedEnd != null && cursor >= expectedEnd
+        if (!isComplete && cursor < 128_000L) return null
+
+        val dstName = "${hashKey(uriStr).take(24)}_video.mp4"
+        val dst = File(mediaDir, dstName)
+        if (dst.isFile && dst.length() >= cursor && (isComplete || expectedEnd == null)) {
+            return dstName to isComplete
+        }
+        return runCatching {
+            mediaDir.mkdirs()
+            val tmp = File(mediaDir, "$dstName.tmp")
+            val buf = ByteArray(64 * 1024)
+            tmp.outputStream().use { out ->
+                for (cf in contiguous) {
+                    cf.inputStream().use { ins ->
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+            }
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+            dstName to isComplete
+        }.getOrNull()
+    }
+
+    private fun remapMediaUrisRecursive(
+        obj: Any?,
+        remappedPaths: Map<String, String>,
+        visited: MutableSet<Any>,
+        depth: Int = 0,
+    ): Boolean {
+        if (obj == null || remappedPaths.isEmpty() || depth > 4 || !visited.add(obj)) return false
+        var remappedVideo = false
+        if (obj is Iterable<*>) {
+            for (el in obj) {
+                if (remapMediaUrisRecursive(el, remappedPaths, visited, depth + 1)) remappedVideo = true
+            }
+            return remappedVideo
+        }
+        val pkg = obj.javaClass.name
+        if (pkg.startsWith("java.") || pkg.startsWith("android.")) return false
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                runCatching {
+                    f.isAccessible = true
+                    when (val v = f.get(obj)) {
+                        is String -> {
+                            val m = remappedPaths[v]
+                            if (m != null) {
+                                f.set(obj, Uri.fromFile(File(m)).toString())
+                                if (m.lowercase().endsWith(".mp4")) remappedVideo = true
+                            }
+                        }
+                        is Uri -> {
+                            val m = remappedPaths[v.toString()]
+                            if (m != null) {
+                                f.set(obj, Uri.fromFile(File(m)))
+                                if (m.lowercase().endsWith(".mp4")) remappedVideo = true
+                            }
+                        }
+                        null -> Unit
+                        else -> {
+                            if (remapMediaUrisRecursive(v, remappedPaths, visited, depth + 1)) remappedVideo = true
+                        }
+                    }
+                }
+            }
+            c = c.superclass
+        }
+        return remappedVideo
+    }
+
+    private fun stripDashManifestRecursive(obj: Any?, visited: MutableSet<Any>, depth: Int = 0) {
+        if (obj == null || depth > 4 || !visited.add(obj)) return
+        if (obj is Iterable<*>) {
+            for (el in obj) stripDashManifestRecursive(el, visited, depth + 1)
+            return
+        }
+        val pkg = obj.javaClass.name
+        if (pkg.startsWith("java.") || pkg.startsWith("android.")) return
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                runCatching {
+                    f.isAccessible = true
+                    when (val v = f.get(obj)) {
+                        is String -> if (v.contains("<MPD")) f.set(obj, null)
+                        null -> Unit
+                        else -> stripDashManifestRecursive(v, visited, depth + 1)
+                    }
+                }
+            }
+            c = c.superclass
+        }
+    }
+
     private fun rebuildVideoMessage(tombstone: Any, json: JSONObject, remappedPaths: Map<String, String>): Any? {
         val model = videoModel ?: return null
         val bField = videoBuilderField ?: return null
         val buildM = model.buildMethod ?: return null
         val cl = model.msgCls.classLoader ?: return null
         val vid = unmarshalParcelableBase64(json.optString("item"), VIDEO_CLS, cl) ?: return null
-        remapMediaUrisOnObject(vid, remappedPaths)
+        val rwVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        val remappedLocalMp4 = remapMediaUrisRecursive(vid, remappedPaths, rwVisited)
+        if (remappedLocalMp4) {
+            val mpdVisited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+            stripDashManifestRecursive(vid, mpdVisited)
+        }
         val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
         if (!copyBaseBuilderFields(tombstone, builder)) return null
         return runCatching {
