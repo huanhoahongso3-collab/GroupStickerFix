@@ -230,6 +230,25 @@ internal fun MessengerAntiRecall.promoteThumbnailToFullRes(msg: Any, keys: List<
         }
     }
     val ctx = resolveAppContext()
+    // Pre-scan shared numeric photo IDs across multi-photo items so Open/Group cold-start
+    // albums (where all items inherit the template's single numeric attachment ID instead of
+    // E2EE's 36-char UUID) get distinct deterministic IDs per photo and every photo opens.
+    val sharedNumericVals = if (isPhotoMsg && list.size > 1) {
+        val counts = HashMap<String, Int>()
+        for (itObj in list) {
+            if (itObj == null) continue
+            val perItem = HashSet<String>()
+            for (f in itObj.javaClass.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type != String::class.java) continue
+                val sv = runCatching { f.isAccessible = true; f.get(itObj) as? String }.getOrNull() ?: continue
+                if (sv.length in 10..20 && sv.all { c -> c in '0'..'9' }) perItem.add(sv)
+            }
+            for (s in perItem) counts[s] = (counts[s] ?: 0) + 1
+        }
+        counts.filterValues { it >= 2 }.keys
+    } else {
+        emptySet()
+    }
     for ((idx, item) in list.withIndex()) {
         if (item == null) continue
         runCatching {
@@ -351,11 +370,17 @@ internal fun MessengerAntiRecall.promoteThumbnailToFullRes(msg: Any, keys: List<
                     thumbKeyField.set(item, null)
                     keyRw++
                 }
-                // Give each restored photo a deterministic UUID derived from its local file name
-                // so cold-start photos don't all collide on the template's shared photo UUID.
+                // Give each restored photo a deterministic UUID (E2EE) or numeric ID (Open/Group)
+                // derived from its local file name so multi-photo cold-start items don't collide
+                // on the template's shared photo ID (which makes tapping photo 2/3 open photo 1).
                 val localName = extractLocalFilePath(preferredStr)?.let { File(it).name }
                 if (localName != null) {
-                    val detUuid = java.util.UUID.nameUUIDFromBytes(localName.toByteArray(Charsets.UTF_8)).toString().uppercase()
+                    val nameUuid = java.util.UUID.nameUUIDFromBytes(localName.toByteArray(Charsets.UTF_8))
+                    val detUuid = nameUuid.toString().uppercase()
+                    val detNumId = (
+                        (nameUuid.mostSignificantBits and Long.MAX_VALUE) % 8_999_999_999_999_999L +
+                            1_000_000_000_000_000L
+                        ).toString()
                     for (f in item.javaClass.declaredFields) {
                         if (Modifier.isStatic(f.modifiers) || f.type != String::class.java) continue
                         if (f === fullKeyField || f === thumbKeyField) continue
@@ -367,6 +392,9 @@ internal fun MessengerAntiRecall.promoteThumbnailToFullRes(msg: Any, keys: List<
                                 sv != detUuid
                             ) {
                                 f.set(item, detUuid)
+                            } else if (sv in sharedNumericVals && sv !in itemLookupKeys && sv != detNumId) {
+                                f.set(item, detNumId)
+                                keyRw++
                             }
                         }
                     }

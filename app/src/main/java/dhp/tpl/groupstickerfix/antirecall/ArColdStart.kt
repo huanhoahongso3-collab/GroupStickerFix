@@ -1289,6 +1289,14 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                                 }
                                 v.startsWith("image/") -> f.set(photoItem, mime ?: if (isGif) "image/webp" else "image/jpeg")
                                 templateMsgId.length >= 4 && v == templateMsgId -> f.set(photoItem, primaryKey)
+                                v.length in 10..20 && v.all { c -> c in '0'..'9' } && v != primaryKey -> {
+                                    val u = java.util.UUID.nameUUIDFromBytes("$primaryKey:$aRow:$chosenFull".toByteArray(Charsets.UTF_8))
+                                    val detNumId = (
+                                        (u.mostSignificantBits and Long.MAX_VALUE) % 8_999_999_999_999_999L +
+                                            1_000_000_000_000_000L
+                                        ).toString()
+                                    f.set(photoItem, detNumId)
+                                }
                                 (v.startsWith("$") && v.length in 32..40) || isUuidStr(v) ->
                                     f.set(photoItem, java.util.UUID.randomUUID().toString().uppercase())
                             }
