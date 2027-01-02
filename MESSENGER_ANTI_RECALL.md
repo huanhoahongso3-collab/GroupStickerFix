@@ -2,31 +2,31 @@
 
 This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) implements Messenger Anti-Recall (pure Kotlin + **100% pure DexKit**, zero hardcoded obfuscated names, zero bundled third-party `.so` libraries) and how to diagnose or redo any piece of it on future Messenger versions.
 
-> **Branch note:** `main` uses pure Kotlin/DexKit only (`0` hardcoded `X.*` literals, `0` `R.string.*` usages). All references below correspond to `main` (through `b4dfa10`, post-`v2.6.4-rc2`).
+> **Branch note:** `main` uses pure Kotlin/DexKit only (`0` hardcoded `X.*` literals, `0` `R.string.*` usages). All references below correspond to **`v3.0.7` (`b3e0c10`)**.
 > **Testing note:** Verified live after `kill -9` cold starts on:
 > - **E2EE 1:1 chats (`e2ee=true`):** text, full-res photos (multi-photo deep-clone, no blur/spinner hang), locally saved videos (including **full 100% proactive download past ExoPlayer's ~50s / ~4.2 MB buffer cap** via `ArE2eeVideoDl.kt` — verified live on `k=410808642` / `7544934243319885529`, `16,695,998 / 16,695,998 B` in `21.7s` while `.v3.exo` stopped at `4,186,430 B`; plus `_play.mp4` clamped fallback & `_play.mp4` → `_video.mp4` rescue after restart), **documents/files (`DOC` / `5ng`)** (proactive `e2ee-doc-dl` download verified live on `.pdf` `3,167,705 B` in `244 ms`, `437,505 B` in `105 ms`, and cold-start `.docx` `48,409 B` in `158 ms`, with `doc-fix remapped=1/1 size=<bytes>`), voice/audio (`410808079`), custom **stickers (`STICKER_ASSET` / `5nd`, `66,072 B` PNG)**, **GIFs (`PHOTO` / `5na`, `1,119,780 B` & `270,637 B` `.gif`)**, and **shared links / Facebook posts (`XMA` / `5nh`)** with full URL & caption capture.
 > - **Open/Group chats (`e2ee=false`):** text, full-res photos (multi-photo unique deterministic 16-digit IDs so photo 2/3 open properly), locally saved videos (`13.57s` / `1.92s` duration fix & HTTP `Range` resume), **documents/files** (recalled `XMA` `5nh` links converted to native `DOC` `5ng` backed by local `file://` with real byte size from disk; verified live on recalled `.pdf` `437,505 B` and cold-start `.docx` `48,409 B`), voice/audio (`4,242,513 B`), store **stickers (`STICKER` / `5nc`)**, warm/live **GIFs** (`242,472 B` animated WebP `ANIM`/`ANMF`), and **shared links / XMA**.
 > - **View-Once isolation (`MessengerInstants.kt`):** `MediaViewFragment` is strictly gated via `isViewOnceMediaViewer(frag)` (`arguments`, `message_key`, `media_message_items_key`, `MediaMessageItem`, `EphemeralMediaData`/`EphemeralMediaType`/`EphemeralMediaState`) so normal photos and videos never show the View-Once button or copy to `gsf_vo_video.mp4`.
-> - **Background stability:** Fixed the `libstartup.so` `UtilityContext` 93–100% CPU deadlock (`EXCESSIVE CPU USAGE` / fake "no network" stalls) by switching the background pump to passive `addObserver` delivery (at most 1 fallback `reqFetch(0)` at `600 ms` only when `obsDelivered == false` and network is validated) with Messenger's real `args[3]` executor. Verified across 11 consecutive background pumps: `UtilityContext = 0:00.06 (0.0% CPU)`.
+> - **Background stability:** Fixed the `libstartup.so` `UtilityContext` 93–100% CPU deadlock (`EXCESSIVE CPU USAGE` / fake "no network" stalls) by switching the background pump to purely passive `addObserver` delivery (zero synthetic `reqFetch(0)` calls as of `v3.0.7`) with Messenger's real `args[3]` executor. Verified across consecutive background pumps: `UtilityContext = 0:00.06 (0.0% CPU)`.
 > - **Known partial issue:** Some cold-start Open/Group GIF rows (`cTypeCol=3`, `exts=[mp4, webp, webp]` on `cdn.fbsbx.com/v/t59.2708-21/`) still get archived as `VIDEO` (`5nf`) when an earlier `video/` MIME column sets `isVideo = true` before the learned `isGifByCol` check runs.
 
 ---
 
-## Module Layout (`main`, post-`v2.6.4-rc2`)
+## Module Layout (`main`, `v3.0.7`)
 
 All files share `package dhp.tpl.groupstickerfix` using `internal` extension functions on `MessengerAntiRecall` (zero behavior change on split, 100% pure DexKit):
 
 | File | Lines | Responsibility |
 | --- | ---: | --- |
-| [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) | 1,027 | Core constants, shared state, `install()`, context hook, `isUnsentHook`, `adapterHook` (incl. `preferDiskDoc` & transient `6sP` `recalledKeys` guard), live cache, prefix/clone helpers |
-| [ArResolvers.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArResolvers.kt) | 891 | Pure-DexKit resolvers (getters, models, adapter, poison metadata, deleted flags) |
-| [ArBackgroundPump.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBackgroundPump.kt) | 1,116 | Notification hooks, recall alerts, passive headless `MailboxThreadDataSource` pump |
-| [ArColdStart.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArColdStart.kt) | 1,519 | `.bak`-backed template persistence (incl. `doc_template.json` & `open_doc_template.json`), `rewriteDocTemplateFields()`, `DOC_FILE_EXT_REGEX`, `attach_type_meta.json` learning, cold-start extractors |
-| [ArPhotoHelper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArPhotoHelper.kt) | 648 | Photo quality scoring, TAM resolution/backfill, `promoteThumbnailToFullRes()` |
+| [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) | 1,271 | Core constants, shared state (`viewOnceMetaKey`, `viewOnceMetaExtractorMethod`, `edits`), `install()`, context hook, `isUnsentHook`, `adapterHook` (incl. `preferDiskDoc` & transient `6sP` `recalledKeys` guard), live cache, prefix/clone helpers |
+| [ArResolvers.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArResolvers.kt) | 976 | Pure-DexKit resolvers (getters, models, adapter, poison metadata, deleted flags, `resolveViewOnceMetadataKey`, `msgr_ar_vo_meta_extractor_v1`) |
+| [ArBackgroundPump.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBackgroundPump.kt) | 1,164 | Notification hooks, opt-in recall alerts, purely passive headless `MailboxThreadDataSource` pump (zero synthetic `reqFetch(0)` calls) |
+| [ArColdStart.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArColdStart.kt) | 1,605 | `.bak`-backed template persistence (12 slots + `attach_type_meta.json`), `rewriteDocTemplateFields()`, `docFileSize` extraction, E2EE WebP GIF detection, cold-start `voMeta` extraction, cold-start extractors |
+| [ArPhotoHelper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArPhotoHelper.kt) | 726 | Photo quality scoring, TAM resolution/backfill, `promoteThumbnailToFullRes()`, `Photo.toString()` bounds & EXIF rotation fix |
 | [ArMp4Helper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArMp4Helper.kt) | 969 | MP4 box parser & `clampPartialMp4()`, locked `.v3.exo` assembly, duration/DASH helpers |
-| [ArE2eeVideoDl.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArE2eeVideoDl.kt) | 509 | Proactive full E2EE video & document (`isDoc`) downloader via DexKit-resolved `E2EEStreamingDataSourceInternal` (`DataSpec` range resume past ~50s ExoPlayer buffer cap; `<hash>_doc.<ext>` queue) |
-| [ArVault.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArVault.kt) | 1,786 | `XMA`/link capture & filtering, `buildOpenDocSnapshotFromXma()`, snapshots, disk vault, media mirroring (`64 KB` buffer, HTTP `Range` resume, `45s` timeout), pruning, `updateVaultVideoRecordMedia()`, `rebuild*Message()` (incl. `Doc` byte-size sync from local file) |
-| [ArBorderHooks.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBorderHooks.kt) | 1,217 | Recalled borders, corner-radius matching, Litho/DiffUtil/`equals` hooks |
+| [ArE2eeVideoDl.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArE2eeVideoDl.kt) | 514 | Proactive full E2EE video & document (`isDoc`) downloader via DexKit-resolved `E2EEStreamingDataSourceInternal` (`DataSpec` range resume past ~50s ExoPlayer buffer cap; `<hash>_doc.<ext>` queue) |
+| [ArVault.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArVault.kt) | 1,930 | `XMA`/link capture & filtering, `buildOpenDocSnapshotFromXma()`, `voMeta` save/restore (`serializeViewOnceMetadataValue`, `extractColdStartViewOnceMeta`), `edits` history, snapshots, disk vault, media mirroring, pruning, `updateVaultVideoRecordMedia()`, `rebuild*Message()` |
+| [ArBorderHooks.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBorderHooks.kt) | 1,280 | Recalled borders, corner-radius matching, render-time-only `edits` injection + `EditText` guard, Litho/DiffUtil/`equals` hooks |
 
 > **Localization:** All user-facing Anti-Recall strings (cold-start tip, notification channel/title/body, `[Recalled]` prefix, and fallback summaries) are centralized in pure Kotlin [Strings.kt](app/src/main/java/dhp/tpl/groupstickerfix/Strings.kt) so EN/VI switching works identically on both root LSPosed and non-root LSPatch.
 
@@ -122,6 +122,9 @@ Every single target is resolved through `Resolver.resolve(lp, modulePath, expect
 | `msgr_ar_border_diff_v1` | `"ThreadViewGroupSection"`, `"skip_layout_before_insert"` + `MessageRowComponent` invoking `RenderMessageOrchestrator` | `OnCheckIsSameContent` + `isEquivalentProps` hooks |
 | `msgr_ar_diff_cb_v1` | `"DataDiffSection"`, `"DataDiffSection:RenderInfoNull"` -> 3-arg callback -> `(int, int) -> boolean` | `DiffUtil.Callback.areContentsTheSame` hook |
 | `msgr_ar_border_drawable_v1` | `borderCompRender` -> 4-arg primitive comp -> singleton field -> `(Context)` factory -> `Drawable` | Recalled border drawable hook |
+| `msgr_ar_e2ee_ds_v1` | `"E2EEStreamingDataSourceInternal"`, `"toggleIsCacheOnly is not supported for E2EEStreamingDataSource"` | Proactive full E2EE video & document (`isDoc`) downloader (`ArE2eeVideoDl.kt`) |
+| `msgr_ar_vo_meta_key_v1` | `Resolver.resolveClass()` from `"click_seen_view_once_media"`, `"click_unseen_view_once_media"` → self-typed non-enum singleton matching `unsentMetaKey`'s interface | `viewOnceMetaKey` for recalled View-Once bubble metadata (`voMeta`) |
+| `msgr_ar_vo_meta_extractor_v1` | `<init>(ThreadKey)` referencing `viewOnceMetaKey` → 8-arg method with `param[7] == int` | `viewOnceMetaExtractorMethod` for cold-start View-Once metadata extraction |
 
 ### Helper Pattern: Deep `findInstanceOf` (Background Observer)
 In `archiveFromObserverCallback`, Messenger's `ThreadViewDataObserverCallback` arguments vary across builds (often wrapped several objects deep). `findInstanceOf(targetCls, obj, depth, seen)` traverses superclasses, `Object` fields, `Iterable`, and arrays up to depth 5 to locate both the `MessageList` and any fresh arguments needed to invoke `lastAdapterMethod` (so photos/media are archived in the background, not only text).
@@ -187,7 +190,7 @@ Fixes implemented:
 
 ### How `uriQualityScore()` & `resolveLocalPhotoCandidate()` Rank Candidates
 
-Implementation in [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2769-L2815):
+Implementation in [ArPhotoHelper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArPhotoHelper.kt):
 
 ```kotlin
 private fun uriQualityScore(uri: String): Int = when {
@@ -220,7 +223,7 @@ if (score > bestScore || (score == bestScore && size > bestSize)) {
 
 Previously, `firstNotNullOfOrNull` stopped at the first `declaredFields` entry that resolved to *any* local file — if `thumbnailUri` (`content_type=0`) appeared before `photoUri` (`content_type=1`), it chose the thumbnail and ignored the full-res file.
 
-Now ([lines 3116-3360](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L3116-L3360)):
+Now (in [ArPhotoHelper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArPhotoHelper.kt)):
 1. Deep-clones every `Parcelable` `Photo` item (preventing multi-photo items from mutating shared `liveCache` objects).
 2. Collects all `strUriFields` and `uriFields` into a deduplicated list, and records `tam-photo:` / `tam-thumbnail:` keys as extra lookup keys (`itemLookupKeys`).
 3. Calls `resolveLocalPhotoCandidate()` on **every** URI candidate and picks the global winner by `(bestScore, bestSize)`.
@@ -249,7 +252,7 @@ If a future update stops showing `score=2` or changes how E2EE photos are tagged
    ```bash
    adb -s 127.0.0.1:5555 shell "su -c 'ls -t /data/data/com.facebook.orca/files/gsf_recalled_vault/records/*.json | head -n 5'"
    ```
-3. If Meta renames `content_type=1` / `content_type=0` (e.g., to a different query parameter or value), update only `uriQualityScore()` ([line 2769](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt#L2769)). Even without a query-param match, the `size > bestSize` tie-breaker automatically prefers larger full-res files.
+3. If Meta renames `content_type=1` / `content_type=0` (e.g., to a different query parameter or value), update only `uriQualityScore()` in [ArPhotoHelper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArPhotoHelper.kt). Even without a query-param match, the `size > bestSize` tie-breaker automatically prefers larger full-res files.
 4. If Meta changes the cache-key prefixes (`tam-photo:` / `tam-thumbnail:`), update the prefix checks inside `promoteThumbnailToFullRes()`.
 
 ---
@@ -274,7 +277,7 @@ When the chat (or Messenger UI) is closed or the screen is off, `adapterHook` do
    - Debounced `3s` per thread (`100ms` while already active), max `4` concurrent pumps (`MAX_CONCURRENT_PUMPS = 4`), `15s` TTL (`PUMP_TTL_SECONDS = 15L`), `1.5s` boot delay (`PUMP_BOOT_DELAY_MS = 1_500L`, skipped when `threadSourceTemplateArgs != null`).
    - Acquires a brief `PARTIAL_WAKE_LOCK` (`gsf:ar-pump`) when `!pm.isInteractive`.
    - Reuses Messenger's real `args[3]` executor when available, clones the config object with `Unsafe.allocateInstance()` swapping `threadId` (`String` + matching `long` field), instantiates `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer, and calls `addObserver`.
-   - **Passive delivery (fixes `libstartup.so` `UtilityContext` deadlock):** Previously, firing 3–7 staggered `requestFetch(0)` calls on synthetic `MailboxThreadDataSource` instances triggered a `libstartup.so` spinloop bug (saturated `fcvtzu` deadline `0xFFFFFFFFFFFFFFFF` failing signed `deadline - now < 1` while holding `ExecutionContext::mutex`), pinning `UtilityContext` at 93–100% CPU until Android killed Messenger for `EXCESSIVE CPU USAGE` (appearing "offline"). Now `pumpThread()` relies on passive `addObserver` delivery and fires **at most 1** fallback `reqFetch(src, 0)` at `600 ms` only if `obsDelivered == false` (set strictly when `archiveFromObserverCallback(args)` sees a non-empty `msgList`, `count > 0`) **and** `hasValidatedNetwork(ctx)` is `true`.
+   - **Passive delivery (fixes `libstartup.so` `UtilityContext` deadlock & network freezes):** Previously, firing staggered `requestFetch(0)` calls on synthetic `MailboxThreadDataSource` instances triggered a `libstartup.so` spinloop bug (saturated `fcvtzu` deadline `0xFFFFFFFFFFFFFFFF` failing signed `deadline - now < 1` while holding `ExecutionContext::mutex`), pinning `UtilityContext` at 93–100% CPU until Android killed Messenger for `EXCESSIVE CPU USAGE` (appearing "offline"). As of `v3.0.7`, `pumpThread()` relies purely on passive `addObserver` delivery with **zero** synthetic `reqFetch(0)` calls.
 4. **Media Archiving (`archiveFromObserverCallback`):**
    - Returns `Boolean` (`true` only when `msgList` has `count > 0`, preventing empty initial callbacks from suppressing the `600 ms` fallback).
    - Uses `findInstanceOf(targetCls, obj, depth, seen)` (depth 5, traversing superclasses, fields, `Iterable`, and arrays) to find the `MessageList` and fresh adapter arguments.
@@ -287,7 +290,7 @@ When the chat (or Messenger UI) is closed or the screen is off, `adapterHook` do
    - Keeps retrying if only `prev.*` was mapped until `att.*` appears (via `upgradePrevToAttPath()`), and backfills missing `1-UUID` full-res TAM mappings (`deriveFullResTamKey()`).
 
 ### Cold-Start Persistence (Survives `LOW_MEMORY` / `SIGKILL` Without Opening a Chat)
-Previously, `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` lived only in RAM — after Android's Low Memory Killer (`reason=3 (LOW_MEMORY)`) killed Messenger, FCM wakeups logged `pump skipped (no template yet)` until a chat was opened once. On `main` (`d57866f`–`c571f52`), **five** version-tagged templates are persisted atomically under `filesDir/gsf_recalled_vault/`:
+Previously, `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` lived only in RAM — after Android's Low Memory Killer (`reason=3 (LOW_MEMORY)`) killed Messenger, FCM wakeups logged `pump skipped (no template yet)` until a chat was opened once. On `main` (`v3.0.7`), **12** template slots plus `attach_type_meta.json` are persisted atomically (`.bak`-backed) under `filesDir/gsf_recalled_vault/`:
 
 1. **`pump_template.json` (Headless `MailboxThreadDataSource` args, `d57866f`, `91404e2`):**
    - Persists `"ver": appVersionCode` (invalidated automatically on Messenger updates) + pure-value config fields (`I`, `J`, `Z`, `String`, boxed primitives) + `args[5..8]` booleans for both `e2ee` and `open` buckets.
@@ -322,7 +325,7 @@ Previously, `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` lived only i
    - **Zero hardcoded JQL column indices:** `recordAndLearnAttachTypeCol()` compares small integer columns (`1..20`) between live `PHOTO` (`5na`) and `STICKER_ASSET` (`5nd`) rows (and later `GIF` rows), persists `{"ver": appVersionCode, "col": ..., "saVal": ..., "phVal": ..., "gifVal": ...}` atomically to **`attach_type_meta.json`**, and loads it on cold start (on Messenger `348119480`, learned `col=8, saVal=1, phVal=2, gifVal=3`).
    - **Sticker asset seeds (`sticker_asset_template.json` / `open_sticker_asset_template.json`):** `persistStickerAssetTemplateIfNeeded()` captures clean `Photo` parcels from live `STICKER_ASSET` (`5nd`) messages (skipping `file://`). On cold start, rows matching `learnedStickerAssetTypeVal` are archived as `"type":"STICKER_ASSET"` with `"item"` (single `Photo` parcel, stripping any `tam-photo:`/`tam-thumbnail:` keys on photo-template fallback, writing `chosenFull` to both URI slots) and `"summary":"[Sticker]"`.
    - **`STICKER_ASSET` restore & promotion fixes:** `rebuildStickerAssetMessage()` calls `remapMediaUrisOnObject(photo, remappedPaths)`, and `promoteThumbnailToFullRes()` handles `stickerAssetModel` (single `Photo`) so cold-start E2EE custom PNG/WebP stickers promote full-res local files and clear `tam-*` cache keys.
-   - **GIF seeds (`gif_template.json` / `open_gif_template.json`):** `persistPhotoTemplateIfNeeded()` routes GIF `PHOTO` records (`image/gif`, `entity_type=6`, `GIPHY`, `Tenor`, or `image/webp` + `/v/t59.2708-21/`) into dedicated GIF templates without polluting `photo_template.json` / `open_photo_template.json`. Cold-start GIF rows rewrite stale `msgr_media:/` fallback strings to `chosenFull`, set `"summary":"[GIF]"`, skip `.mp4` URLs when `isGifByCol` is true, and download candidate `.webp` URLs so `promoteThumbnailToFullRes()` picks the animated WebP (largest file) over static previews.
+   - **GIF seeds (`gif_template.json` / `open_gif_template.json`):** `persistPhotoTemplateIfNeeded()` routes GIF `PHOTO` records (`image/gif`, `entity_type=6`, `GIPHY`, `Tenor`, `image/webp` + `/v/t59.2708-21/`, or E2EE WebP GIFs `image/webp` + `.tam-attachment/` without `tam-photo:`/`tam-thumbnail:`) into dedicated GIF templates without polluting `photo_template.json` / `open_photo_template.json`. Cold-start GIF rows rewrite stale `msgr_media:/` fallback strings to `chosenFull`, set `"summary":"[GIF]"`, skip `.mp4` URLs when `isGifByCol` is true, and download candidate `.webp` URLs so `promoteThumbnailToFullRes()` picks the animated WebP (largest file) over static previews.
    - **Known partial issue:** Some cold-start Open/Group GIF rows (`cTypeCol=3`, `exts=[mp4, webp, webp]` on `cdn.fbsbx.com/v/t59.2708-21/`, e.g., `7544597818421030174`) still archive as `VIDEO` (`5nf`) because an earlier `video/` MIME column sets `isVideo = true` before the `isGifByCol` check runs.
 
 6. **Full `XMA` / Shared Link Capture (`1b5bb15`, `5eb28cf`, verified live):**
@@ -331,8 +334,8 @@ Previously, `threadSourceTemplateE2ee` / `threadSourceTemplateOpen` lived only i
    - Unwraps Facebook/Messenger redirect links (`l.facebook.com`, `lm.facebook.com`, `l.messenger.com` `/l.php?u=...`) via `unwrapFacebookRedirectUrl()`, persists extracted URLs in `"urls"` `JSONArray`, prefers fuller `msgList` row text on `TYPE_TEXT`, and appends missing `"urls"` on restore.
    - Filters internal metadata and expiring media URLs in `isJunkXmaString()` / `isMediaCdnPreviewUrl()`: skips `UNKNOWN`, `XMA_MESSAGE`, `xma_*`, MIME prefixes (`image/`, `video/`, `audio/`), 36-char UUIDs, `/messaging/lightspeed/media_fallback/`, and `access_token=` URLs.
 
-> **Caveat on Android `force-stop`:** `am force-stop` / Settings Force Stop sets `stopped=true`, which blocks **all** FCM/push broadcasts at the OS level until Messenger is opened manually. `kill -9` / `LOW_MEMORY` keeps `stopped=false` and is fully covered by the **10** persisted vault metadata/template files above (`pump_template.json`, `photo_template.json`, `open_photo_template.json`, `video_template.json`, `open_video_template.json`, `sticker_asset_template.json`, `open_sticker_asset_template.json`, `gif_template.json`, `open_gif_template.json`, `attach_type_meta.json`).
-> **Non-root LSPatch:** All anti-recall hooks read prefs through `HookPrefs` (`PrefsProvider` ContentProvider IPC + `ACTION_SYNC_PREFS` broadcast + `filesDir/gsf_prefs_cache.json`), with zero direct `XSharedPreferences` calls.
+> **Caveat on Android `force-stop`:** `am force-stop` / Settings Force Stop sets `stopped=true`, which blocks **all** FCM/push broadcasts at the OS level until Messenger is opened manually. `kill -9` / `LOW_MEMORY` keeps `stopped=false` and is fully covered by the **12** persisted vault metadata/template files above (`pump_template.json` [`e2ee` & `open`], `photo_template.json`, `open_photo_template.json`, `video_template.json`, `open_video_template.json`, `doc_template.json`, `open_doc_template.json`, `sticker_asset_template.json`, `open_sticker_asset_template.json`, `gif_template.json`, `open_gif_template.json`, `attach_type_meta.json`).
+> **Non-root LSPatch:** All anti-recall hooks read prefs through lock-free `HookPrefs` (`syncedCache` + background `gsf-prefs-sync` executor using `PrefsProvider` ContentProvider IPC + `ACTION_SYNC_PREFS` broadcast + `filesDir/gsf_prefs_cache.json`).
 
 ---
 
@@ -359,7 +362,7 @@ Every one of these addresses a real failure mode verified on-device:
 | **Cold-start `AUDIO` / `STICKER` skipped & `https://` audio not remapped on restore** | Added template-free cold-start `AUDIO` (Open + E2EE) and `STICKER` (`stickerIdMethod`) capture, `rf.isFile` skip guard (protects `~125 B` `STICKER` records), and `remappedPaths[uriStr]` lookup in `rebuildAudioMessage()` (verified live). |
 | **Cold-start custom sticker (`STICKER_ASSET` / `5nd`) rendered as static `PHOTO` (`5na`)** | Added self-learning `attach_type_meta.json` (zero hardcoded column indices; learned `col=8, sa=1, ph=2, gif=3`), `sticker_asset_template.json` / `open_sticker_asset_template.json` seeds, `remapMediaUrisOnObject()` in `rebuildStickerAssetMessage()`, and `stickerAssetModel` support in `promoteThumbnailToFullRes()` (verified live on E2EE PNG sticker `66,072 B`). |
 | **Cold-start `GIF` polluting `photo_template.json` or picking static preview** | Added `gif_template.json` / `open_gif_template.json` seeds, `gifVal` learning in `attach_type_meta.json`, `msgr_media:/` rewrite, and `isGifByCol` check before video URL fallback. Verified live on E2EE GIF (`1,119,780 B` & `270,637 B` `.gif`) and warm Open/Group GIF (`242,472 B` animated WebP); *partial*: some cold-start Open/Group GIF rows (`video/` MIME + `cTypeCol=3` + `.mp4` + `.webp`) still archive as `VIDEO`. |
-| **App appearing "offline" / `UtilityContext` 93–100% CPU freeze until `kill -9`** | Two root causes fixed: (1) Throttled `schedulePrune()` to once per 10 min (`PRUNE_INTERVAL_MS`), called `HttpURLConnection.disconnect()`, filtered `resolveTamMapping()` to `media_platform_tam_uri_local_file_mapping_*.xml` with 10s cooldown, short-circuited `logAttachSignatureIfNeeded()`, and tore down synthetic `activePumps[tid]` on native open (`278cd0b`). (2) Disassembled `libstartup.so` and proved synthetic `reqFetch(0)` storms hit a spinloop bug (`deadline_ns` saturating to `0xFFFFFFFFFFFFFFFF` while holding `ExecutionContext::mutex`). Switched `pumpThread()` to passive `addObserver` (real `args[3]` executor, `MAX_CONCURRENT_PUMPS = 4`, `15s` TTL, `1.5s` boot delay skipped if template exists, at most 1 fallback `reqFetch(0)` at `600 ms` only when `obsDelivered == false` and network validated) behind `Prefs.MESSENGER_ANTI_RECALL_BG_PUMP` (`1b5bb15`, `8f9d491`, `05f155f`). |
+| **App appearing "offline" / `UtilityContext` 93–100% CPU freeze until `kill -9`** | Two root causes fixed: (1) Throttled `schedulePrune()` to once per 10 min (`PRUNE_INTERVAL_MS`), called `HttpURLConnection.disconnect()`, filtered `resolveTamMapping()` to `media_platform_tam_uri_local_file_mapping_*.xml` with 10s cooldown, short-circuited `logAttachSignatureIfNeeded()`, and tore down synthetic `activePumps[tid]` on native open (`278cd0b`). (2) Disassembled `libstartup.so` and proved synthetic `reqFetch(0)` storms hit a spinloop bug (`deadline_ns` saturating to `0xFFFFFFFFFFFFFFFF` while holding `ExecutionContext::mutex`). As of `v3.0.7`, `pumpThread()` uses purely passive `addObserver` delivery (real `args[3]` executor, `MAX_CONCURRENT_PUMPS = 4`, `15s` TTL, zero synthetic `reqFetch(0)` calls) behind `Prefs.MESSENGER_ANTI_RECALL_BG_PUMP`. |
 | **Outdated "open E2EE & group chat to activate" toast on every cold start** | `hasPersistedPumpTemplate()` now suppresses the cold-start toast and notification whenever `pump_template.json` matches the current `appVersionCode`. On a brand-new install, shows `"Anti-Recall active — open 1 chat once after fresh install"`. |
 | **Deterministic live-recall UI diffing** | All 4 diff hooks (`OnCheckIsSameContent`, `isEquivalentProps`, `DiffUtil.Callback.areContentsTheSame`, `baseMsg.equals`) delegate to `shouldForceRerenderPair(a, b)` using identity-only `recalledMsgInstances` (never key-based flags). |
 | **E2EE recalled photos stuck blurred / spinning (`photo_template.json` pollution & fast-recall race)** | Deep-cloned multi-photo items (`ba26f76`), preserved `oneUuidCands.take(4) + twoUuidCands.take(12)` and added `±3 ms` drift lookup (`ab8ab68`), added off-UI-thread `photo-wait` (`3.5 s` / `6 s` per `15 s` window, bumped in `v2.6.4-rc1`), matched `photoUriToCacheKeys` by `.tam-attachment/<pk>/` prefix on `tam-retry` completion, persisted unresolved `B-cache` photos to disk before eviction (`v2.6.4-rc1`), added `.bak`-backed auto-renewing templates (`6b3ab72`), nulled `tam-*` keys + real JPEG bounds + unique per-photo UUIDs (`8b7ee2b`), cleared stale `A00`/`A0A`/`A0B` pending/blur state ints, and rejected dirty E2EE templates with non-zero header slots `ints[5]`/`ints[6]` (`28f2184`). |
@@ -368,12 +371,12 @@ Every one of these addresses a real failure mode verified on-device:
 | **Group/Open multi-photo albums only opening photo #1** | Cold-start Open/Group photos inherited the template's single 16-digit numeric attachment ID (`open_photo_template.json`) instead of E2EE's 36-char UUID. `promoteThumbnailToFullRes()` ([ArPhotoHelper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArPhotoHelper.kt)) and `extractColdStartPhotosFromRow()` ([ArColdStart.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArColdStart.kt)) now assign deterministic unique 16-digit numeric IDs to colliding non-message-key numeric ID fields (`c4db5fe`, zero hardcoded obfuscated names). |
 | **View-Once save button / `gsf_vo_video.mp4` cache appearing on normal photos & videos** | `MediaViewFragment` is shared by normal media and modern E2EE View-Once. `isViewOnceMediaViewer(frag)` ([MessengerInstants.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerInstants.kt)) strictly checks `arguments`, `message_key`, `media_message_items_key`, `MediaMessageItem`, and `EphemeralMediaData`/`EphemeralMediaType`/`EphemeralMediaState` before showing the button or caching (`962097c`, `0bf2b34`). |
 
-### Known Notes & Limitations (`v2.6.4-rc2`)
+### Known Notes & Limitations (`v3.0.7`)
 - **Pre-restart recalled E2EE videos:** Once Messenger restarts after an E2EE video is recalled, MSYS drops its attachment metadata permanently (`MCAMailboxAdvancedCryptoTransportMediaErrorDomain Code=3`). Any video already recalled & killed before `v2.6.4-rc2` downloaded it remains playable up to its cached clamped `_play.mp4` prefix; new E2EE videos opened during a live session are downloaded to 100% by `ArE2eeVideoDl.kt`.
 - **OS Doze (`mForceIdle=true`):** On devices where Android forced Doze stays enabled, background sockets for Messenger may be blocked by the OS (`Operation not permitted` / DNS failures) regardless of this module. `dumpsys deviceidle unforce` clears it temporarily.
 - **Open/Group cold-start GIFs:** Rows delivered with an earlier `video/` MIME column alongside `cTypeCol=3` and `[mp4, webp, webp]` URLs may still archive as `VIDEO` (`5nf`).
 - **Template save-guard coverage:** The dirty parcel header (`ints[5]/ints[6] != 0`) save guard currently applies to E2EE `PHOTO` templates (`photo_template.json`). `GIF` (`gif_template.json`), `STICKER_ASSET` (`sticker_asset_template.json`), and `VIDEO` (`video_template.json`) templates remain clean in testing but do not yet share an equivalent header-state guard; stale `VIDEO` durations are already handled at restore time.
-- **Temporary diagnostic logs:** One-shot `photo-dump[recalled]` / `photo-dump[live]`, `xma-dump`, and `e2ee-full-dl` diagnostic log lines remain enabled in `v2.6.4-rc2`.
+- **Temporary diagnostic logs:** One-shot `photo-dump[recalled]` / `photo-dump[live]`, `xma-dump`, and `e2ee-full-dl` diagnostic log lines remain enabled.
 
 ---
 
@@ -409,6 +412,8 @@ On cold start, verify all of these lines appear:
 - `id getters resolved (...)`
 - `timestamp getter resolved (...)`
 - `resolved poison metadata keys (unsent=true, deleted=true)`
+- `resolved View-Once metadata key (ok=true, cls=...)`
+- `resolved View-Once metadata extractor (ok=true, cls=...)`
 - `recall flag getters resolved (...)`
 - `DocMessage resolved -> ...`
 - `models: tombstone=... text=... photo=... video=... audio=... doc=... sticker=... stickerAsset=...`
@@ -432,7 +437,7 @@ What healthy output looks like:
 - Cold-start Open/Group video capture: `cold-start archived VIDEO k=<id> eq8=false open=true urls=2 vSlot=1 tSlot=0 vExt=mp4 tExt=jpg dlCount=2 localSave=true`
 - Open/Group video duration fix on restore: `video-dur-fix durMs=13567 rw=2`
 - Cold-start E2EE video capture & assembly: `cold-start archived VIDEO k=<id> eq8=false pk=<pk> video=<8hex> thumb=<8hex> ... localSave=true` → `exo-video ok k=<id> try=1..7 bytes=<size> full=true`
-- Cold-start voice/sticker capture (*not tested yet*): `cold-start archived AUDIO ...` / `cold-start archived STICKER k=<id> sid=<id>`
+- Cold-start voice/sticker capture: `cold-start archived AUDIO ...` / `cold-start archived STICKER k=<id> sid=<id>`
 - Fast background send: `tam-retry ok k=<id> try=1..7 kind=att bytes=<size>`
 - Missing 1-UUID key healed: `tam-backfill k=<id> 1-uuid -> <name>.jpg`
 - Recalled photo restore: `photo-fix k=<id> strUris=2 pref=<name>.jpg score=2 bytes=<fullres> rw=0..2 keyRw=0..2`

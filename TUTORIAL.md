@@ -32,7 +32,7 @@ A step-by-step guide to installing **Group Sticker Fix** and using every patch a
 - Open the **Updates** tab to check for updates (rate-limit-free GitHub Atom feed), switch between **Release** and **Beta** channels, view full-screen changelogs, and install newer builds (downgrades between Beta and Release are strictly blocked).
 - In **Messenger** and **Instagram** Instants, overlay buttons (Download, Upload, Vault) sit cleanly at **lower-middle left** (`136dp` / `194dp`), and the Vault uses a **pure black** background with **A→Z** person filtering. Viewer overlays are cleared automatically when transitioning from watching someone else's Instants into the camera.
 - Messenger Anti-Recall includes a separate **Notify when a message is recalled** toggle (`messenger_anti_recall_notify`, **OFF by default**). Any failed enabled hook (including Anti-Recall, background pump, E2EE media, and border hooks) surfaces a toast via `PatchMonitor` — no toasts on success.
-- Recent `v3.0.2–v3.0.6` fixes ensure full-resolution Instagram Instants downloads, keep the Vault button visible in Messenger's Capture Instant screen, eliminate random black Vault thumbnails, render recalled photos (including existing vaulted ones) with their true portrait/landscape aspect ratio and EXIF orientation, and save/display **edited text message history** (`messenger_anti_recall_edits`, ON by default with Anti-Recall — showing current text + `[Original]` / `[Chưa chỉnh sửa]` version(s)).
+- Recent `v3.0.2–v3.0.7` updates ensure full-resolution Instagram Instants downloads, keep the Vault button visible in Messenger's Capture Instant screen, eliminate random black Vault thumbnails, render recalled photos (including existing vaulted ones) with their true portrait/landscape aspect ratio and EXIF orientation, save/display **edited text message history** (`messenger_anti_recall_edits`, ON by default with Anti-Recall), add independent **View View-Once media infinitely** (`messenger_view_once_infinite`, ON by default), preserve View-Once recall metadata (`voMeta`) across warm and cold-start chats, recognize E2EE WebP GIFs for template seeding, populate real cold-start `DOC` byte sizes, and move `HookPrefs` reads to a lock-free cache updated off the main thread.
 - Dependent toggles (such as Anti-Recall sub-options, Messenger Video Instant upload, and Zalo Picker Original) are automatically disabled when their required parent toggle is OFF.
 - **Ignore my own recalled & edited messages** (`messenger_anti_recall_skip_own`) defaults to **ON** so your own unsent/edited messages are not recorded.
 - Export or restore all module settings (tweak toggles, theme, language, update channel/auto-check) as JSON from **About → Configuration**.
@@ -138,7 +138,11 @@ Unlocks hidden/subscription-gated custom app icons in Messenger and stops Messen
 > **Disabled by default.**
 Prevents recalled/unsent messages from disappearing in both Open Chats and E2EE Armadillo chats — supporting text, single/multi-photo (including unique IDs for Open/Group albums so every photo opens), video (including proactive 100% E2EE downloads past ExoPlayer's ~50s / ~4.2 MB buffer cap via `ArE2eeVideoDl.kt`, plus clamped `_play.mp4` fallback after restart), voice/audio (with waveform), files/documents (E2EE proactive `e2ee-doc-dl` downloads, cold-start archiving, and recalled Open/Group `XMA` document links converted to native `DOC` bubbles pointing to the local file with exact byte size), stickers/Like 👍, standalone emojis, GIFs, and XMA/links.
 1. Enable **Messenger: keep recalled messages** and force-stop Messenger.
-2. **First-time setup:** open **1 chat once** (and view or send a photo, video, file, sticker, or GIF you want saved — **both your own and other people's messages** seed the templates) to generate the cold-start data templates. They **auto-update** when Messenger updates and renew automatically every 30 min (pump) / 6 h (media). *(Text and voice notes need no template.)*
+2. **First-time setup** (both your own and other people's messages seed the templates):
+   - **Bg Pump:** simply open **1 E2EE chat** and **1 Open/Group chat** once.
+   - **Photo / Video / File / GIF:** view or send one in each chat type (E2EE and Open/Group).
+   - **Sticker:** view or send a **custom/cutout, AI, or keyboard/Gboard WebP sticker** (`StickerAssetMessage`) in each chat type — built-in Messenger store stickers (`StickerMessage`), text, and voice notes need **no** template.
+   - Templates **auto-update** when Messenger updates and renew automatically every 30 min (pump) / 6 h (media).
 3. When someone recalls a message (live or while the app was closed after receiving a notification), it remains visible with a `[Recalled]` / `[Đã thu hồi]` prefix on regular text (standalone emojis keep their clean emoji form).
 4. Recalled messages and local media (including `msys://`, `content://`, and `https://` attachments) are archived privately in `filesDir/gsf_recalled_vault/` so they persist across app restarts.
 > **Note:** E2EE videos already recalled and force-stopped before finishing download remain playable up to their cached prefix because MSYS drops recalled metadata (`Code=3`) on restart. For **Open/Group** documents, only **recalled** bubbles are converted to native local `DOC` (`5ng`); non-recalled live file links stay native Messenger `XMA` (`5nh`).
@@ -152,8 +156,23 @@ Separate toggle to visually distinguish recalled messages from normal messages.
 
 ### Background Chat Pump (`messenger_anti_recall_bg_pump`)
 Passively observes closed chats when notifications arrive after cold start (ON by default).
-1. Uses Messenger's real executor and avoids forced remote `reqFetch` storms to prevent `UtilityContext` CPU stalls.
+1. Uses Messenger's real executor and purely passive `addObserver` delivery (zero synthetic `reqFetch(0)` calls) to avoid `UtilityContext` CPU stalls and network freezes.
 2. Turn this toggle **off** if you only want anti-recall archiving while a chat is open.
+
+### Notify When a Message Is Recalled (`messenger_anti_recall_notify`)
+> **Disabled by default.**
+1. Enable **Messenger: notify when a message is recalled** (requires **keep recalled messages**).
+2. Shows a notification and toast alert whenever someone unsends a message.
+
+### Keep Edited Message History (`messenger_anti_recall_edits`)
+> **ON by default** when **keep recalled messages** is enabled.
+1. Persists prior unedited version(s) of edited text messages in the Disk Vault (`edits` array, up to 20 versions, always keeping the very first original text).
+2. Displays `<current>\n\n[Original]\n<prior>` (localized `[Chưa chỉnh sửa]` in Vietnamese; numbered `1., 2., ...` for multiple edits) during Litho rendering only — underlying `TextMessage` objects stay clean so editing/replying/copying never leaks `[Original]`.
+
+### Ignore My Own Recalled & Edited Messages (`messenger_anti_recall_skip_own`)
+> **ON by default** when **keep recalled messages** is enabled.
+1. Skips storing or displaying recalled/edited history for messages sent by you.
+2. Turn this toggle **off** if you want your own unsent or edited messages recorded as well.
 
 ---
 

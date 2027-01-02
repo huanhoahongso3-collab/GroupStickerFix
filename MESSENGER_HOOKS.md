@@ -299,7 +299,7 @@ All three apps use **DexKit** (`Resolver.resolve`) with zero hardcoded obfuscate
 
 ## 5. Messenger Anti-Recall & Recalled Borders (`MessengerAntiRecall.kt`)
 
-> **Detailed guide:** See [MESSENGER_ANTI_RECALL.md](MESSENGER_ANTI_RECALL.md) for the full up-to-date pure-DexKit architecture, `content_type=1` vs `content_type=0` photo resolution, `null` TAM key rewriting + real JPEG bounds + unique UUID + stale `A00`/`A0A`/`A0B` clearing, bounded `tam-retry` mirroring, `1-UUID` TAM backfill, `.bak`-backed auto-renewing cold-start templates (`pump_template.json`, `{photo,open_photo}_template.json`, `{video,open_video}_template.json`, `{sticker_asset,open_sticker_asset}_template.json`, `{gif,open_gif}_template.json`, `attach_type_meta.json`), `msgr_ar_cold_attach_v1`, local Open/Group & E2EE video saving (50 MB cap, `.v3.exo` assembly, `clampPartialMp4()` for 30s+ videos, HTTP `Range` resume, `mvhd` duration fix), passive `addObserver` background pump (fixing `libstartup.so` `UtilityContext` deadlocks), full `XMA`/link capture (`l.facebook.com` unwrapping & metadata/`access_token` filtering), non-root LSPatch `HookPrefs` pipeline, and porting/debugging checklist.
+> **Detailed guide:** See [MESSENGER_ANTI_RECALL.md](MESSENGER_ANTI_RECALL.md) for the full up-to-date pure-DexKit architecture, `content_type=1` vs `content_type=0` photo resolution, `null` TAM key rewriting + real JPEG bounds + unique UUID + stale `A00`/`A0A`/`A0B` clearing, bounded `tam-retry` mirroring, `1-UUID` TAM backfill, `.bak`-backed auto-renewing cold-start templates (`pump_template.json`, `{photo,open_photo}_template.json`, `{video,open_video}_template.json`, `{doc,open_doc}_template.json`, `{sticker_asset,open_sticker_asset}_template.json`, `{gif,open_gif}_template.json`, `attach_type_meta.json`), `voMeta` View-Once preservation, `edits` render-time history, `msgr_ar_cold_attach_v1`, local Open/Group & E2EE video saving (50 MB cap, `.v3.exo` assembly, `clampPartialMp4()` for 30s+ videos, HTTP `Range` resume, `mvhd` duration fix), purely passive `addObserver` background pump (zero synthetic `reqFetch(0)` calls), full `XMA`/link capture (`l.facebook.com` unwrapping & metadata/`access_token` filtering), lock-free `HookPrefs` pipeline, and porting/debugging checklist.
 
 All anti-recall and border hooks are **100% pure DexKit** (zero hardcoded obfuscated class, method, or field names) and support both **Open Chats** and **E2EE Armadillo chats**.
 
@@ -384,7 +384,7 @@ MessageList (8GR impls: isUnsent / Ebo / EXX / row getters)
   grep -rn "NotificationRecaller\|messenger_android_unsend_notificaiton_retraction\|UnsendMessage" smali_out/
   ```
 
-### E. Native Litho Recalled Borders & Distinct Dashed Emoji Border
+### E. Native Litho Recalled Borders
 - **`msgr_ar_border_providers_v1`:** Method with `paramCount == 6` and `usingStrings("CornersOutlineMessageRepliedToDecorator")` → invoked `(Context, Sa7) -> BorderConfig(int widthDp, int colorArgb)`. Hooks all concrete provider implementations.
 - **`msgr_ar_border_meta_v1`:** Resolves `[repliedDeco, borderCompRender, orchestrator]`:
   - `BorderComponent`: `<init>(Component, float[], int, long)` invoked by `repliedDeco`, plus its 1-arg render method.
@@ -405,7 +405,7 @@ MessageList (8GR impls: isUnsent / Ebo / EXX / row getters)
 - **`msgr_ar_diff_cb_v1`:**
   - Class `usingStrings("DataDiffSection", "DataDiffSection:RenderInfoNull")` → invoked 3-arg `<init>(?, List, List)` callback class → superclass `(int, int) -> boolean` method invoking `Object.equals`.
 - **`baseMsg.equals(Object)`:** Hooked directly on `baseMsgCls` (resolved via `TextMessage.superclass` / `TombstoneMessage.superclass`).
-- **Critical pitfall (why `recalledMsgInstances` instead of `wasRenderedWithBorder`):** During live recall of E2EE TAM voice messages (`AudioMessage`) and files (`DocMessage`), MSYS emits rapid consecutive snapshots. A key-based `wasRenderedWithBorder` flag set by a preempted async layout caused the UI to keep showing the unbordered pre-recall message. Instead, only post-recall cloned/built `finalMsg` instances are placed in `recalledMsgInstances` (`WeakHashMap`), and all 4 diff hooks delegate to `shouldForceRerenderPair(sa7A, sa7B)`:
+- **Critical pitfall (why `recalledMsgInstances` instead of `wasRenderedWithBorder`):** During live recall of E2EE TAM voice messages (`AudioMessage`) and files (`DocMessage`), MSYS emits rapid consecutive snapshots. A key-based `wasRenderedWithBorder` flag set by a preempted async layout caused the UI to keep showing the unbordered pre-recall message. Instead, only post-recall cloned/built `finalMsg` instances are placed in `recalledMsgInstances` (identity-only `WeakIdentityKey` inside `ConcurrentHashMap`), and all 4 diff hooks delegate to `shouldForceRerenderPair(sa7A, sa7B)`:
   - `recA != recB` → always `false` (forces re-render).
   - `recA == true && recB == true` → equal (no loop).
   - `sa7A === sa7B && !recA && isRecalledMsg(sa7A)` → `false` (forces re-render).
@@ -432,7 +432,7 @@ When a message arrives while the chat (or app) is closed (e.g., lock screen or a
      - `NotificationManager.notify(String, int, Notification)` (parses numeric thread ID from `tag`, `shortcutId`, `channelId`, or `extras`).
      - `MessagesNotificationManager` `onNewMessageNotification` (checks direct `ThreadKey` field on notification object and nested `Message.threadKey`).
      - `Activity.onResume` for recently notified thread IDs (`pumpRecentThreads`).
-  3. Spawns a short-lived headless `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer (reusing Messenger's real `args[3]` executor when available; debounced `3s` per thread, max `4` concurrent, `15s` TTL, `1.5s` boot delay skipped if template exists). Uses passive `addObserver` delivery with at most 1 fallback `requestFetch(0)` at `600 ms` only when no non-empty `msgList` arrived and network is validated (avoiding `libstartup.so` `UtilityContext` spinlocks). Gated by `Prefs.MESSENGER_ANTI_RECALL_BG_PUMP` (ON by default).
+  3. Spawns a short-lived headless `MailboxThreadDataSource` with a dynamic `Proxy` no-op observer (reusing Messenger's real `args[3]` executor when available; debounced `3s` per thread, max `4` concurrent, `15s` TTL, `1.5s` boot delay skipped if template exists). Uses purely passive `addObserver` delivery (zero synthetic `requestFetch(0)` calls as of `v3.0.7`, avoiding `libstartup.so` `UtilityContext` spinlocks and network freezes). Gated by `Prefs.MESSENGER_ANTI_RECALL_BG_PUMP` (ON by default).
 - **Media mirroring (`mirrorUriToVault` & `ArE2eeVideoDl.kt`):**
   - Collects `msys://`, `content://`, and `https://` URIs from Photo, Video, Audio, Doc, Sticker, and StickerAsset payloads and downloads/copies the bytes into `filesDir/gsf_recalled_vault/media/` (respecting `MAX_SINGLE_MEDIA_BYTES` / `MAX_TOTAL_MEDIA_BYTES`, `64 KB` buffer, `45s` timeout, HTTP `Range` resume, extension preservation, and `clampPartialMp4()` for 30s+ videos).
   - **`msgr_ar_e2ee_ds_v1` (`v2.6.4-rc2`+, extended for `DOC`):** Resolves `E2EEStreamingDataSourceInternal` via DexKit strings (`"E2EEStreamingDataSourceInternal"`, `"toggleIsCacheOnly is not supported for E2EEStreamingDataSource"`), hooks its 7-arg constructor to snapshot session args and its `open(DataSpec) -> long` method to detect `.tam-attachment/` videos (and queues `isDoc` URIs until a template is captured). For videos, after `.v3.exo` goes idle (`3s`), opens a fresh `DataSource` at the contiguous byte cursor (`(Uri, String?, Long, Long)`) and streams the remaining bytes straight to `<hash>_video.mp4` (`100%`) past ExoPlayer's ~50s / ~4.2 MB buffer ceiling, deleting `_play.mp4` and updating `records/*.json` atomically. For documents (`isDoc = true`), skips `.v3.exo`/MP4 clamping and streams straight to `<hash>_doc.<ext>`. Post-restart recalled videos still fall back to clamped `_play.mp4` because MSYS drops recalled metadata (`ErrorDomain Code=3`).
@@ -449,10 +449,11 @@ When a message arrives while the chat (or app) is closed (e.g., lock screen or a
   ```
 
 ### G. Non-Root (LSPatch) Preference Sync & Centralized Strings (`PrefsProvider.kt`, `Prefs.kt`, `Strings.kt`, `SettingsActivity.kt`, `HookEntry.kt`)
-- Root **LSPosed** uses `XSharedPreferences` (throttled with a `500ms` reload TTL in `HookPrefs.canUseXprefs()` so hot hooks like `baseMsg.equals` and `Drawable.draw` stay fast).
-- Non-root **LSPatch** reads settings via:
-  1. Exported read-only `PrefsProvider` (`content://dhp.tpl.groupstickerfix.prefs`, method `get_all`).
-  2. `ACTION_SYNC_PREFS` broadcast sent by `SettingsActivity` to all 4 target packages on create and on every change.
+- **Lock-free `HookPrefs` (`v3.0.7`):** All `HookPrefs.enabled()`, `string()`, and `long()` calls read strictly from `syncedCache` (`ConcurrentHashMap`, updated in-place without `clear()`) so main-thread hooks can never block on `XSharedPreferences.awaitLoadedLocked()`. Refreshing runs exclusively on the background `gsf-prefs-sync` executor (`SYNC_TTL_MS = 1_500L`).
+- Root **LSPosed** refreshes `syncedCache` from `XSharedPreferences` (on `hasFileChanged()`).
+- Non-root **LSPatch** (Local mode only) reads and syncs settings via:
+  1. Exported `PrefsProvider` (`content://dhp.tpl.groupstickerfix.prefs`, methods `get_all` and `report_seeds`).
+  2. `ACTION_SYNC_PREFS`, `ACTION_QUERY_SEEDS`, and `ACTION_FORCE_STOP` broadcasts pushed by `SettingsActivity` to all 4 target packages.
   3. Cold-start JSON cache (`filesDir/gsf_prefs_cache.json`) loaded via `HookPrefs.initForTarget(dataDir)` before hooks run.
 - **Centralized bilingual strings (`Strings.kt`):** Every user-facing EN/VI string across the module UI and all hooked-app overlays, dialogs, toasts, notifications, and anti-recall fallback summaries lives in pure Kotlin `Strings.kt` (zero `R.string` dependency). `Strings.isVietnamese(ctx)` calls `HookPrefs.string("language_mode", "system", ctx)`, ensuring live language switching works identically on both root LSPosed and non-root LSPatch.
 - **Verify `PrefsProvider` IPC directly:**
