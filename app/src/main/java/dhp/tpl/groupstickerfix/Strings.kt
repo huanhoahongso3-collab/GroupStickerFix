@@ -149,6 +149,27 @@ object Strings {
     fun updateCheckNow(vi: Boolean) = pick(vi, "Check for updates", "Kiểm tra cập nhật")
     fun updatePrefsSection(vi: Boolean) = pick(vi, "Preferences", "Tùy chọn cập nhật")
     fun updateDownloadInstallFull(vi: Boolean) = pick(vi, "Download & Install", "Tải & Cài đặt")
+    fun updateUpToDateHeadline(vi: Boolean) = pick(vi, "You're up to date", "Bạn đang ở bản mới nhất")
+    fun updateUpToDateSub(vi: Boolean, ver: String, channel: String) = pick(
+        vi,
+        "Running v$ver on $channel channel",
+        "Đang dùng v$ver trên kênh $channel",
+    )
+    fun updateCheckAgain(vi: Boolean) = pick(vi, "Check again", "Kiểm tra lại")
+    fun updateAllReleases(vi: Boolean) = pick(vi, "All releases & changelogs", "Tất cả phiên bản & thay đổi")
+    fun updateInstalledBadge(vi: Boolean) = pick(vi, "Installed", "Đang cài")
+    fun updateLatestBadge(vi: Boolean) = pick(vi, "Latest", "Mới nhất")
+    fun updateInstallVersion(vi: Boolean, tag: String) = pick(vi, "Install $tag", "Cài $tag")
+    fun updateViewOlderGithub(vi: Boolean) = pick(
+        vi,
+        "View all older releases on GitHub",
+        "Xem tất cả bản cũ hơn trên GitHub",
+    )
+    fun updateNoChangelog(vi: Boolean) = pick(
+        vi,
+        "No changelog notes for this release.",
+        "Không có ghi chú thay đổi cho bản này.",
+    )
 
     // Hooked-app update notification
     fun updateNotifChannelName(vi: Boolean) = pick(vi, "App Updates", "Cập nhật ứng dụng")

@@ -42,6 +42,9 @@ import android.widget.TextView
  * (no AndroidX Material dependency required, safe inside both module and hooked processes).
  */
 object M3Ui {
+    val fontMedium: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    val fontBold: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.BOLD) }
+
     object Shape {
         const val EXTRA_SMALL = 4
         const val SMALL = 8
@@ -498,8 +501,8 @@ object M3Ui {
 
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(pal.surfaceContainer, px(ctx, 28).toFloat(), pal.outlineVariant, 1)
-            elevation = px(ctx, 12).toFloat()
+            background = roundedBg(pal.surfaceContainerHigh, px(ctx, Shape.EXTRA_LARGE).toFloat())
+            elevation = px(ctx, 16).toFloat()
             setPadding(px(ctx, 20), px(ctx, 22), px(ctx, 20), px(ctx, 16))
         }
 
@@ -625,8 +628,8 @@ object M3Ui {
 
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(pal.surfaceContainer, px(ctx, Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, 1)
-            elevation = px(ctx, 12).toFloat()
+            background = roundedBg(pal.surfaceContainerHigh, px(ctx, Shape.EXTRA_LARGE).toFloat())
+            elevation = px(ctx, 16).toFloat()
             setPadding(px(ctx, 24), px(ctx, 24), px(ctx, 24), px(ctx, 20))
         }
 
@@ -721,8 +724,8 @@ object M3Ui {
 
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(pal.surfaceContainer, px(ctx, Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, 1)
-            elevation = px(ctx, 12).toFloat()
+            background = roundedBg(pal.surfaceContainerHigh, px(ctx, Shape.EXTRA_LARGE).toFloat())
+            elevation = px(ctx, 16).toFloat()
             setPadding(px(ctx, 20), px(ctx, 22), px(ctx, 20), px(ctx, 16))
         }
 
@@ -816,6 +819,7 @@ object M3Ui {
         LANGUAGE,
         RELEASE_TAG,
         CHECK_CIRCLE,
+        ARROW_BACK,
     }
 
     /**
@@ -954,6 +958,11 @@ object M3Ui {
                         canvas.drawLine(u(8.4f), u(12.2f), u(11f), u(14.8f), p)
                         canvas.drawLine(u(11f), u(14.8f), u(16f), u(9.6f), p)
                     }
+                    IconKind.ARROW_BACK -> {
+                        canvas.drawLine(u(19f), u(12f), u(5f), u(12f), p)
+                        canvas.drawLine(u(11f), u(6f), u(5f), u(12f), p)
+                        canvas.drawLine(u(11f), u(18f), u(5f), u(12f), p)
+                    }
                 }
                 canvas.restore()
             }
@@ -996,16 +1005,11 @@ object M3Ui {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.surfaceContainer)
         }
-        // Subtle 1dp top hairline
-        outer.addView(View(ctx).apply {
-            setBackgroundColor(withAlpha(pal.outlineVariant, 0x88))
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(ctx, 1).coerceAtLeast(1)))
-
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = px(ctx, 76)
-            setPadding(px(ctx, 8), px(ctx, 8), px(ctx, 8), px(ctx, 8))
+            minimumHeight = px(ctx, 80)
+            setPadding(px(ctx, 8), px(ctx, 10), px(ctx, 8), px(ctx, 10))
         }
         outer.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
@@ -1043,7 +1047,7 @@ object M3Ui {
                 ),
             )
             label.setTextColor(if (active) pal.onSurface else pal.onSurfaceVariant)
-            label.setTypeface(label.typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+            label.typeface = if (active) fontBold else fontMedium
         }
 
         tabs.forEachIndexed { idx, tab ->
@@ -1156,16 +1160,15 @@ object M3Ui {
 
         fun render() {
             val outer = px(ctx, 24).toFloat()
-            val inner = px(ctx, Shape.EXTRA_SMALL).toFloat()
+            val inner = px(ctx, 6).toFloat()
             btns.forEachIndexed { idx, tv ->
                 val sel = idx == current
                 val leftR = if (idx == 0) outer else inner
                 val rightR = if (idx == btns.lastIndex) outer else inner
                 val radii = floatArrayOf(leftR, leftR, rightR, rightR, rightR, rightR, leftR, leftR)
                 val shape = GradientDrawable().apply {
-                    setColor(if (sel) pal.secondaryContainer else pal.surfaceContainerHigh)
+                    setColor(if (sel) pal.secondaryContainer else pal.surfaceContainerHighest)
                     cornerRadii = radii
-                    if (!sel) setStroke(px(ctx, 1).coerceAtLeast(1), pal.outlineVariant)
                 }
                 val mask = GradientDrawable().apply {
                     setColor(Color.WHITE)
@@ -1174,7 +1177,7 @@ object M3Ui {
                 tv.text = if (sel) "✓ ${options[idx]}" else options[idx]
                 tv.isSelected = sel
                 tv.setTextColor(if (sel) pal.onSecondaryContainer else pal.onSurface)
-                tv.setTypeface(tv.typeface, if (sel) Typeface.BOLD else Typeface.NORMAL)
+                tv.typeface = if (sel) fontBold else fontMedium
                 tv.background = RippleDrawable(ColorStateList.valueOf(pal.ripple), shape, mask)
             }
         }
@@ -1182,10 +1185,10 @@ object M3Ui {
         options.forEachIndexed { idx, label ->
             val tv = TextView(ctx).apply {
                 text = label
-                textSize = 13f
+                textSize = 13.5f
                 maxLines = 1
                 gravity = Gravity.CENTER
-                minimumHeight = px(ctx, 44)
+                minimumHeight = px(ctx, 48)
                 setPadding(px(ctx, 10), px(ctx, 8), px(ctx, 10), px(ctx, 8))
                 applyExpressivePress(this)
                 setOnClickListener {
@@ -1196,7 +1199,7 @@ object M3Ui {
                 }
             }
             btns.add(tv)
-            row.addView(tv, LinearLayout.LayoutParams(0, px(ctx, 44), 1f).apply {
+            row.addView(tv, LinearLayout.LayoutParams(0, px(ctx, 48), 1f).apply {
                 if (idx < options.lastIndex) marginEnd = px(ctx, 3)
             })
         }

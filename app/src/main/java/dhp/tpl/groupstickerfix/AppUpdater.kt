@@ -91,14 +91,21 @@ object AppUpdater {
         ver to code
     }.getOrDefault("0.0.0" to 0L)
 
-    fun installedModuleVersion(ctx: Context): String {
+    fun installedModuleVersion(ctx: Context, modulePath: String = ""): String? {
         val pkgVer = runCatching {
-            ctx.packageManager.getPackageInfo(Prefs.MODULE_PKG, 0).versionName
-        }.getOrNull()
-        if (!pkgVer.isNullOrEmpty()) return pkgVer
+            ctx.packageManager.getPackageInfo(Prefs.MODULE_PKG, 0)?.versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (pkgVer != null) return pkgVer
+        if (modulePath.isNotEmpty()) {
+            val arcVer = runCatching {
+                @Suppress("DEPRECATION")
+                ctx.packageManager.getPackageArchiveInfo(modulePath, 0)?.versionName
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (arcVer != null) return arcVer
+        }
         return runCatching {
-            HookPrefs.string(Prefs.KEY_MODULE_VERSION, Prefs.FALLBACK_MODULE_VERSION, ctx)
-        }.getOrDefault(Prefs.FALLBACK_MODULE_VERSION)
+            HookPrefs.string(Prefs.KEY_MODULE_VERSION, "", ctx)
+        }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     private fun fetchLatestStableTagByRedirect(): String? {
@@ -149,13 +156,14 @@ object AppUpdater {
      * Schedules a throttled, rate-limit-free update check `4s` after a hooked app starts.
      * Posts a notification (falling back to Toast) opening `SettingsActivity`'s Updates tab.
      */
-    fun scheduleHookedAppAutoCheck(ctx: Context) {
+    fun scheduleHookedAppAutoCheck(ctx: Context, modulePath: String = "") {
         if (!hookedCheckStarted.compareAndSet(false, true)) return
         val appCtx = ctx.applicationContext ?: ctx
         mainHandler.postDelayed({
             if (!HookPrefs.enabled(Prefs.UPDATE_AUTO_CHECK)) return@postDelayed
             Thread({
                 runCatching {
+                    val installedVer = installedModuleVersion(appCtx, modulePath) ?: return@runCatching
                     val channel = HookPrefs.string(Prefs.UPDATE_CHANNEL, Prefs.UPDATE_CHANNEL_RELEASE, appCtx)
                     val metaFile = File(appCtx.cacheDir, AUTO_CHECK_META_FILE)
                     val now = System.currentTimeMillis()
@@ -171,16 +179,13 @@ object AppUpdater {
                     val latest = releases.firstOrNull()
                     meta.put("lastCheckMs", now)
                     meta.put("channel", channel)
-                    if (latest != null) {
-                        val installedVer = installedModuleVersion(appCtx)
-                        if (compareVersions(latest.tag, installedVer) > 0) {
-                            val lastTag = meta.optString("notifiedTag", "")
-                            val lastNotif = meta.optLong("notifiedMs", 0L)
-                            if (lastTag != latest.tag || now - lastNotif >= AUTO_NOTIFY_INTERVAL_MS) {
-                                meta.put("notifiedTag", latest.tag)
-                                meta.put("notifiedMs", now)
-                                postUpdateNotification(appCtx, installedVer, latest.tag)
-                            }
+                    if (latest != null && compareVersions(latest.tag, installedVer) > 0) {
+                        val lastTag = meta.optString("notifiedTag", "")
+                        val lastNotif = meta.optLong("notifiedMs", 0L)
+                        if (lastTag != latest.tag || now - lastNotif >= AUTO_NOTIFY_INTERVAL_MS) {
+                            meta.put("notifiedTag", latest.tag)
+                            meta.put("notifiedMs", now)
+                            postUpdateNotification(appCtx, installedVer, latest.tag)
                         }
                     }
                     runCatching { metaFile.writeText(meta.toString(), Charsets.UTF_8) }

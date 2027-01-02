@@ -83,7 +83,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                         val app = param.args.getOrNull(0) as? Application ?: return
                         if (app.packageName != pkg) return
                         HookPrefs.attachContext(app)
-                        AppUpdater.scheduleHookedAppAutoCheck(app)
+                        AppUpdater.scheduleHookedAppAutoCheck(app, modulePath)
                         try {
                             val receiver = object : BroadcastReceiver() {
                                 override fun onReceive(context: Context?, intent: Intent?) {

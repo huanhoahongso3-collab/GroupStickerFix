@@ -5,14 +5,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.Html
-import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -104,10 +101,7 @@ class SettingsActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val requested = intent?.getStringExtra(EXTRA_OPEN_TAB)
-        if (requested != null) {
-            selectTab(tabIdToIndex(requested))
-        }
+        intent?.getStringExtra(EXTRA_OPEN_TAB)?.let { selectTab(tabIdToIndex(it)) }
     }
 
     override fun onDestroy() {
@@ -151,64 +145,72 @@ class SettingsActivity : Activity() {
             }
         }
 
+        fun makeLargeTopBar(title: String): TextView = TextView(this).apply {
+            text = title
+            textSize = 30f
+            typeface = M3Ui.fontBold
+            setTextColor(pal.onSurface)
+            letterSpacing = -0.025f
+            setPadding(px(4), px(12), px(4), px(6))
+        }
+
+        fun makeSectionLabel(title: String, trailingText: String? = null): LinearLayout {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(12), px(18), px(12), px(8))
+            }
+            row.addView(TextView(this).apply {
+                text = title
+                textSize = 13.5f
+                typeface = M3Ui.fontMedium
+                setTextColor(pal.primary)
+                letterSpacing = 0.01f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (trailingText != null) {
+                row.addView(TextView(this).apply {
+                    text = trailingText
+                    textSize = 11.5f
+                    typeface = M3Ui.fontBold
+                    setTextColor(pal.onSurfaceVariant)
+                    setPadding(px(10), px(3), px(10), px(3))
+                    background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
+                })
+            }
+            return row
+        }
+
         // =====================================================================
         // TAB 1: TWEAKS
         // =====================================================================
         val tweaksCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.surface)
-            setPadding(px(16), px(18), px(16), px(24))
+            setPadding(px(16), px(16), px(16), px(28))
         }
-
-        val heroCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainerLow, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
-            setPadding(px(20), px(20), px(20), px(18))
-        }
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        titleRow.addView(TextView(this).apply {
-            text = Strings.APP_NAME
-            textSize = 26f
-            setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = -0.02f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        titleRow.addView(TextView(this).apply {
-            text = "v$installedVer ($installedCode)"
-            textSize = 11.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(pal.onSurfaceVariant)
-            setPadding(px(10), px(4), px(10), px(4))
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
-        })
-        heroCard.addView(titleRow)
-        heroCard.addView(TextView(this).apply {
+        tweaksCol.addView(makeLargeTopBar(Strings.APP_NAME))
+        tweaksCol.addView(TextView(this).apply {
             val statusText = if (shared) Strings.statusLsposedActive(vi) else Strings.statusLsposedInactive(vi)
             text = "●  $statusText"
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
+            textSize = 12f
+            typeface = M3Ui.fontBold
             setTextColor(if (shared) pal.onTertiaryContainer else pal.onErrorContainer)
-            setPadding(px(12), px(6), px(12), px(6))
+            setPadding(px(12), px(5), px(12), px(5))
             background = M3Ui.roundedBg(
                 fillColor = if (shared) pal.tertiaryContainer else pal.errorContainer,
                 radiusPx = px(M3Ui.Shape.FULL).toFloat(),
             )
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = px(10)
+                leftMargin = px(4)
+                bottomMargin = px(10)
             }
         })
-        tweaksCol.addView(heroCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(8)
-        })
 
-        // Inline update banner (hidden until auto-check detects a newer release on selected channel)
+        // Inline update banner (shown ONLY when a newer release exists on the active channel)
         val bannerTextTv = TextView(this).apply {
-            textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
+            textSize = 14f
+            typeface = M3Ui.fontMedium
             setTextColor(pal.onPrimaryContainer)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = px(10)
@@ -216,23 +218,23 @@ class SettingsActivity : Activity() {
         }
         val bannerViewBtn = TextView(this).apply {
             text = Strings.updateBannerAction(vi)
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(38)
-            setPadding(px(16), px(6), px(16), px(6))
+            textSize = 13f
+            typeface = M3Ui.fontBold
+            minimumHeight = px(40)
+            setPadding(px(16), px(8), px(16), px(8))
             M3Ui.pillTextStyle(this, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
             setOnClickListener { selectTab(1) }
         }
         val updateBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = M3Ui.roundedBg(pal.primaryContainer, px(24).toFloat())
-            setPadding(px(16), px(12), px(14), px(12))
+            background = M3Ui.roundedBg(pal.primaryContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
+            setPadding(px(18), px(14), px(14), px(14))
             visibility = View.GONE
             addView(ImageView(this@SettingsActivity).apply {
                 setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.UPDATE, pal.onPrimaryContainer, 22))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(px(22), px(22)).apply { marginEnd = px(10) })
+            }, LinearLayout.LayoutParams(px(22), px(22)).apply { marginEnd = px(12) })
             addView(bannerTextTv)
             addView(bannerViewBtn)
         }
@@ -243,30 +245,10 @@ class SettingsActivity : Activity() {
         val groups = Prefs.TWEAKS.groupBy { it.targetPkg }
         for ((pkg, tweaks) in groups) {
             val appName = Prefs.TARGET_APPS[pkg] ?: pkg
-            val sectionHeader = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(px(10), px(16), px(10), px(8))
-            }
-            sectionHeader.addView(TextView(this).apply {
-                text = appName
-                textSize = 14f
-                setTextColor(pal.primary)
-                setTypeface(typeface, Typeface.BOLD)
-                letterSpacing = 0.02f
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            val countPill = TextView(this).apply {
-                val activeCount = tweaks.count { prefs.getBoolean(it.key, Prefs.defaultValue(it.key)) }
-                text = "$activeCount/${tweaks.size}"
-                textSize = 11.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(pal.onSurfaceVariant)
-                setPadding(px(10), px(3), px(10), px(3))
-                background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
-            }
-            sectionHeader.addView(countPill)
-            tweaksCol.addView(sectionHeader)
+            val secRow = makeSectionLabel(appName, "0/${tweaks.size}")
+            val countPill = secRow.getChildAt(1) as TextView
+            countPill.text = "${tweaks.count { prefs.getBoolean(it.key, Prefs.defaultValue(it.key)) }}/${tweaks.size}"
+            tweaksCol.addView(secRow)
 
             val groupCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             tweaks.forEachIndexed { idx, t ->
@@ -277,7 +259,7 @@ class SettingsActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                     minimumHeight = px(64)
                     background = M3Ui.segmentedItemBg(this@SettingsActivity, idx, tweaks.size, pal.surfaceContainer, pal.ripple)
-                    setPadding(px(18), px(14), px(16), px(14))
+                    setPadding(px(20), px(15), px(16), px(15))
                     contentDescription = "$titleStr. $summaryStr"
                 }
                 val texts = LinearLayout(this).apply {
@@ -289,12 +271,12 @@ class SettingsActivity : Activity() {
                 texts.addView(TextView(this).apply {
                     text = titleStr
                     textSize = 15.5f
+                    typeface = M3Ui.fontMedium
                     setTextColor(pal.onSurface)
-                    setTypeface(typeface, Typeface.BOLD)
                 })
                 texts.addView(TextView(this).apply {
                     text = summaryStr
-                    textSize = 12.5f
+                    textSize = 13f
                     setTextColor(pal.onSurfaceVariant)
                     setLineSpacing(px(2).toFloat(), 1f)
                     setPadding(0, px(3), 0, 0)
@@ -306,8 +288,7 @@ class SettingsActivity : Activity() {
                 ) { on ->
                     prefs.edit().putBoolean(t.key, on).commit()
                     syncPrefsToTargets(prefs)
-                    val activeCount = tweaks.count { prefs.getBoolean(it.key, Prefs.defaultValue(it.key)) }
-                    countPill.text = "$activeCount/${tweaks.size}"
+                    countPill.text = "${tweaks.count { prefs.getBoolean(it.key, Prefs.defaultValue(it.key)) }}/${tweaks.size}"
                     if (t.key == Prefs.MESSENGER_ANTI_RECALL && on) {
                         M3Ui.showExpressiveDialog(
                             ctx = this@SettingsActivity,
@@ -324,214 +305,144 @@ class SettingsActivity : Activity() {
                 row.addView(texts)
                 row.addView(sw)
                 groupCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (idx < tweaks.lastIndex) bottomMargin = px(3)
+                    if (idx < tweaks.lastIndex) bottomMargin = px(2)
                 })
             }
-            tweaksCol.addView(groupCol, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = px(6)
-            })
+            tweaksCol.addView(groupCol)
         }
         val tweaksScroll = wrapTabContent(tweaksCol)
 
         // =====================================================================
-        // TAB 2: UPDATES
+        // TAB 2: UPDATES (Smart Up-to-Date / Available + All Old Changelogs)
         // =====================================================================
         val updatesCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.surface)
-            setPadding(px(16), px(18), px(16), px(24))
+            setPadding(px(16), px(16), px(16), px(28))
         }
+        updatesCol.addView(makeLargeTopBar(Strings.navUpdates(vi)))
 
         val updHeroCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainerLow, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
+            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
             setPadding(px(20), px(20), px(20), px(20))
         }
-        val updHeaderRow = LinearLayout(this).apply {
+        val updHeroTop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        updHeaderRow.addView(ImageView(this).apply {
-            setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.UPDATE, pal.primary, 26))
+        val updIconFrame = FrameLayout(this).apply {
+            background = M3Ui.roundedBg(pal.tertiaryContainer, px(M3Ui.Shape.FULL).toFloat())
+        }
+        val updHeroIcon = ImageView(this).apply {
+            setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.CHECK_CIRCLE, pal.onTertiaryContainer, 24))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(px(26), px(26)).apply { marginEnd = px(12) })
-        val updTitleTv = TextView(this).apply {
-            text = Strings.updateTitle(vi)
-            textSize = 24f
+        }
+        updIconFrame.addView(updHeroIcon, FrameLayout.LayoutParams(px(24), px(24), Gravity.CENTER))
+        updHeroTop.addView(updIconFrame, LinearLayout.LayoutParams(px(46), px(46)).apply { marginEnd = px(14) })
+
+        val updHeroTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val updHeadlineTv = TextView(this).apply {
+            text = Strings.updateChecking(vi)
+            textSize = 19f
+            typeface = M3Ui.fontBold
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = -0.02f
         }
-        updHeaderRow.addView(updTitleTv)
-        updHeroCard.addView(updHeaderRow)
-
-        val updStatusTv = TextView(this).apply {
-            text = Strings.updateUpToDate(vi, installedVer)
-            textSize = 13.5f
-            setTextColor(pal.onSurfaceVariant)
-            setLineSpacing(px(3).toFloat(), 1f)
-            setPadding(0, px(10), 0, px(10))
-        }
-        updHeroCard.addView(updStatusTv)
-
-        val updInstalledPill = TextView(this).apply {
+        val updSubTv = TextView(this).apply {
             text = Strings.updateInstalledVersion(vi, installedVer, installedCode)
-            textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
+            textSize = 13f
             setTextColor(pal.onSurfaceVariant)
-            setPadding(px(12), px(5), px(12), px(5))
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
+            setPadding(0, px(2), 0, 0)
         }
-        val updLatestPill = TextView(this).apply {
-            textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(px(12), px(5), px(12), px(5))
-            visibility = View.GONE
-        }
-        updHeroCard.addView(updInstalledPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(6)
-        })
-        updHeroCard.addView(updLatestPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(12)
-        })
+        updHeroTexts.addView(updHeadlineTv)
+        updHeroTexts.addView(updSubTv)
+        updHeroTop.addView(updHeroTexts)
+        updHeroCard.addView(updHeroTop)
 
         val updProgressBar = M3Ui.createExpressiveProgressBar(this, pal).apply {
             visibility = View.GONE
         }
         updHeroCard.addView(updProgressBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(6)
+            topMargin = px(16)
         })
-
         val updProgressTv = TextView(this).apply {
             textSize = 12f
             setTextColor(pal.onSurfaceVariant)
             visibility = View.GONE
-            setPadding(0, 0, 0, px(10))
+            setPadding(0, px(6), 0, 0)
         }
         updHeroCard.addView(updProgressTv)
 
         val updBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, px(4), 0, 0)
+            setPadding(0, px(16), 0, 0)
         }
         val updPrimaryBtn = TextView(this).apply {
-            text = Strings.updateCheckNow(vi)
+            text = Strings.updateCheckAgain(vi)
             textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(48)
-            setPadding(px(22), px(10), px(22), px(10))
-            M3Ui.pillTextStyle(this, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
+            typeface = M3Ui.fontBold
+            minimumHeight = px(46)
+            setPadding(px(20), px(10), px(20), px(10))
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
         }
         val updCancelBtn = TextView(this).apply {
             text = Strings.cancel(vi)
             textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(48)
+            typeface = M3Ui.fontBold
+            minimumHeight = px(46)
             setPadding(px(18), px(10), px(18), px(10))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
             visibility = View.GONE
         }
-        updBtnRow.addView(updPrimaryBtn, LinearLayout.LayoutParams(0, px(48), 1f))
-        updBtnRow.addView(updCancelBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(48)).apply {
+        updBtnRow.addView(updPrimaryBtn, LinearLayout.LayoutParams(0, px(46), 1f))
+        updBtnRow.addView(updCancelBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(46)).apply {
             marginStart = px(8)
         })
         updHeroCard.addView(updBtnRow)
         updatesCol.addView(updHeroCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(8)
+            topMargin = px(4)
         })
 
-        // Update Preferences (Channel Release/Beta + Auto-check switch)
-        updatesCol.addView(TextView(this).apply {
-            text = Strings.updatePrefsSection(vi)
-            textSize = 14f
-            setTextColor(pal.primary)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = 0.02f
-            setPadding(px(10), px(12), px(10), px(8))
-        })
+        // Preferences segmented group
+        updatesCol.addView(makeSectionLabel(Strings.updatePrefsSection(vi)))
         val updPrefsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var activeChannel = prefs.getString(Prefs.UPDATE_CHANNEL, Prefs.UPDATE_CHANNEL_RELEASE) ?: Prefs.UPDATE_CHANNEL_RELEASE
+        fun channelLabel(ch: String) =
+            if (ch == Prefs.UPDATE_CHANNEL_BETA) Strings.updateChannelBeta(vi) else Strings.updateChannelRelease(vi)
+
         val channelRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = M3Ui.segmentedItemBg(this@SettingsActivity, 0, 2, pal.surfaceContainer)
-            setPadding(px(18), px(14), px(18), px(16))
+            setPadding(px(20), px(15), px(20), px(18))
         }
         channelRow.addView(TextView(this).apply {
             text = Strings.updateChannelTitle(vi)
             textSize = 15.5f
+            typeface = M3Ui.fontMedium
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
         })
         channelRow.addView(TextView(this).apply {
             text = Strings.updateChannelSummary(vi)
-            textSize = 12.5f
+            textSize = 13f
             setTextColor(pal.onSurfaceVariant)
             setLineSpacing(px(2).toFloat(), 1f)
             setPadding(0, px(3), 0, px(12))
         })
 
-        var activeChannel = prefs.getString(Prefs.UPDATE_CHANNEL, Prefs.UPDATE_CHANNEL_RELEASE) ?: Prefs.UPDATE_CHANNEL_RELEASE
-        var selectedRelease: AppUpdater.ReleaseInfo? = null
-        val changelogCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(24).toFloat())
-            setPadding(px(18), px(16), px(18), px(16))
+        val allReleasesHeader = makeSectionLabel(Strings.updateAllReleases(vi)).apply {
             visibility = View.GONE
         }
-        val changelogTitleTv = TextView(this).apply {
-            textSize = 15.5f
-            setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
-        }
-        val changelogDateTv = TextView(this).apply {
-            textSize = 12f
-            setTextColor(pal.onSurfaceVariant)
-            setPadding(0, px(2), 0, px(10))
-        }
-        val changelogBodyTv = TextView(this).apply {
-            textSize = 13f
-            setTextColor(pal.onSurface)
-            setLinkTextColor(pal.primary)
-            movementMethod = LinkMovementMethod.getInstance()
-            setLineSpacing(px(3).toFloat(), 1f)
-        }
-        val changelogGithubPill = TextView(this).apply {
-            text = Strings.updateOpenGithub(vi)
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(40)
-            setPadding(px(16), px(8), px(16), px(8))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
-            setOnClickListener {
-                val url = selectedRelease?.pageUrl ?: AppUpdater.RELEASES_URL
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            }
-        }
-        changelogCard.addView(changelogTitleTv)
-        changelogCard.addView(changelogDateTv)
-        changelogCard.addView(changelogBodyTv)
-        changelogCard.addView(LinearLayout(this).apply {
-            gravity = Gravity.END
-            setPadding(0, px(12), 0, 0)
-            addView(changelogGithubPill)
-        })
-
-        val recentHeaderTv = TextView(this).apply {
-            text = Strings.updateRecentReleases(vi)
-            textSize = 14f
-            setTextColor(pal.primary)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = 0.02f
-            setPadding(px(10), px(16), px(10), px(8))
-            visibility = View.GONE
-        }
-        val recentListCol = LinearLayout(this).apply {
+        val allReleasesCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
 
-        lateinit var runUpdateCheck: (userInitiated: Boolean) -> Unit
-        lateinit var renderReleasesForActiveChannel: (List<AppUpdater.ReleaseInfo>, String?) -> Unit
+        lateinit var runUpdateCheck: () -> Unit
+        lateinit var renderReleasesForActiveChannel: (List<AppUpdater.ReleaseInfo>) -> Unit
 
         fun startDownload(rel: AppUpdater.ReleaseInfo) {
             if (!dlInFlight.compareAndSet(false, true)) return
@@ -588,7 +499,7 @@ class SettingsActivity : Activity() {
                         updProgressTv.visibility = View.GONE
                         updPrimaryBtn.isEnabled = true
                         updPrimaryBtn.alpha = 1f
-                        updStatusTv.text = Strings.updateDownloadFailed(vi, t.message)
+                        updHeadlineTv.text = Strings.updateDownloadFailed(vi, t.message)
                         updPrimaryBtn.text = Strings.retry(vi)
                         updPrimaryBtn.setOnClickListener { startDownload(rel) }
                     }
@@ -596,96 +507,149 @@ class SettingsActivity : Activity() {
             }.start()
         }
 
-        fun showSelectedRelease(rel: AppUpdater.ReleaseInfo) {
-            selectedRelease = rel
-            val isNewer = AppUpdater.compareVersions(rel.tag, installedVer) > 0
-            val badgeText = if (rel.isPreRelease) "${rel.tag} · ${Strings.updatePreReleaseBadge(vi)}" else rel.tag
-            updLatestPill.text = Strings.updateLatestVersion(vi, badgeText)
-            updLatestPill.setTextColor(if (isNewer) pal.onTertiaryContainer else pal.onSecondaryContainer)
-            updLatestPill.background = M3Ui.roundedBg(
-                if (isNewer) pal.tertiaryContainer else pal.secondaryContainer,
-                px(M3Ui.Shape.FULL).toFloat(),
-            )
-            updLatestPill.visibility = View.VISIBLE
-            updStatusTv.text = if (isNewer) {
-                Strings.updateAvailable(vi, rel.tag)
-            } else {
-                Strings.updateUpToDate(vi, installedVer)
-            }
-            updPrimaryBtn.text = Strings.updateDownloadInstallFull(vi)
-            updPrimaryBtn.setOnClickListener { startDownload(rel) }
-            if (rel.notesHtml.isNotEmpty()) {
-                changelogTitleTv.text = "${Strings.updateChangelogTitle(vi)} · ${rel.tag}"
-                changelogDateTv.text = rel.updated
-                changelogDateTv.visibility = if (rel.updated.isNotEmpty()) View.VISIBLE else View.GONE
-                changelogBodyTv.text = Html.fromHtml(rel.notesHtml, Html.FROM_HTML_MODE_COMPACT)
-                changelogCard.visibility = View.VISIBLE
-            } else {
-                changelogCard.visibility = View.GONE
-            }
-        }
-
-        renderReleasesForActiveChannel = { filtered, preferredTag ->
+        renderReleasesForActiveChannel = { filtered ->
+            allReleasesCol.removeAllViews()
             if (filtered.isEmpty()) {
-                updLatestPill.visibility = View.GONE
-                changelogCard.visibility = View.GONE
-                recentHeaderTv.visibility = View.GONE
-                recentListCol.visibility = View.GONE
                 navBarHandle?.setBadge?.invoke(1, false)
                 updateBanner.visibility = View.GONE
-                updStatusTv.text = if (activeChannel == Prefs.UPDATE_CHANNEL_RELEASE) {
+                updHeroCard.background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
+                updIconFrame.background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
+                updHeroIcon.setImageDrawable(M3Ui.createIconDrawable(this, M3Ui.IconKind.INFO, pal.onSurfaceVariant, 24))
+                updHeadlineTv.setTextColor(pal.onSurface)
+                updSubTv.setTextColor(pal.onSurfaceVariant)
+                updHeadlineTv.text = if (activeChannel == Prefs.UPDATE_CHANNEL_RELEASE) {
                     Strings.updateNoStableReleases(vi)
                 } else {
                     Strings.updateNoReleases(vi)
                 }
-                updPrimaryBtn.text = Strings.updateCheckNow(vi)
-                updPrimaryBtn.setOnClickListener { runUpdateCheck(true) }
+                updSubTv.text = Strings.updateInstalledVersion(vi, installedVer, installedCode)
+                updPrimaryBtn.text = Strings.updateCheckAgain(vi)
+                M3Ui.pillTextStyle(updPrimaryBtn, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
+                updPrimaryBtn.setOnClickListener { runUpdateCheck() }
+                allReleasesHeader.visibility = View.GONE
+                allReleasesCol.visibility = View.GONE
             } else {
                 val newest = filtered.first()
-                val activeRel = preferredTag?.let { pt -> filtered.firstOrNull { it.tag == pt } } ?: newest
-                val hasNewer = AppUpdater.compareVersions(newest.tag, installedVer) > 0
-                navBarHandle?.setBadge?.invoke(1, hasNewer)
-                if (hasNewer) {
+                val isNewer = AppUpdater.compareVersions(newest.tag, installedVer) > 0
+                navBarHandle?.setBadge?.invoke(1, isNewer)
+                if (isNewer) {
                     bannerTextTv.text = Strings.updateAvailable(vi, newest.tag)
                     updateBanner.visibility = View.VISIBLE
+                    updHeroCard.background = M3Ui.roundedBg(pal.primaryContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
+                    updIconFrame.background = M3Ui.roundedBg(pal.primary, px(M3Ui.Shape.FULL).toFloat())
+                    updHeroIcon.setImageDrawable(M3Ui.createIconDrawable(this, M3Ui.IconKind.UPDATE, pal.onPrimary, 24))
+                    updHeadlineTv.setTextColor(pal.onPrimaryContainer)
+                    updSubTv.setTextColor(M3Ui.withAlpha(pal.onPrimaryContainer, 0xCC))
+                    updHeadlineTv.text = Strings.updateAvailable(vi, newest.tag)
+                    updSubTv.text = "v$installedVer → ${newest.tag} · ${channelLabel(activeChannel)}"
+                    updPrimaryBtn.text = Strings.updateDownloadInstallFull(vi)
+                    M3Ui.pillTextStyle(updPrimaryBtn, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
+                    updPrimaryBtn.setOnClickListener { startDownload(newest) }
                 } else {
                     updateBanner.visibility = View.GONE
+                    updHeroCard.background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
+                    updIconFrame.background = M3Ui.roundedBg(pal.tertiaryContainer, px(M3Ui.Shape.FULL).toFloat())
+                    updHeroIcon.setImageDrawable(M3Ui.createIconDrawable(this, M3Ui.IconKind.CHECK_CIRCLE, pal.onTertiaryContainer, 24))
+                    updHeadlineTv.setTextColor(pal.onSurface)
+                    updSubTv.setTextColor(pal.onSurfaceVariant)
+                    updHeadlineTv.text = Strings.updateUpToDateHeadline(vi)
+                    updSubTv.text = Strings.updateUpToDateSub(vi, installedVer, channelLabel(activeChannel))
+                    updPrimaryBtn.text = Strings.updateCheckAgain(vi)
+                    M3Ui.pillTextStyle(updPrimaryBtn, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
+                    updPrimaryBtn.setOnClickListener { runUpdateCheck() }
                 }
-                showSelectedRelease(activeRel)
 
-                val slice = filtered.take(5)
-                recentListCol.removeAllViews()
-                slice.forEachIndexed { idx, rel ->
+                // ALL releases + trailing "View all older releases on GitHub" row
+                val totalRows = filtered.size + 1
+                filtered.forEachIndexed { idx, rel ->
+                    val cmp = AppUpdater.compareVersions(rel.tag, installedVer)
+                    val isLatest = idx == 0
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        minimumHeight = px(56)
-                        background = M3Ui.segmentedItemBg(this@SettingsActivity, idx, slice.size, pal.surfaceContainer, pal.ripple)
+                        minimumHeight = px(62)
+                        background = M3Ui.segmentedItemBg(this@SettingsActivity, idx, totalRows, pal.surfaceContainer, pal.ripple)
                         setPadding(px(16), px(12), px(14), px(12))
                         M3Ui.applyExpressivePress(this)
                         setOnClickListener {
-                            renderReleasesForActiveChannel(filtered, rel.tag)
+                            val openCl = Intent(this@SettingsActivity, ChangelogActivity::class.java).apply {
+                                putExtra(ChangelogActivity.EXTRA_TAG, rel.tag)
+                                putExtra(ChangelogActivity.EXTRA_DATE, rel.updated)
+                                putExtra(ChangelogActivity.EXTRA_NOTES_HTML, rel.notesHtml)
+                                putExtra(ChangelogActivity.EXTRA_APK_URL, rel.apkUrl)
+                                putExtra(ChangelogActivity.EXTRA_PAGE_URL, rel.pageUrl)
+                                putExtra(ChangelogActivity.EXTRA_IS_PRE, rel.isPreRelease)
+                                putExtra(ChangelogActivity.EXTRA_IS_LATEST, isLatest)
+                            }
+                            startActivity(openCl)
                         }
                     }
-                    row.addView(ImageView(this).apply {
-                        setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.RELEASE_TAG, pal.primary, 20))
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams(px(20), px(20)).apply { marginEnd = px(12) })
+                    val iconCircle = FrameLayout(this).apply {
+                        background = M3Ui.roundedBg(
+                            if (isLatest) pal.primaryContainer else pal.surfaceContainerHigh,
+                            px(M3Ui.Shape.FULL).toFloat(),
+                        )
+                    }
+                    iconCircle.addView(
+                        ImageView(this).apply {
+                            setImageDrawable(
+                                M3Ui.createIconDrawable(
+                                    this@SettingsActivity,
+                                    M3Ui.IconKind.RELEASE_TAG,
+                                    if (isLatest) pal.onPrimaryContainer else pal.onSurfaceVariant,
+                                    18,
+                                ),
+                            )
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        },
+                        FrameLayout.LayoutParams(px(18), px(18), Gravity.CENTER),
+                    )
+                    row.addView(iconCircle, LinearLayout.LayoutParams(px(38), px(38)).apply { marginEnd = px(14) })
+
                     val tc = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = px(8)
+                        }
                     }
-                    tc.addView(TextView(this).apply {
-                        text = if (rel.isPreRelease) "${rel.tag} · ${Strings.updatePreReleaseBadge(vi)}" else rel.tag
-                        textSize = 14.5f
-                        setTypeface(typeface, if (rel.tag == selectedRelease?.tag) Typeface.BOLD else Typeface.NORMAL)
+                    val topLine = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    topLine.addView(TextView(this).apply {
+                        text = rel.tag
+                        textSize = 15.5f
+                        typeface = M3Ui.fontMedium
                         setTextColor(pal.onSurface)
                     })
+                    val pillText = when {
+                        cmp == 0 -> Strings.updateInstalledBadge(vi)
+                        isLatest -> Strings.updateLatestBadge(vi)
+                        rel.isPreRelease -> Strings.updatePreReleaseBadge(vi)
+                        else -> null
+                    }
+                    if (pillText != null) {
+                        topLine.addView(TextView(this).apply {
+                            text = pillText
+                            textSize = 10.5f
+                            typeface = M3Ui.fontBold
+                            setTextColor(if (cmp == 0) pal.onTertiaryContainer else pal.onSecondaryContainer)
+                            setPadding(px(8), px(2), px(8), px(2))
+                            background = M3Ui.roundedBg(
+                                if (cmp == 0) pal.tertiaryContainer else pal.secondaryContainer,
+                                px(M3Ui.Shape.FULL).toFloat(),
+                            )
+                        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginStart = px(8)
+                        })
+                    }
+                    tc.addView(topLine)
                     if (rel.updated.isNotEmpty()) {
                         tc.addView(TextView(this).apply {
                             text = rel.updated
-                            textSize = 12f
+                            textSize = 12.5f
                             setTextColor(pal.onSurfaceVariant)
+                            setPadding(0, px(2), 0, 0)
                         })
                     }
                     row.addView(tc)
@@ -693,36 +657,58 @@ class SettingsActivity : Activity() {
                         setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.CHEVRON_RIGHT, pal.onSurfaceVariant, 18))
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }, LinearLayout.LayoutParams(px(18), px(18)))
-                    recentListCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        if (idx < slice.lastIndex) bottomMargin = px(3)
+                    allReleasesCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = px(2)
                     })
                 }
-                recentHeaderTv.visibility = View.VISIBLE
-                recentListCol.visibility = View.VISIBLE
+
+                // Trailing row: view all older releases on GitHub
+                val olderRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = px(56)
+                    background = M3Ui.segmentedItemBg(this@SettingsActivity, filtered.size, totalRows, pal.surfaceContainer, pal.ripple)
+                    setPadding(px(18), px(12), px(16), px(12))
+                    M3Ui.applyExpressivePress(this)
+                    setOnClickListener {
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.RELEASES_URL))) }
+                    }
+                }
+                olderRow.addView(TextView(this).apply {
+                    text = Strings.updateViewOlderGithub(vi)
+                    textSize = 14f
+                    typeface = M3Ui.fontMedium
+                    setTextColor(pal.primary)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                olderRow.addView(ImageView(this).apply {
+                    setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.OPEN_EXTERNAL, pal.primary, 18))
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(px(18), px(18)))
+                allReleasesCol.addView(olderRow)
+
+                allReleasesHeader.visibility = View.VISIBLE
+                allReleasesCol.visibility = View.VISIBLE
             }
         }
 
-        runUpdateCheck = { _ ->
+        runUpdateCheck = {
             updProgressBar.visibility = View.VISIBLE
             updProgressBar.setIndeterminate(true)
-            updStatusTv.text = Strings.updateChecking(vi)
+            updHeadlineTv.text = Strings.updateChecking(vi)
             updPrimaryBtn.isEnabled = false
             updPrimaryBtn.alpha = 0.6f
             val ch = activeChannel
             Thread {
                 try {
                     val filtered = AppUpdater.fetchReleasesForChannel(ch)
-                    if (ch == Prefs.UPDATE_CHANNEL_BETA) {
-                        cachedAllReleases = filtered
-                    }
+                    if (ch == Prefs.UPDATE_CHANNEL_BETA) cachedAllReleases = filtered
                     mainHandler.post {
                         if (isFinishing) return@post
                         updProgressBar.visibility = View.GONE
                         updPrimaryBtn.isEnabled = true
                         updPrimaryBtn.alpha = 1f
-                        if (ch == activeChannel) {
-                            renderReleasesForActiveChannel(filtered, null)
-                        }
+                        if (ch == activeChannel) renderReleasesForActiveChannel(filtered)
                     }
                 } catch (t: Throwable) {
                     mainHandler.post {
@@ -730,14 +716,15 @@ class SettingsActivity : Activity() {
                         updProgressBar.visibility = View.GONE
                         updPrimaryBtn.isEnabled = true
                         updPrimaryBtn.alpha = 1f
-                        updStatusTv.text = Strings.updateDownloadFailed(vi, t.message)
+                        updHeadlineTv.text = Strings.updateDownloadFailed(vi, t.message)
                         updPrimaryBtn.text = Strings.retry(vi)
-                        updPrimaryBtn.setOnClickListener { runUpdateCheck(true) }
+                        M3Ui.pillTextStyle(updPrimaryBtn, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
+                        updPrimaryBtn.setOnClickListener { runUpdateCheck() }
                     }
                 }
             }.start()
         }
-        updPrimaryBtn.setOnClickListener { runUpdateCheck(true) }
+        updPrimaryBtn.setOnClickListener { runUpdateCheck() }
 
         val channelOptions = listOf(Strings.updateChannelRelease(vi), Strings.updateChannelBeta(vi))
         val channelIdx = if (activeChannel == Prefs.UPDATE_CHANNEL_BETA) 1 else 0
@@ -745,23 +732,16 @@ class SettingsActivity : Activity() {
             activeChannel = if (which == 1) Prefs.UPDATE_CHANNEL_BETA else Prefs.UPDATE_CHANNEL_RELEASE
             prefs.edit().putString(Prefs.UPDATE_CHANNEL, activeChannel).commit()
             syncPrefsToTargets(prefs)
-            if (cachedAllReleases.isNotEmpty()) {
-                val filtered = if (activeChannel == Prefs.UPDATE_CHANNEL_BETA) {
-                    cachedAllReleases
-                } else {
-                    cachedAllReleases.filter { !it.isPreRelease }
-                }
-                if (filtered.isNotEmpty()) {
-                    renderReleasesForActiveChannel(filtered, null)
-                } else {
-                    runUpdateCheck(false)
-                }
+            val cached = cachedAllReleases
+            if (cached.isNotEmpty()) {
+                val filtered = if (activeChannel == Prefs.UPDATE_CHANNEL_BETA) cached else cached.filter { !it.isPreRelease }
+                if (filtered.isNotEmpty()) renderReleasesForActiveChannel(filtered) else runUpdateCheck()
             } else {
-                runUpdateCheck(false)
+                runUpdateCheck()
             }
         })
         updPrefsCol.addView(channelRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(3)
+            bottomMargin = px(2)
         })
 
         val autoCheckRow = LinearLayout(this).apply {
@@ -769,7 +749,7 @@ class SettingsActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = px(64)
             background = M3Ui.segmentedItemBg(this@SettingsActivity, 1, 2, pal.surfaceContainer, pal.ripple)
-            setPadding(px(18), px(14), px(16), px(14))
+            setPadding(px(20), px(15), px(16), px(15))
         }
         val autoCheckTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -780,12 +760,12 @@ class SettingsActivity : Activity() {
         autoCheckTexts.addView(TextView(this).apply {
             text = Strings.updateAutoCheckTitle(vi)
             textSize = 15.5f
+            typeface = M3Ui.fontMedium
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
         })
         autoCheckTexts.addView(TextView(this).apply {
             text = Strings.updateAutoCheckSummary(vi)
-            textSize = 12.5f
+            textSize = 13f
             setTextColor(pal.onSurfaceVariant)
             setLineSpacing(px(2).toFloat(), 1f)
             setPadding(0, px(3), 0, 0)
@@ -803,88 +783,114 @@ class SettingsActivity : Activity() {
         autoCheckRow.addView(autoSw)
         updPrefsCol.addView(autoCheckRow)
 
-        updatesCol.addView(updPrefsCol, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(12)
-        })
-        updatesCol.addView(changelogCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(6)
-        })
-        updatesCol.addView(recentHeaderTv)
-        updatesCol.addView(recentListCol)
+        updatesCol.addView(updPrefsCol)
+        updatesCol.addView(allReleasesHeader)
+        updatesCol.addView(allReleasesCol)
         val updatesScroll = wrapTabContent(updatesCol)
 
         // =====================================================================
-        // TAB 3: ABOUT
+        // TAB 3: ABOUT (Properly Centered Hero + Tonal M3 Expressive Lists)
         // =====================================================================
         val aboutCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.surface)
-            setPadding(px(16), px(18), px(16), px(24))
+            setPadding(px(16), px(16), px(16), px(28))
         }
+        aboutCol.addView(makeLargeTopBar(Strings.navAbout(vi)))
 
         val brandCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = M3Ui.roundedBg(pal.surfaceContainerLow, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
-            setPadding(px(24), px(26), px(24), px(22))
+            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
+            setPadding(px(24), px(28), px(24), px(24))
         }
         val appIconIv = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             runCatching { setImageDrawable(packageManager.getApplicationIcon(packageName)) }
-            M3Ui.clipRounded(this, px(20).toFloat())
+            M3Ui.clipRounded(this, px(22).toFloat())
         }
-        brandCard.addView(appIconIv, LinearLayout.LayoutParams(px(68), px(68)).apply { bottomMargin = px(12) })
-        brandCard.addView(TextView(this).apply {
-            text = Strings.APP_NAME
-            textSize = 24f
-            setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = -0.02f
-        })
-        brandCard.addView(TextView(this).apply {
+        brandCard.addView(
+            appIconIv,
+            LinearLayout.LayoutParams(px(72), px(72)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = px(14)
+            },
+        )
+        brandCard.addView(
+            TextView(this).apply {
+                text = Strings.APP_NAME
+                textSize = 22f
+                typeface = M3Ui.fontBold
+                setTextColor(pal.onSurface)
+                gravity = Gravity.CENTER
+                letterSpacing = -0.015f
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            },
+        )
+        val badgeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        badgeRow.addView(TextView(this).apply {
             text = "v$installedVer ($installedCode)"
             textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             setTextColor(pal.onSecondaryContainer)
             setPadding(px(12), px(4), px(12), px(4))
             background = M3Ui.roundedBg(pal.secondaryContainer, px(M3Ui.Shape.FULL).toFloat())
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = px(8)
-            }
         })
-        brandCard.addView(TextView(this).apply {
-            text = Strings.aboutTagline(vi)
-            textSize = 13.5f
-            setTextColor(pal.onSurfaceVariant)
-            gravity = Gravity.CENTER
-            setLineSpacing(px(3).toFloat(), 1f)
-            setPadding(0, px(10), 0, 0)
+        badgeRow.addView(TextView(this).apply {
+            text = if (shared) "● LSPosed" else "● Inactive"
+            textSize = 12f
+            typeface = M3Ui.fontBold
+            setTextColor(if (shared) pal.onTertiaryContainer else pal.onErrorContainer)
+            setPadding(px(12), px(4), px(12), px(4))
+            background = M3Ui.roundedBg(
+                if (shared) pal.tertiaryContainer else pal.errorContainer,
+                px(M3Ui.Shape.FULL).toFloat(),
+            )
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = px(8)
         })
+        brandCard.addView(
+            badgeRow,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = px(10)
+            },
+        )
+        brandCard.addView(
+            TextView(this).apply {
+                text = Strings.aboutTagline(vi)
+                textSize = 13.5f
+                setTextColor(pal.onSurfaceVariant)
+                gravity = Gravity.CENTER
+                setLineSpacing(px(3).toFloat(), 1f)
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = px(12)
+            },
+        )
         aboutCol.addView(brandCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(8)
+            topMargin = px(4)
         })
 
-        // Appearance (Theme + Language connected segmented buttons)
-        aboutCol.addView(TextView(this).apply {
-            text = Strings.aboutAppearance(vi)
-            textSize = 14f
-            setTextColor(pal.primary)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = 0.02f
-            setPadding(px(10), px(12), px(10), px(8))
-        })
+        // Appearance
+        aboutCol.addView(makeSectionLabel(Strings.aboutAppearance(vi)))
         val appearanceCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val themeModes = listOf("system", "light", "dark")
         val themeLabels = listOf(Strings.system(vi), Strings.themeLight(vi), Strings.themeDark(vi))
         val themeRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = M3Ui.segmentedItemBg(this@SettingsActivity, 0, 2, pal.surfaceContainer)
-            setPadding(px(18), px(14), px(18), px(16))
+            setPadding(px(20), px(15), px(20), px(18))
         }
         val themeHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, px(10))
+            setPadding(0, 0, 0, px(12))
         }
         themeHeader.addView(ImageView(this).apply {
             setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.PALETTE, pal.primary, 20))
@@ -892,9 +898,9 @@ class SettingsActivity : Activity() {
         }, LinearLayout.LayoutParams(px(20), px(20)).apply { marginEnd = px(10) })
         themeHeader.addView(TextView(this).apply {
             text = Strings.themeLabel(vi)
-            textSize = 15f
+            textSize = 15.5f
+            typeface = M3Ui.fontMedium
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
         })
         themeRow.addView(themeHeader)
         themeRow.addView(M3Ui.createSegmentedButtons(this, pal, themeLabels, themeModes.indexOf(themeMode).coerceAtLeast(0)) { which ->
@@ -904,7 +910,7 @@ class SettingsActivity : Activity() {
             recreate()
         })
         appearanceCol.addView(themeRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(3)
+            bottomMargin = px(2)
         })
 
         val langModes = listOf("system", "en", "vi")
@@ -912,12 +918,12 @@ class SettingsActivity : Activity() {
         val langRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = M3Ui.segmentedItemBg(this@SettingsActivity, 1, 2, pal.surfaceContainer)
-            setPadding(px(18), px(14), px(18), px(16))
+            setPadding(px(20), px(15), px(20), px(18))
         }
         val langHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, px(10))
+            setPadding(0, 0, 0, px(12))
         }
         langHeader.addView(ImageView(this).apply {
             setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.LANGUAGE, pal.primary, 20))
@@ -925,9 +931,9 @@ class SettingsActivity : Activity() {
         }, LinearLayout.LayoutParams(px(20), px(20)).apply { marginEnd = px(10) })
         langHeader.addView(TextView(this).apply {
             text = Strings.languageLabel(vi)
-            textSize = 15f
+            textSize = 15.5f
+            typeface = M3Ui.fontMedium
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
         })
         langRow.addView(langHeader)
         langRow.addView(M3Ui.createSegmentedButtons(this, pal, langLabels, langModes.indexOf(langMode).coerceAtLeast(0)) { which ->
@@ -937,19 +943,10 @@ class SettingsActivity : Activity() {
             recreate()
         })
         appearanceCol.addView(langRow)
-        aboutCol.addView(appearanceCol, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(6)
-        })
+        aboutCol.addView(appearanceCol)
 
-        // Project & Documentation Links
-        aboutCol.addView(TextView(this).apply {
-            text = Strings.aboutLinksSection(vi)
-            textSize = 14f
-            setTextColor(pal.primary)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = 0.02f
-            setPadding(px(10), px(14), px(10), px(8))
-        })
+        // Project & Documentation links
+        aboutCol.addView(makeSectionLabel(Strings.aboutLinksSection(vi)))
         val links = listOf(
             Triple(M3Ui.IconKind.CODE, Strings.aboutGithubRepo(vi) to Strings.aboutGithubRepoSub(vi), AppUpdater.REPO_URL),
             Triple(M3Ui.IconKind.BOOK, Strings.aboutReadme(vi) to Strings.aboutReadmeSub(vi), AppUpdater.README_URL),
@@ -962,18 +959,25 @@ class SettingsActivity : Activity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = px(62)
+                minimumHeight = px(64)
                 background = M3Ui.segmentedItemBg(this@SettingsActivity, idx, links.size, pal.surfaceContainer, pal.ripple)
-                setPadding(px(18), px(12), px(16), px(12))
+                setPadding(px(16), px(12), px(16), px(12))
                 M3Ui.applyExpressivePress(this)
                 setOnClickListener {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                 }
             }
-            row.addView(ImageView(this).apply {
-                setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, iconKind, pal.primary, 22))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(px(22), px(22)).apply { marginEnd = px(14) })
+            val iconCircle = FrameLayout(this).apply {
+                background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
+            }
+            iconCircle.addView(
+                ImageView(this).apply {
+                    setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, iconKind, pal.primary, 18))
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                FrameLayout.LayoutParams(px(18), px(18), Gravity.CENTER),
+            )
+            row.addView(iconCircle, LinearLayout.LayoutParams(px(38), px(38)).apply { marginEnd = px(14) })
             val tc = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -982,8 +986,8 @@ class SettingsActivity : Activity() {
             }
             tc.addView(TextView(this).apply {
                 text = tStr
-                textSize = 15f
-                setTypeface(typeface, Typeface.BOLD)
+                textSize = 15.5f
+                typeface = M3Ui.fontMedium
                 setTextColor(pal.onSurface)
             })
             tc.addView(TextView(this).apply {
@@ -998,34 +1002,25 @@ class SettingsActivity : Activity() {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(px(18), px(18)))
             linksCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                if (idx < links.lastIndex) bottomMargin = px(3)
+                if (idx < links.lastIndex) bottomMargin = px(2)
             })
         }
-        aboutCol.addView(linksCol, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(6)
-        })
+        aboutCol.addView(linksCol)
 
-        // Credits & Architecture Card
-        aboutCol.addView(TextView(this).apply {
-            text = Strings.aboutCreditsSection(vi)
-            textSize = 14f
-            setTextColor(pal.primary)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = 0.02f
-            setPadding(px(10), px(14), px(10), px(8))
-        })
+        // Architecture & Credits
+        aboutCol.addView(makeSectionLabel(Strings.aboutCreditsSection(vi)))
         aboutCol.addView(TextView(this).apply {
             text = Strings.aboutCreditsBody(vi)
-            textSize = 13f
+            textSize = 13.5f
             setTextColor(pal.onSurfaceVariant)
             setLineSpacing(px(3).toFloat(), 1f)
-            setPadding(px(18), px(16), px(18), px(16))
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(24).toFloat())
+            setPadding(px(20), px(18), px(20), px(18))
+            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
         })
         val aboutScroll = wrapTabContent(aboutCol)
 
         // =====================================================================
-        // ROOT SHELL + M3 EXPRESSIVE NAVIGATION BAR
+        // ROOT SHELL + BORDERLESS TONAL M3 EXPRESSIVE NAVIGATION BAR
         // =====================================================================
         tabViews = listOf(tweaksScroll, updatesScroll, aboutScroll)
         val contentHost = FrameLayout(this).apply {
@@ -1062,9 +1057,9 @@ class SettingsActivity : Activity() {
                 @Suppress("DEPRECATION")
                 insets.systemWindowInsetTop to insets.systemWindowInsetBottom
             }
-            tweaksCol.setPadding(px(16), px(18) + topInset, px(16), px(24))
-            updatesCol.setPadding(px(16), px(18) + topInset, px(16), px(24))
-            aboutCol.setPadding(px(16), px(18) + topInset, px(16), px(24))
+            tweaksCol.setPadding(px(16), px(12) + topInset, px(16), px(28))
+            updatesCol.setPadding(px(16), px(12) + topInset, px(16), px(28))
+            aboutCol.setPadding(px(16), px(12) + topInset, px(16), px(28))
             navHandle.view.setPadding(0, 0, 0, botInset)
             insets
         }
@@ -1074,7 +1069,7 @@ class SettingsActivity : Activity() {
 
         // Auto-check updates on Settings startup if enabled (default true)
         if (prefs.getBoolean(Prefs.UPDATE_AUTO_CHECK, true)) {
-            runUpdateCheck(false)
+            runUpdateCheck()
         }
     }
 }
