@@ -915,12 +915,13 @@ internal fun MessengerAntiRecall.resolveViewOnceMetadataKey(
             for (uf in clickHandler.usingFields) {
                 val f = uf.field
                 if (f.declaredClassName != f.typeName) continue
-                val clsData = bridge.getClassData(f.declaredClassName) ?: continue
-                if (!clsData.isEnum &&
-                    clsData.interfaceNames.isNotEmpty() &&
-                    (metaKeyIface == null || metaKeyIface in clsData.interfaceNames)
+                val cand = runCatching { Class.forName(f.declaredClassName, false, lp.classLoader) }.getOrNull() ?: continue
+                val ifaces = cand.interfaces.map { it.name }
+                if (!cand.isEnum &&
+                    ifaces.isNotEmpty() &&
+                    (metaKeyIface == null || metaKeyIface in ifaces)
                 ) {
-                    return@resolveClass clsData.name
+                    return@resolveClass cand.name
                 }
             }
             null
