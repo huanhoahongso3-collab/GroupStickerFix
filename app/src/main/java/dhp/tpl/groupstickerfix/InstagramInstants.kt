@@ -1561,22 +1561,114 @@ object InstagramInstants {
         }
     }
 
+    private val dimTokenRegex = Regex("[sp](\\d{2,4})x(\\d{2,4})")
+
+    private fun scoreImageUrl(imgUrlObj: Any?, url: String): Long {
+        if (imgUrlObj != null) {
+            val w = runCatching { XposedHelpers.callMethod(imgUrlObj, "getWidth") as? Int }.getOrNull() ?: 0
+            val h = runCatching { XposedHelpers.callMethod(imgUrlObj, "getHeight") as? Int }.getOrNull() ?: 0
+            if (w > 0 && h > 0) return w.toLong() * h.toLong()
+        }
+        val m = dimTokenRegex.find(url)
+        if (m != null) {
+            val w = m.groupValues[1].toLongOrNull() ?: 0L
+            val h = m.groupValues[2].toLongOrNull() ?: 0L
+            if (w > 0L && h > 0L) return w * h
+        }
+        return 10_000_000L
+    }
+
+    private fun findBestImageUrl(root: Any): Pair<String, Long>? {
+        val iuc = imageUrlClass ?: return null
+        val uc = userClass
+        val dstc = directShareTargetClass
+        val visited = java.util.IdentityHashMap<Any, Boolean>()
+        var bestUrl: String? = null
+        var bestScore = -1L
+
+        fun consider(imgUrlObj: Any?) {
+            val url = extractUrlFromImageUrl(imgUrlObj) ?: return
+            val low = url.lowercase()
+            if (low.substringBefore('?').contains(".mp4")) return
+            val score = scoreImageUrl(imgUrlObj, url)
+            if (score > bestScore) {
+                bestScore = score
+                bestUrl = url
+            }
+        }
+
+        fun walk(obj: Any?, depth: Int) {
+            if (obj == null || depth > 4) return
+            if (uc?.isInstance(obj) == true || dstc?.isInstance(obj) == true) return
+            if (iuc.isInstance(obj)) {
+                consider(obj)
+                return
+            }
+            if (visited.put(obj, true) != null) return
+            when (obj) {
+                is Collection<*> -> {
+                    for (e in obj) walk(e, depth + 1)
+                    return
+                }
+                is Map<*, *> -> {
+                    for (v in obj.values) walk(v, depth + 1)
+                    return
+                }
+                is Array<*> -> {
+                    for (e in obj) walk(e, depth + 1)
+                    return
+                }
+            }
+            val cls = obj.javaClass
+            val name = cls.name
+            if (cls.isPrimitive || name.startsWith("java.") || name.startsWith("android.") || name.startsWith("kotlin.") || name.startsWith("kotlinx.")) {
+                return
+            }
+            if (depth <= 2) {
+                for (m in cls.declaredMethods) {
+                    if (Modifier.isStatic(m.modifiers) || m.isSynthetic) continue
+                    val mn = m.name.lowercase()
+                    if (mn.contains("profile") || mn.contains("avatar")) continue
+                    val p = m.parameterTypes
+                    if (iuc.isAssignableFrom(m.returnType)) {
+                        val v = when {
+                            p.isEmpty() -> runCatching { m.isAccessible = true; m.invoke(obj) }.getOrNull()
+                            p.size == 1 && p[0] == Int::class.javaPrimitiveType -> runCatching { m.isAccessible = true; m.invoke(obj, 2048) }.getOrNull()
+                            else -> null
+                        }
+                        if (v != null) consider(v)
+                    }
+                }
+                for (helper in arrayOf("getCandidates", "getImageInfo", "getImageVersions2")) {
+                    val v = runCatching { XposedHelpers.callMethod(obj, helper) }.getOrNull()
+                    if (v != null) walk(v, depth + 1)
+                }
+            }
+            for (f in allInstanceFields(cls)) {
+                val ft = f.type
+                if (ft.isPrimitive || ft == String::class.java) continue
+                if (uc != null && uc.isAssignableFrom(ft)) continue
+                if (dstc != null && dstc.isAssignableFrom(ft)) continue
+                val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull() ?: continue
+                if (iuc.isInstance(v)) {
+                    consider(v)
+                } else if (depth < 4) {
+                    walk(v, depth + 1)
+                }
+            }
+        }
+
+        walk(root, 0)
+        return bestUrl?.let { it to bestScore }
+    }
+
     private fun extractQuickSnapModelUrl(item: Any): Pair<String, Boolean>? {
-        findVideoUrl(item, 0, java.util.IdentityHashMap())?.let { return it to true }
+        findBestVideoUrl(item)?.let { return it to true }
+        findBestImageUrl(item)?.first?.let { return it to false }
         resolveQuickSnapImageMethod(item.javaClass)?.let { m ->
             val imgUrlObj = runCatching { m.invoke(item) }.getOrNull()
             val url = extractUrlFromImageUrl(imgUrlObj)
             if (!url.isNullOrBlank()) return url to false
-        }
-        val iuc = imageUrlClass
-        if (iuc != null) {
-            for (f in allInstanceFields(item.javaClass)) {
-                if (iuc.isAssignableFrom(f.type)) {
-                    val v = runCatching { f.isAccessible = true; f.get(item) }.getOrNull()
-                    val url = extractUrlFromImageUrl(v)
-                    if (!url.isNullOrBlank()) return url to false
-                }
-            }
         }
         return null
     }
@@ -1584,75 +1676,88 @@ object InstagramInstants {
     private fun extractMediaUrl(media: Any): Pair<String, Boolean>? {
         val cl = media.javaClass.classLoader ?: return null
 
-        // 1. Check for MP4 video URL inside Media's fields / VideoVersion list / inner dict
-        findVideoUrl(media, 0, java.util.IdentityHashMap())?.let { return it to true }
+        // 1. Check for highest-res MP4 video URL inside Media's fields / VideoVersion list / inner dict
+        findBestVideoUrl(media)?.let { return it to true }
 
-        // 2. Use MediaExtKt static helper (Media, int) -> ExtendedImageUrl / ImageUrl
+        // 2. Compare MediaExtKt static helper (Media, 2048) against all ImageUrl candidates on Media
+        var bestUrl: String? = null
+        var bestScore = -1L
         resolveMediaExtMethod(cl)?.let { m ->
-            val imgUrlObj = runCatching { m.invoke(null, media, 1080) }.getOrNull()
+            val imgUrlObj = runCatching { m.invoke(null, media, 2048) }.getOrNull()
             val url = extractUrlFromImageUrl(imgUrlObj)
-            if (!url.isNullOrBlank()) return url to false
+            if (!url.isNullOrBlank()) {
+                bestUrl = url
+                bestScore = scoreImageUrl(imgUrlObj, url)
+            }
+        }
+        findBestImageUrl(media)?.let { (url, score) ->
+            if (score > bestScore) {
+                bestUrl = url
+                bestScore = score
+            }
+        }
+        return bestUrl?.let { it to false }
+    }
+
+    private fun findBestVideoUrl(root: Any): String? {
+        val visited = java.util.IdentityHashMap<Any, Boolean>()
+        var bestUrl: String? = null
+        var bestScore = -1L
+
+        fun consider(url: String?, score: Long) {
+            if (url.isNullOrBlank() || !url.startsWith("http")) return
+            if (score > bestScore) {
+                bestScore = score
+                bestUrl = url
+            }
         }
 
-        // 3. Fallback: scan Media's declared fields for any ImageUrl instance
-        val iuc = imageUrlClass
-        if (iuc != null) {
-            for (f in allInstanceFields(media.javaClass)) {
-                if (iuc.isAssignableFrom(f.type)) {
-                    val v = runCatching { f.isAccessible = true; f.get(media) }.getOrNull()
-                    val url = extractUrlFromImageUrl(v)
-                    if (!url.isNullOrBlank()) return url to false
+        fun walk(obj: Any?, depth: Int) {
+            if (obj == null || depth > 5) return
+            if (obj is String) {
+                if (obj.startsWith("http") && obj.substringBefore('?').contains(".mp4", ignoreCase = true)) {
+                    consider(obj, 0L)
+                }
+                return
+            }
+            if (visited.put(obj, true) != null) return
+            if (obj is Collection<*>) {
+                for (e in obj) walk(e, depth + 1)
+                return
+            }
+            if (obj is Map<*, *>) {
+                for (v in obj.values) walk(v, depth + 1)
+                return
+            }
+            val name = obj.javaClass.name
+            if (name.startsWith("java.") || name.startsWith("android.") || name.startsWith("kotlin.")) return
+
+            if (name.contains("VideoVersion", ignoreCase = true)) {
+                val u = runCatching { XposedHelpers.callMethod(obj, "getUrl") as? String }.getOrNull()
+                if (!u.isNullOrBlank() && u.startsWith("http")) {
+                    val w = runCatching { XposedHelpers.callMethod(obj, "getWidth") as? Int }.getOrNull() ?: 0
+                    val h = runCatching { XposedHelpers.callMethod(obj, "getHeight") as? Int }.getOrNull() ?: 0
+                    consider(u, if (w > 0 && h > 0) w.toLong() * h.toLong() else 1L)
+                }
+            }
+
+            for (f in obj.javaClass.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                val ft = f.type
+                val interesting = ft == String::class.java ||
+                    Collection::class.java.isAssignableFrom(ft) ||
+                    Map::class.java.isAssignableFrom(ft) ||
+                    ft.name.contains("Video", ignoreCase = true) ||
+                    (depth <= 2 && !ft.name.startsWith("java.") && !ft.name.startsWith("android."))
+                if (interesting) {
+                    val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull()
+                    walk(v, depth + 1)
                 }
             }
         }
-        return null
-    }
 
-    private fun findVideoUrl(obj: Any?, depth: Int, visited: java.util.IdentityHashMap<Any, Boolean>): String? {
-        if (obj == null || depth > 5) return null
-        if (obj is String) {
-            return if (obj.startsWith("http") && obj.substringBefore('?').contains(".mp4", ignoreCase = true)) {
-                obj
-            } else {
-                null
-            }
-        }
-        if (visited.put(obj, true) != null) return null
-        if (obj is Collection<*>) {
-            for (e in obj) {
-                findVideoUrl(e, depth + 1, visited)?.let { return it }
-            }
-            return null
-        }
-        if (obj is Map<*, *>) {
-            for (v in obj.values) {
-                findVideoUrl(v, depth + 1, visited)?.let { return it }
-            }
-            return null
-        }
-        val name = obj.javaClass.name
-        if (name.startsWith("java.") || name.startsWith("android.") || name.startsWith("kotlin.")) return null
-
-        // Check unobfuscated VideoVersion.getUrl() directly
-        if (name.contains("VideoVersion", ignoreCase = true)) {
-            val u = runCatching { XposedHelpers.callMethod(obj, "getUrl") as? String }.getOrNull()
-            if (!u.isNullOrBlank() && u.startsWith("http")) return u
-        }
-
-        for (f in obj.javaClass.declaredFields) {
-            if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
-            val ft = f.type
-            val interesting = ft == String::class.java ||
-                Collection::class.java.isAssignableFrom(ft) ||
-                Map::class.java.isAssignableFrom(ft) ||
-                ft.name.contains("Video", ignoreCase = true) ||
-                (depth <= 2 && !ft.name.startsWith("java.") && !ft.name.startsWith("android."))
-            if (interesting) {
-                val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull()
-                findVideoUrl(v, depth + 1, visited)?.let { return it }
-            }
-        }
-        return null
+        walk(root, 0)
+        return bestUrl
     }
 
     private fun extractUrlFromImageUrl(obj: Any?): String? {

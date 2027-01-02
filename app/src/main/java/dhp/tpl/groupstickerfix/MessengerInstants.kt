@@ -89,6 +89,8 @@ object MessengerInstants {
     private const val MESSAGE_CLASS = "com.facebook.messaging.model.messages.Message"
     private const val BTN_TAG = "gsf_instants_dl"
     private const val VAULT_BTN_TAG = "gsf_instants_vault"
+    private const val VAULT_VIEWER_BTN_TAG = "gsf_instants_vault_viewer"
+    private const val VAULT_COMPOSER_BTN_TAG = "gsf_instants_vault_composer"
     private const val EPHEMERAL_BTN_TAG = "gsf_ephemeral_dl"
     private const val UPLOAD_BTN_TAG = "gsf_instants_ul"
     private const val GALLERY_PREVIEW_TAG = "gsf_gallery_preview"
@@ -314,6 +316,8 @@ object MessengerInstants {
                     if (root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
                         removeTag(root, BTN_TAG)
                         removeTag(root, UPLOAD_BTN_TAG)
+                        removeTag(root, VAULT_VIEWER_BTN_TAG)
+                        removeTag(root, VAULT_COMPOSER_BTN_TAG)
                         addVaultButton(root, nextToDownload = false)
                     }
                 }
@@ -625,13 +629,27 @@ object MessengerInstants {
             urls.firstOrNull { it.substringBefore('?').lowercase().endsWith(".mp4") }
                 ?: urls.lastOrNull()
         } else {
-            urls.firstOrNull { u ->
+            val candidates = urls.filter { u ->
                 val l = u.lowercase()
                 (l.contains("scontent") || l.contains("fbcdn")) &&
                     !l.contains("thumb") && !l.contains("preview") && !l.contains("frame")
-            } ?: urls.firstOrNull()
+            }.ifEmpty { urls }
+            candidates.maxByOrNull { imageUrlResolutionScore(it) }
         } ?: return null
         return MediaInfo(mediaId, chosen, isVideo)
+    }
+
+    private val dimTokenRegex = Regex("[sp](\\d{2,4})x(\\d{2,4})")
+
+    private fun imageUrlResolutionScore(url: String): Long {
+        val m = dimTokenRegex.find(url)
+        return if (m != null) {
+            val w = m.groupValues[1].toLongOrNull() ?: 0L
+            val h = m.groupValues[2].toLongOrNull() ?: 0L
+            w * h
+        } else {
+            10_000_000L
+        }
     }
 
     private fun findInstanceByClassName(obj: Any?, targetClass: String, depth: Int, seen: IdentityHashMap<Any, Boolean>): Any? {
@@ -2121,7 +2139,7 @@ object MessengerInstants {
         )
         for (r in roots) {
             removeTag(r, BTN_TAG)
-            removeTag(r, VAULT_BTN_TAG)
+            removeTag(r, VAULT_VIEWER_BTN_TAG)
         }
     }
 
@@ -2133,7 +2151,7 @@ object MessengerInstants {
         )
         for (r in roots) {
             removeTag(r, UPLOAD_BTN_TAG)
-            removeTag(r, VAULT_BTN_TAG)
+            removeTag(r, VAULT_COMPOSER_BTN_TAG)
         }
     }
 
@@ -2154,7 +2172,7 @@ object MessengerInstants {
         val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
         clearComposerOverlay(root)
         removeTag(root, BTN_TAG)
-        removeTag(root, VAULT_BTN_TAG)
+        removeTag(root, VAULT_VIEWER_BTN_TAG)
         viewerOverlayRootRef = WeakReference(root)
         if (dlOn) {
             addDownloadButton(
@@ -2165,7 +2183,7 @@ object MessengerInstants {
             )
         }
         if (vaultOn) {
-            addVaultButton(root, nextToDownload = dlOn) {
+            addVaultButton(root, nextToDownload = dlOn, tagName = VAULT_VIEWER_BTN_TAG) {
                 if (fragName == VIEWER_FRAG) archiveActiveViewerInstant(frag, root)
             }
         }
@@ -2176,13 +2194,13 @@ object MessengerInstants {
         val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
         clearViewerOverlay(root)
         removeTag(root, UPLOAD_BTN_TAG)
-        removeTag(root, VAULT_BTN_TAG)
+        removeTag(root, VAULT_COMPOSER_BTN_TAG)
         composerOverlayRootRef = WeakReference(root)
         if (uploadOn) {
             addUploadButton(root)
         }
         if (vaultOn) {
-            addVaultButton(root, nextToDownload = false)
+            addVaultButton(root, nextToDownload = false, tagName = VAULT_COMPOSER_BTN_TAG)
         }
     }
 
@@ -2248,7 +2266,12 @@ object MessengerInstants {
         root.addView(btn, lp)
     }
 
-    private fun addVaultButton(root: ViewGroup, nextToDownload: Boolean, beforeOpen: (() -> Unit)? = null) {
+    private fun addVaultButton(
+        root: ViewGroup,
+        nextToDownload: Boolean,
+        tagName: String = VAULT_BTN_TAG,
+        beforeOpen: (() -> Unit)? = null,
+    ) {
         val ctx = root.context
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
@@ -2262,7 +2285,7 @@ object MessengerInstants {
             iconDp = 22,
             cornerRadiusDp = M3Ui.Shape.LARGE,
             elevationDp = 6,
-            tagName = VAULT_BTN_TAG,
+            tagName = tagName,
         ) {
             try {
                 beforeOpen?.invoke()
