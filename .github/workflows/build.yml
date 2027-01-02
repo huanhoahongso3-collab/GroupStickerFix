@@ -23,7 +23,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle --no-daemon assembleRelease -x lint -x lintVitalRelease
+        run: gradle --no-daemon assembleRelease -x lint
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk GroupStickerFix.apk
       - uses: actions/upload-artifact@v4
