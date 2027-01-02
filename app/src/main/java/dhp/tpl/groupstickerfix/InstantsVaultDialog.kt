@@ -424,8 +424,11 @@ object InstantsVaultDialog {
                 val s = e.sender.trim()
                 if (s.isEmpty()) unknownCount++ else counts[s] = (counts[s] ?: 0) + 1
             }
+            val collator = java.text.Collator.getInstance(Locale.getDefault()).apply {
+                strength = java.text.Collator.PRIMARY
+            }
             val sortedSenders = counts.entries
-                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+                .sortedWith(compareBy<Map.Entry<String, Int>, String>(collator) { it.key }.thenBy { it.key.lowercase(Locale.getDefault()) })
             val items = ArrayList<M3Ui.AvatarChoiceItem>()
             val values = ArrayList<String?>()
             items.add(
