@@ -1448,7 +1448,7 @@ internal fun MessengerAntiRecall.extractViewOnceMetadataEntries(msg: Any): JSONA
 internal fun MessengerAntiRecall.restoreViewOnceMetadataToBuilder(builder: Any, json: JSONObject, cl: ClassLoader) {
     val arr = json.optJSONArray("voMeta") ?: return
     if (arr.length() == 0) return
-    val mapField = baseBuilderMapField ?: return
+    val mapField = baseBuilderMapFields.firstOrNull() ?: return
     runCatching {
         val existing = mapField.get(builder) as? Map<*, *>
         val mutable = HashMap<Any?, Any?>()
