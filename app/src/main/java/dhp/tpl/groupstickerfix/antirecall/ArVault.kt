@@ -802,7 +802,11 @@ internal fun MessengerAntiRecall.restoreFromDiskVault(ctx: Context, tombstone: A
                 val origPath = it.next()
                 val mirroredName = mediaMap.optString(origPath)
                 if (mirroredName.isNotEmpty()) {
-                    val mirrored = File(mediaDir, mirroredName)
+                    var mirrored = File(mediaDir, mirroredName)
+                    if (!mirrored.exists() && mirroredName.endsWith("_play.mp4")) {
+                        val fullSib = File(mediaDir, mirroredName.removeSuffix("_play.mp4") + "_video.mp4")
+                        if (fullSib.isFile && fullSib.length() > 0L) mirrored = fullSib
+                    }
                     if (mirrored.exists()) {
                         if (isDownloadableUri(origPath)) {
                             remappedPaths[origPath] = mirrored.absolutePath
@@ -1064,26 +1068,26 @@ internal fun MessengerAntiRecall.rebuildVideoMessage(
                 val f = File(mediaDir, name)
                 if (!f.isFile || f.length() <= 0L) continue
                 if (!isComplete) {
-                    // Keep msys:// live while ExoPlayer is actively buffering chunks so we don't
-                    // lock a growing video to a truncated 500 KB / 2 MiB copy mid-stream.
                     val ageMs = latestExoChunkAgeMs(ctx, k)
                     val activeWindowMs = 20_000L
-                    if (ageMs != null && ageMs < activeWindowMs) {
+                    val isOnline = hasValidatedNetwork(ctx)
+                    // Keep msys:// live whenever chunks are still actively growing OR the device is
+                    // online, so 30s+ videos (or videos with seek gaps in .v3.exo) never get cut off
+                    // to a truncated 500 KB / 2 MiB (31s) _play.mp4 after restart. Only fall back to
+                    // the clamped _play.mp4 when offline.
+                    if ((ageMs != null && ageMs < activeWindowMs) || isOnline) {
                         updated.remove(k)
-                        if (activeExoRefreshKeys.add(k)) {
+                        if (ageMs != null && ageMs < activeWindowMs && activeExoRefreshKeys.add(k)) {
                             val waitMs = (activeWindowMs - ageMs + 1_000L).coerceIn(2_000L, activeWindowMs)
                             pumpExecutor.schedule({
                                 ioExecutor.execute {
                                     try {
                                         val next = tryAssembleExoVideoToVault(ctx, mediaDir, k)
-                                        if (next != null) {
-                                            val nf = File(mediaDir, next.first)
-                                            if (next.second || nf.length() > f.length() || (latestExoChunkAgeMs(ctx, k) ?: activeWindowMs) >= activeWindowMs) {
-                                                videoUriToCacheKeys.remove(k)?.let { linked ->
-                                                    evictLiveCache(linked.toList())
-                                                }
-                                                evictLiveCache(cacheKeys)
+                                        if (next != null && next.second) {
+                                            videoUriToCacheKeys.remove(k)?.let { linked ->
+                                                evictLiveCache(linked.toList())
                                             }
+                                            evictLiveCache(cacheKeys)
                                         }
                                     } finally {
                                         activeExoRefreshKeys.remove(k)
@@ -1095,6 +1099,28 @@ internal fun MessengerAntiRecall.rebuildVideoMessage(
                     }
                 }
                 updated[k] = f.absolutePath
+                if (isComplete && (prevWasPlay || prevLen == 0L) && cacheKeys.isNotEmpty()) {
+                    val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+                    recordIoExecutor.execute {
+                        for (ck in cacheKeys) {
+                            runCatching {
+                                val rf = File(recDir, "${hashKey(ck)}.json")
+                                if (!rf.isFile) return@runCatching
+                                val doc = JSONObject(rf.readText(Charsets.UTF_8))
+                                val m = doc.optJSONObject("media") ?: JSONObject().also { doc.put("media", it) }
+                                if (m.optString(k) != name) {
+                                    m.put(k, name)
+                                    val tmp = File(recDir, "${rf.name}.tmp")
+                                    tmp.writeText(doc.toString(), Charsets.UTF_8)
+                                    if (!tmp.renameTo(rf)) {
+                                        tmp.copyTo(rf, overwrite = true)
+                                        tmp.delete()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (f.length() > prevLen || (isComplete && prevWasPlay)) {
                     XposedBridge.log("$TAG: [msgr-ar] exo-video refresh name=$name bytes=${f.length()} prev=$prevLen full=$isComplete")
                 }
