@@ -222,6 +222,16 @@ class SettingsActivity : Activity() {
                 ) { on ->
                     prefs.edit().putBoolean(t.key, on).commit()
                     syncPrefsToTargets(prefs)
+                    if (t.key == Prefs.MESSENGER_ANTI_RECALL && on) {
+                        M3Ui.showExpressiveDialog(
+                            ctx = this@SettingsActivity,
+                            title = Strings.antiRecallEnableDialogTitle(vi),
+                            message = Strings.antiRecallEnableDialogMessage(vi),
+                            positiveText = Strings.gotIt(vi),
+                            negativeText = null,
+                            dark = dark,
+                        )
+                    }
                 }
                 row.setOnClickListener { sw.performClick() }
                 row.addView(texts)

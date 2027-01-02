@@ -121,13 +121,16 @@ Unlocks hidden/subscription-gated custom app icons in Messenger and stops Messen
 3. Choose any unlocked icon — it stays applied even after closing/backgrounding Messenger.
 
 ### Keep Recalled Messages (`messenger_anti_recall`)
+> **Disabled by default.**
 Prevents recalled/unsent messages from disappearing in both Open Chats and E2EE Armadillo chats — supporting text, single/multi-photo (including unique IDs for Open/Group albums so every photo opens), video (including proactive 100% E2EE downloads past ExoPlayer's ~50s / ~4.2 MB buffer cap via `ArE2eeVideoDl.kt`, plus clamped `_play.mp4` fallback after restart), voice/audio (with waveform), files/documents (E2EE proactive `e2ee-doc-dl` downloads, cold-start archiving, and recalled Open/Group `XMA` document links converted to native `DOC` bubbles pointing to the local file with exact byte size), stickers/Like 👍, standalone emojis, GIFs, and XMA/links.
 1. Enable **Messenger: keep recalled messages** and force-stop Messenger.
-2. When someone recalls a message (live or while the app was closed after receiving a notification), it remains visible with a `[Recalled]` / `[Đã thu hồi]` prefix on regular text (standalone emojis keep their clean emoji form).
-3. Recalled messages and local media (including `msys://`, `content://`, and `https://` attachments) are archived privately in `filesDir/gsf_recalled_vault/` so they persist across app restarts.
+2. **First-time setup:** open **1 chat once** (and view a photo, video, file, sticker, or GIF you want saved) to generate the cold-start data templates. They **auto-update** when Messenger updates and renew automatically every 30 min (pump) / 6 h (media). *(Text and voice notes need no template.)*
+3. When someone recalls a message (live or while the app was closed after receiving a notification), it remains visible with a `[Recalled]` / `[Đã thu hồi]` prefix on regular text (standalone emojis keep their clean emoji form).
+4. Recalled messages and local media (including `msys://`, `content://`, and `https://` attachments) are archived privately in `filesDir/gsf_recalled_vault/` so they persist across app restarts.
 > **Note:** E2EE videos already recalled and force-stopped before finishing download remain playable up to their cached prefix because MSYS drops recalled metadata (`Code=3`) on restart. For **Open/Group** documents, only **recalled** bubbles are converted to native local `DOC` (`5ng`); non-recalled live file links stay native Messenger `XMA` (`5nh`).
 
 ### Highlight Recalled Messages with Border (`messenger_anti_recall_border`)
+> **Disabled by default.**
 Separate toggle to visually distinguish recalled messages from normal messages.
 1. Enable **Messenger: highlight recalled messages with border** (requires **keep recalled messages** to be enabled).
 2. Regular messages, photos, videos, voice notes, files, stickers, emojis, and hotlike 👍 stickers all get a **rounded red border** (pixel-exact corner radii).

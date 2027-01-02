@@ -83,7 +83,10 @@ object Prefs {
         Tweak(ZALO_PICKER_ORIGINAL, PKG_ZALO),
         Tweak(ZALO_CUSTOM_REACTION, PKG_ZALO),
     )
-    fun defaultValue(key: String): Boolean = key != MESSENGER_INSTANTS_VIDEO_UPLOAD
+    fun defaultValue(key: String): Boolean =
+        key != MESSENGER_INSTANTS_VIDEO_UPLOAD &&
+            key != MESSENGER_ANTI_RECALL &&
+            key != MESSENGER_ANTI_RECALL_BORDER
 }
 
 /**
