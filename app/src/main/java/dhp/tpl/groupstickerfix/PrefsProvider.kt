@@ -30,6 +30,13 @@ class PrefsProvider : ContentProvider() {
             }
             return Bundle.EMPTY
         }
+        if (method == Prefs.METHOD_SET_AUTO_DELETE) {
+            if (arg != null && arg in Prefs.AUTO_DELETE_KEYS) {
+                val days = (extras?.getInt("days", 0) ?: 0).coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS)
+                prefs.edit().putInt(arg, days).commit()
+            }
+            return Bundle.EMPTY
+        }
         if (method != Prefs.METHOD_GET_ALL) return null
         val out = Bundle()
         for ((k, v) in prefs.all) {

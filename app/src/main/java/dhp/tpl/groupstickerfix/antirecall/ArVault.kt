@@ -1902,20 +1902,103 @@ internal fun MessengerAntiRecall.mirrorLocalFile(mediaDir: File, origPath: Strin
     }.getOrNull()
 }
 
-internal fun MessengerAntiRecall.schedulePrune(root: File) {
+internal fun MessengerAntiRecall.schedulePrune(root: File, force: Boolean = false) {
     val now = System.currentTimeMillis()
-    if (now - lastPruneMs.get() < PRUNE_INTERVAL_MS) return
+    if (!force && now - lastPruneMs.get() < PRUNE_INTERVAL_MS) return
     if (!pruneScheduled.compareAndSet(false, true)) return
     lastPruneMs.set(now)
     try {
         val recDir = File(root, RECORDS_DIR)
+        val mediaDir = File(root, MEDIA_DIR)
+
+        // Configurable age-based auto-delete for recalled media records and mirrored files
+        val maxAgeDays = HookPrefs.int(Prefs.MESSENGER_ANTI_RECALL_AUTO_DELETE_DAYS, 0)
+            .coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS)
+        if (maxAgeDays > 0) {
+            val cutoffMs = now - maxAgeDays * 86_400_000L
+            var deletedRecordCount = 0
+            var deletedMediaCount = 0
+            val deletedPaths = HashSet<String>()
+
+            fun deleteMirroredFile(name: String) {
+                if (name.isEmpty()) return
+                val f = File(mediaDir, name)
+                if (f.isFile && runCatching { f.delete() }.getOrDefault(false)) {
+                    deletedPaths.add(f.absolutePath)
+                    deletedMediaCount++
+                }
+                if (name.endsWith("_play.mp4")) {
+                    val sib = File(mediaDir, name.removeSuffix("_play.mp4") + "_video.mp4")
+                    if (sib.isFile && runCatching { sib.delete() }.getOrDefault(false)) {
+                        deletedPaths.add(sib.absolutePath)
+                        deletedMediaCount++
+                    }
+                } else if (name.endsWith("_video.mp4")) {
+                    val sib = File(mediaDir, name.removeSuffix("_video.mp4") + "_play.mp4")
+                    if (sib.isFile && runCatching { sib.delete() }.getOrDefault(false)) {
+                        deletedPaths.add(sib.absolutePath)
+                        deletedMediaCount++
+                    }
+                }
+            }
+
+            recDir.listFiles()?.forEach { recFile ->
+                if (!recFile.isFile || !recFile.name.endsWith(".json")) return@forEach
+                val obj = runCatching { JSONObject(recFile.readText(Charsets.UTF_8)) }.getOrNull() ?: return@forEach
+                val type = obj.optString("type")
+                val mediaObj = obj.optJSONObject("media")
+                val tamObj = obj.optJSONObject("tam")
+                val isMedia = type in MEDIA_RECORD_TYPES ||
+                    (mediaObj != null && mediaObj.length() > 0) ||
+                    (tamObj != null && tamObj.length() > 0)
+                if (!isMedia) return@forEach
+                val ts = obj.optLong("ts", 0L).takeIf { it > 0L } ?: recFile.lastModified()
+                if (ts in 1L until cutoffMs) {
+                    mediaObj?.let { m ->
+                        val it = m.keys()
+                        while (it.hasNext()) {
+                            deleteMirroredFile(m.optString(it.next()))
+                        }
+                    }
+                    tamObj?.let { t ->
+                        val it = t.keys()
+                        while (it.hasNext()) {
+                            t.optJSONObject(it.next())?.optString("file")?.let(::deleteMirroredFile)
+                        }
+                    }
+                    if (runCatching { recFile.delete() }.getOrDefault(false)) {
+                        vaultKeyTypes.remove(recFile.nameWithoutExtension)
+                        deletedRecordCount++
+                    }
+                }
+            }
+
+            mediaDir.listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                if (f.lastModified() in 1L until cutoffMs) {
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        deletedPaths.add(f.absolutePath)
+                        deletedMediaCount++
+                    }
+                }
+            }
+
+            if (deletedPaths.isNotEmpty()) {
+                mirroredUriPathCache.entries.removeIf { it.value in deletedPaths }
+            }
+            if (deletedRecordCount > 0 || deletedMediaCount > 0) {
+                XposedBridge.log(
+                    "$TAG: [msgr-ar] auto-delete (>${maxAgeDays}d): removed $deletedRecordCount media record(s) and $deletedMediaCount media file(s)"
+                )
+            }
+        }
+
         val records = recDir.listFiles()?.sortedBy { it.lastModified() }.orEmpty()
         if (records.size > MAX_DISK_RECORDS) {
             for (i in 0 until (records.size - MAX_DISK_RECORDS)) {
                 records[i].delete()
             }
         }
-        val mediaDir = File(root, MEDIA_DIR)
         val mediaFiles = mediaDir.listFiles()?.sortedBy { it.lastModified() }.orEmpty()
         var totalBytes = mediaFiles.sumOf { it.length() }
         var idx = 0

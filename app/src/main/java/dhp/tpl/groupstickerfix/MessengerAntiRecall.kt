@@ -128,6 +128,14 @@ object MessengerAntiRecall {
         TYPE_XMA,
     )
 
+    internal val MEDIA_RECORD_TYPES = setOf(
+        TYPE_PHOTO,
+        TYPE_VIDEO,
+        TYPE_AUDIO,
+        TYPE_DOC,
+        TYPE_STICKER_ASSET,
+    )
+
     internal const val RECALLED_BORDER_WIDTH_DP = 2
     internal const val RECALLED_BORDER_RADIUS_DP = 18f
     internal const val RECALLED_MULTI_PHOTO_RADIUS_DP = 12f
@@ -1257,6 +1265,13 @@ object MessengerAntiRecall {
         }
         promoteThumbnailToFullRes(out, keys)
         return out
+    }
+
+    fun pruneExpiredMediaAsync(ctx: Context, force: Boolean = false) {
+        val appCtx = ctx.applicationContext
+        ioExecutor.execute {
+            runCatching { schedulePrune(File(appCtx.filesDir, VAULT_DIR), force = force) }
+        }
     }
 
     internal fun hashKey(key: String): String {

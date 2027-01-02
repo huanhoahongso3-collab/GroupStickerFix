@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -32,11 +33,13 @@ object InstantsVault {
     private const val DIR_NAME = "gsf_instants_vault"
     private const val INDEX_NAME = "index.json"
     private const val REIMPORT_MARKER = ".gsf_reimported_internal_v1"
+    private const val PRUNE_INTERVAL_MS = 10L * 60L * 1000L
     const val REQ_RESTORE_VAULT_ZIP = 0x4755
 
     private val io = Executors.newSingleThreadExecutor()
     private val inFlight = Collections.synchronizedSet(HashSet<String>())
     private val lock = Any()
+    private val lastPruneMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     data class Entry(
         val id: String,
@@ -69,6 +72,85 @@ object InstantsVault {
         if (clean.isEmpty()) return null
         val key = stableId(null, "avatar:${clean.lowercase()}")
         return File(File(internalDir(ctx), "avatars"), "$key.jpg").takeIf { it.exists() && it.length() >= 256L }
+    }
+
+    fun autoDeletePrefKey(ctx: Context): String =
+        if (ctx.packageName == Prefs.PKG_INSTAGRAM) {
+            Prefs.INSTAGRAM_INSTANTS_AUTO_DELETE_DAYS
+        } else {
+            Prefs.MESSENGER_INSTANTS_AUTO_DELETE_DAYS
+        }
+
+    fun getAutoDeleteDays(ctx: Context): Int =
+        HookPrefs.int(autoDeletePrefKey(ctx), 0).coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS)
+
+    fun setAutoDeleteDays(ctx: Context, days: Int) {
+        val clamped = days.coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS)
+        val appCtx = ctx.applicationContext
+        val key = autoDeletePrefKey(appCtx)
+        HookPrefs.setLocalInt(key, clamped)
+        io.execute {
+            runCatching {
+                appCtx.contentResolver.call(
+                    Uri.parse("content://${Prefs.PROVIDER_AUTHORITY}"),
+                    Prefs.METHOD_SET_AUTO_DELETE,
+                    key,
+                    Bundle().apply { putInt("days", clamped) },
+                )
+            }
+        }
+    }
+
+    fun pruneExpired(ctx: Context, force: Boolean = false): Int {
+        val appCtx = ctx.applicationContext
+        val days = getAutoDeleteDays(appCtx)
+        if (days <= 0) return 0
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPruneMs.get() < PRUNE_INTERVAL_MS) return 0
+        lastPruneMs.set(now)
+        val cutoffMs = now - days * 86_400_000L
+        return synchronized(lock) {
+            val dir = internalDir(appCtx)
+            val current = readIndexLocked(dir)
+            val expired = ArrayList<Entry>()
+            val kept = ArrayList<Entry>(current.size)
+            for (e in current) {
+                val f = File(dir, e.fileName)
+                val ts = if (e.savedAt > 0L) e.savedAt else f.lastModified()
+                if (ts > 0L && ts < cutoffMs) {
+                    expired.add(e)
+                } else {
+                    kept.add(e)
+                }
+            }
+            val keptNames = kept.map { it.fileName }.toHashSet()
+            var removedOrphans = 0
+            for (e in expired) {
+                runCatching { File(dir, e.fileName).delete() }
+            }
+            dir.listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                val n = f.name
+                if (n == INDEX_NAME || n == ".nomedia" || n.endsWith(".tmp")) return@forEach
+                if (n !in keptNames && f.lastModified() in 1L until cutoffMs) {
+                    if (runCatching { f.delete() }.getOrDefault(false)) removedOrphans++
+                }
+            }
+            if (expired.isNotEmpty()) {
+                writeIndexLocked(dir, kept)
+                XposedBridge.log("${Resolver.TAG}: auto-deleted ${expired.size} expired Instant(s) (>${days}d) and $removedOrphans orphan(s)")
+            } else if (removedOrphans > 0) {
+                XposedBridge.log("${Resolver.TAG}: auto-deleted $removedOrphans orphan Instant file(s) (>${days}d)")
+            }
+            expired.size
+        }
+    }
+
+    fun pruneExpiredAsync(ctx: Context, force: Boolean = false) {
+        val appCtx = ctx.applicationContext
+        io.execute {
+            runCatching { pruneExpired(appCtx, force = force) }
+        }
     }
 
     /** One-time read-only import from legacy Documents/GroupStickerFix folder into private internal storage. */
@@ -284,6 +366,7 @@ object InstantsVault {
                 val entry = Entry(id, finalFile.name, isVideo, System.currentTimeMillis(), finalFile.length(), sender)
                 ensureInIndex(dir, entry)
                 XposedBridge.log("${Resolver.TAG}: vaulted Instant ${finalFile.name} (${finalFile.length()}B) sender=$sender")
+                pruneExpired(appCtx, force = false)
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: vault archive failed: $t")
             } finally {
@@ -308,6 +391,7 @@ object InstantsVault {
 
     fun listEntries(ctx: Context): List<Entry> {
         importLegacyExternalOnce(ctx)
+        pruneExpired(ctx, force = true)
         return synchronized(lock) {
             val dir = internalDir(ctx)
             val entries = readIndexLocked(dir).filter { File(dir, it.fileName).exists() }

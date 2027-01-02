@@ -544,6 +544,98 @@ object InstantsVaultDialog {
         actionBar.addView(selectBtn.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })
+        lateinit var autoDeleteBtn: M3Ui.TonalChipHandle
+        fun updateAutoDeleteChip(days: Int) {
+            if (days > 0) {
+                autoDeleteBtn.update(
+                    Strings.vaultAutoDeleteChipOn(vi, days),
+                    pal.secondaryContainer,
+                    pal.onSecondaryContainer,
+                    M3Ui.IconKind.SCHEDULE,
+                )
+            } else {
+                autoDeleteBtn.update(
+                    Strings.vaultAutoDeleteChipOff(vi),
+                    pal.surfaceContainerHigh,
+                    pal.onSurface,
+                    M3Ui.IconKind.SCHEDULE,
+                )
+            }
+        }
+        fun applyAutoDeleteSelection(chosenDays: Int) {
+            InstantsVault.setAutoDeleteDays(appCtx, chosenDays)
+            updateAutoDeleteChip(chosenDays)
+            if (chosenDays > 0) {
+                val removed = InstantsVault.pruneExpired(appCtx, force = true)
+                if (removed > 0) {
+                    thumbCache.evictAll()
+                }
+                allEntries.clear()
+                allEntries.addAll(InstantsVault.listEntries(appCtx))
+                applyFilter(selectedSender)
+                val msg = if (removed > 0) {
+                    Strings.vaultAutoDeletedToast(vi, removed)
+                } else {
+                    Strings.vaultAutoDeleteSetToast(vi, chosenDays)
+                }
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(ctx, Strings.vaultAutoDeleteOffToast(vi), Toast.LENGTH_SHORT).show()
+            }
+        }
+        autoDeleteBtn = M3Ui.createTonalChip(
+            ctx = ctx,
+            pal = pal,
+            text = Strings.vaultAutoDeleteChipOff(vi),
+            iconKind = M3Ui.IconKind.SCHEDULE,
+            bgColor = pal.surfaceContainerHigh,
+            fgColor = pal.onSurface,
+        ) {
+            val currentDays = InstantsVault.getAutoDeleteDays(appCtx)
+            val presets = Prefs.AUTO_DELETE_PRESET_DAYS
+            val isCustom = currentDays > 0 && currentDays !in presets
+            val items = ArrayList<String>(presets.size + 2)
+            items.add(Strings.autoDeleteOffForever(vi))
+            for (d in presets) items.add(Strings.autoDeleteDays(vi, d))
+            items.add(
+                if (isCustom) Strings.autoDeleteCustomActive(vi, currentDays)
+                else Strings.autoDeleteCustom(vi),
+            )
+            val selectedIdx = when {
+                currentDays <= 0 -> 0
+                currentDays in presets -> presets.indexOf(currentDays) + 1
+                else -> items.lastIndex
+            }
+            M3Ui.showExpressiveChoiceDialog(
+                ctx = ctx,
+                title = Strings.vaultAutoDeleteTitle(vi),
+                items = items,
+                selectedIndex = selectedIdx,
+                onSelect = { which ->
+                    when {
+                        which == 0 -> applyAutoDeleteSelection(0)
+                        which in 1..presets.size -> applyAutoDeleteSelection(presets[which - 1])
+                        else -> {
+                            M3Ui.showExpressiveNumberInputDialog(
+                                ctx = ctx,
+                                title = Strings.vaultAutoDeleteTitle(vi),
+                                message = Strings.vaultAutoDeleteDesc(vi),
+                                hint = Strings.autoDeleteCustomHint(vi),
+                                initialValue = if (currentDays > 0) currentDays.toString() else "",
+                                positiveText = Strings.save(vi),
+                                onConfirm = { customDays -> applyAutoDeleteSelection(customDays) },
+                                dark = true,
+                            )
+                        }
+                    }
+                },
+                dark = true,
+            )
+        }
+        updateAutoDeleteChip(InstantsVault.getAutoDeleteDays(appCtx))
+        actionBar.addView(autoDeleteBtn.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
         actionBar.addView(exportFilteredBtn.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })

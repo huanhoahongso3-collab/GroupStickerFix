@@ -44,6 +44,8 @@ object Strings {
     fun delete(vi: Boolean) = pick(vi, "Delete", "Xóa")
     fun clear(vi: Boolean) = pick(vi, "Clear", "Xóa")
     fun clearAll(vi: Boolean) = pick(vi, "Clear all", "Xóa hết")
+    fun save(vi: Boolean) = pick(vi, "Save", "Lưu")
+    fun turnOff(vi: Boolean) = pick(vi, "Turn off", "Tắt")
     fun select(vi: Boolean) = pick(vi, "Select", "Chọn")
     fun selectAll(vi: Boolean) = pick(vi, "Select all", "Chọn hết")
     fun deselectAll(vi: Boolean) = pick(vi, "Deselect all", "Bỏ chọn")
@@ -885,4 +887,95 @@ object Strings {
         pick(vi, "[File x$count]", "[Tệp x$count]")
     }
     fun summarySticker(vi: Boolean) = pick(vi, "[Sticker]", "[Nhãn dán]")
+
+    // -------------------------------------------------------------------------
+    // Auto-delete retention (Instants Vault & Recalled Media)
+    // -------------------------------------------------------------------------
+
+    fun autoDeleteOff(vi: Boolean) = pick(vi, "Off", "Tắt")
+    fun autoDeleteOffForever(vi: Boolean) = pick(vi, "Off (keep forever)", "Tắt (giữ vĩnh viễn)")
+    fun autoDeleteDays(vi: Boolean, days: Int): String = if (vi) {
+        "$days ngày"
+    } else {
+        if (days == 1) "1 day" else "$days days"
+    }
+    fun autoDeleteDaysShort(vi: Boolean, days: Int): String = if (vi) "$days ngày" else "${days}d"
+    fun autoDeleteCustom(vi: Boolean) = pick(vi, "Custom…", "Tùy chỉnh…")
+    fun autoDeleteCustomActive(vi: Boolean, days: Int) = pick(
+        vi,
+        "Custom (${autoDeleteDays(false, days)})",
+        "Tùy chỉnh ($days ngày)",
+    )
+    fun autoDeleteCustomLabel(vi: Boolean) = pick(
+        vi,
+        "Custom days (1–${Prefs.AUTO_DELETE_MAX_DAYS})",
+        "Số ngày tùy chỉnh (1–${Prefs.AUTO_DELETE_MAX_DAYS})",
+    )
+    fun autoDeleteCustomHint(vi: Boolean) = pick(vi, "e.g. 45", "VD: 45")
+    fun autoDeleteInvalidDays(vi: Boolean) = pick(
+        vi,
+        "Enter a number between 1 and ${Prefs.AUTO_DELETE_MAX_DAYS}",
+        "Nhập số từ 1 đến ${Prefs.AUTO_DELETE_MAX_DAYS}",
+    )
+
+    fun vaultAutoDeleteChipOff(vi: Boolean) = pick(vi, "Auto-delete: Off", "Tự xóa: Tắt")
+    fun vaultAutoDeleteChipOn(vi: Boolean, days: Int) = pick(
+        vi,
+        "Auto-delete: ${days}d",
+        "Tự xóa: $days ngày",
+    )
+    fun vaultAutoDeleteTitle(vi: Boolean) = pick(vi, "Auto-delete Instants", "Tự động xóa Instant")
+    fun vaultAutoDeleteDesc(vi: Boolean) = pick(
+        vi,
+        "Automatically delete archived Instants older than the selected number of days.",
+        "Tự động xóa các Instant đã lưu cũ hơn số ngày đã chọn.",
+    )
+    fun vaultAutoDeletedToast(vi: Boolean, count: Int) = pick(
+        vi,
+        "Auto-deleted $count expired Instant(s)",
+        "Đã tự động xóa $count Instant quá hạn",
+    )
+    fun vaultAutoDeleteSetToast(vi: Boolean, days: Int) = pick(
+        vi,
+        "Auto-delete Instants after ${autoDeleteDays(false, days)}",
+        "Tự động xóa Instant sau $days ngày",
+    )
+    fun vaultAutoDeleteOffToast(vi: Boolean) = pick(vi, "Auto-delete disabled", "Đã tắt tự động xóa")
+
+    fun antiRecallAutoDeleteTitle(vi: Boolean) = pick(
+        vi,
+        "Auto-delete recalled media",
+        "Tự động xóa media đã thu hồi",
+    )
+    fun antiRecallAutoDeleteSummaryOff(vi: Boolean) = pick(
+        vi,
+        "Off · Keep saved recalled photos, videos, voice notes & files until storage cap",
+        "Tắt · Giữ ảnh, video, ghi âm & tệp đã thu hồi cho đến giới hạn bộ nhớ",
+    )
+    fun antiRecallAutoDeleteSummaryOn(vi: Boolean, days: Int) = pick(
+        vi,
+        "Delete saved recalled media older than ${autoDeleteDays(false, days)} · Tap to change",
+        "Xóa media đã thu hồi cũ hơn $days ngày · Chạm để đổi",
+    )
+    fun antiRecallAutoDeleteDialogDesc(vi: Boolean) = pick(
+        vi,
+        "Automatically delete archived recalled photos, videos, voice notes, files, and custom sticker assets older than the chosen number of days. Recalled text messages are kept.",
+        "Tự động xóa ảnh, video, ghi âm, tệp và nhãn dán tùy chỉnh đã thu hồi cũ hơn số ngày đã chọn. Tin nhắn văn bản đã thu hồi vẫn được giữ.",
+    )
+
+    fun instantsAutoDeleteTitle(vi: Boolean) = pick(
+        vi,
+        "Auto-delete archived Instants",
+        "Tự động xóa Instant đã lưu",
+    )
+    fun instantsAutoDeleteSummaryOff(vi: Boolean) = pick(
+        vi,
+        "Off · Keep archived Instants forever (also configurable inside Vault UI)",
+        "Tắt · Giữ Instant đã lưu vĩnh viễn (cũng có thể chỉnh trong Kho lưu trữ)",
+    )
+    fun instantsAutoDeleteSummaryOn(vi: Boolean, days: Int) = pick(
+        vi,
+        "Delete archived Instants older than ${autoDeleteDays(false, days)} · Tap to change",
+        "Xóa Instant đã lưu cũ hơn $days ngày · Chạm để đổi",
+    )
 }

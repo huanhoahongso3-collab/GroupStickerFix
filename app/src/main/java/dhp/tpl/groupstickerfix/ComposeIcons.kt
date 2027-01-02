@@ -290,4 +290,13 @@ object ComposeIcons {
             arcToRelative(7.2f, 7.2f, 0f, true, true, -9.2f, 0f)
         }
     }
+
+    val Schedule: ImageVector by lazy {
+        stroked("Schedule") {
+            moveTo(20.5f, 12f); arcToRelative(8.5f, 8.5f, 0f, true, true, -17f, 0f)
+            arcToRelative(8.5f, 8.5f, 0f, true, true, 17f, 0f)
+            moveTo(12f, 12f); lineTo(12f, 7.5f)
+            moveTo(12f, 12f); lineTo(15.5f, 14f)
+        }
+    }
 }

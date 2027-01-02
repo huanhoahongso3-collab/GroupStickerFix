@@ -805,6 +805,140 @@ object M3Ui {
         return dialog
     }
 
+    /**
+     * Shows a Material 3 Expressive numeric input dialog (1..[Prefs.AUTO_DELETE_MAX_DAYS])
+     * with inline validation and pill action buttons.
+     */
+    fun showExpressiveNumberInputDialog(
+        ctx: Context,
+        title: String,
+        message: String? = null,
+        hint: String = "",
+        initialValue: String = "",
+        positiveText: String = Strings.save(Strings.isVietnamese(ctx)),
+        onConfirm: (Int) -> Unit,
+        dark: Boolean = isDark(ctx),
+    ): Dialog {
+        val vi = Strings.isVietnamese(ctx)
+        val pal = palette(ctx, dark)
+        val dialog = Dialog(ctx).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(pal.surfaceContainerHigh, px(ctx, Shape.EXTRA_LARGE).toFloat())
+            elevation = px(ctx, 16).toFloat()
+            setPadding(px(ctx, 24), px(ctx, 24), px(ctx, 24), px(ctx, 20))
+        }
+
+        card.addView(TextView(ctx).apply {
+            text = title
+            textSize = 20f
+            setTextColor(pal.onSurface)
+            typeface = fontBold
+            letterSpacing = -0.01f
+        })
+
+        if (!message.isNullOrBlank()) {
+            card.addView(TextView(ctx).apply {
+                text = message
+                textSize = 14f
+                typeface = fontMedium
+                setTextColor(pal.onSurfaceVariant)
+                setLineSpacing(px(ctx, 3).toFloat(), 1f)
+                setPadding(0, px(ctx, 8), 0, 0)
+            })
+        }
+
+        val input = android.widget.EditText(ctx).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            setHint(hint)
+            setText(initialValue)
+            if (initialValue.isNotEmpty()) setSelection(initialValue.length)
+            textSize = 16f
+            typeface = fontMedium
+            setTextColor(pal.onSurface)
+            setHintTextColor(pal.onSurfaceVariant)
+            setPadding(px(ctx, 16), px(ctx, 14), px(ctx, 16), px(ctx, 14))
+            background = roundedBg(
+                fillColor = pal.surfaceContainer,
+                radiusPx = px(ctx, Shape.MEDIUM).toFloat(),
+                strokeColor = pal.outlineVariant,
+                strokeWidthPx = px(ctx, 1),
+            )
+        }
+        card.addView(
+            input,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = px(ctx, 16) },
+        )
+
+        val errTv = TextView(ctx).apply {
+            textSize = 12.5f
+            typeface = fontMedium
+            setTextColor(pal.error)
+            visibility = View.GONE
+            setPadding(px(ctx, 4), px(ctx, 6), px(ctx, 4), 0)
+        }
+        card.addView(errTv)
+
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, px(ctx, 20), 0, 0)
+        }
+
+        val negBtn = TextView(ctx).apply {
+            text = Strings.cancel(vi)
+            textSize = 13.5f
+            typeface = fontBold
+            minimumHeight = px(ctx, 44)
+            setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
+            pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
+            setOnClickListener { dialog.dismiss() }
+        }
+        btnRow.addView(
+            negBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = px(ctx, 10)
+            },
+        )
+
+        val posBtn = TextView(ctx).apply {
+            text = positiveText
+            textSize = 13.5f
+            setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(ctx, 44)
+            setPadding(px(ctx, 20), px(ctx, 10), px(ctx, 20), px(ctx, 10))
+            pillTextStyle(this, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
+            setOnClickListener {
+                val parsed = input.text?.toString()?.trim()?.toIntOrNull()
+                if (parsed == null || parsed !in 1..Prefs.AUTO_DELETE_MAX_DAYS) {
+                    errTv.text = Strings.autoDeleteInvalidDays(vi)
+                    errTv.visibility = View.VISIBLE
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                onConfirm(parsed)
+            }
+        }
+        btnRow.addView(posBtn)
+
+        card.addView(btnRow)
+        dialog.setContentView(card)
+        dialog.window?.setLayout(dialogWidthPx(ctx), ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.show()
+        input.requestFocus()
+        animateDialogEntrance(card, ctx)
+        return dialog
+    }
+
     // =========================================================================
     // Material 3 Expressive Icons, Navigation Bar, Segmented Buttons & Progress
     // =========================================================================
@@ -833,6 +967,7 @@ object M3Ui {
         SELECT_ALL,
         PHOTO_LIBRARY,
         PLAY,
+        SCHEDULE,
     }
 
     /**
@@ -1082,6 +1217,11 @@ object M3Ui {
                             close()
                         }
                         canvas.drawPath(tri, fillP)
+                    }
+                    IconKind.SCHEDULE -> {
+                        canvas.drawCircle(u(12f), u(12f), u(8.5f), p)
+                        canvas.drawLine(u(12f), u(12f), u(12f), u(7.5f), p)
+                        canvas.drawLine(u(12f), u(12f), u(15.5f), u(14f), p)
                     }
                 }
                 canvas.restore()

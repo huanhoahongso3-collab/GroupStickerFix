@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -66,6 +67,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -101,6 +103,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -143,6 +146,11 @@ class SettingsActivity : ComponentActivity() {
                 prefs.getString(Prefs.UPDATE_CHANNEL, null)?.let { put(Prefs.UPDATE_CHANNEL, it) }
                 put(Prefs.UPDATE_AUTO_CHECK, prefs.getBoolean(Prefs.UPDATE_AUTO_CHECK, true))
             }
+            val autoDeleteJson = JSONObject().apply {
+                for (k in Prefs.AUTO_DELETE_KEYS) {
+                    put(k, prefs.getInt(k, 0).coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS))
+                }
+            }
             val root = JSONObject().apply {
                 put("format", 1)
                 put("app", Prefs.MODULE_PKG)
@@ -150,6 +158,7 @@ class SettingsActivity : ComponentActivity() {
                 put("exportedAt", System.currentTimeMillis())
                 put("tweaks", tweaksJson)
                 put("ui", uiJson)
+                put("auto_delete", autoDeleteJson)
             }
             contentResolver.openOutputStream(uri)?.use { out ->
                 out.write(root.toString(2).toByteArray(Charsets.UTF_8))
@@ -193,6 +202,14 @@ class SettingsActivity : ComponentActivity() {
                     ?.let { editor.putString(Prefs.UPDATE_CHANNEL, it) }
                 if (ui.has(Prefs.UPDATE_AUTO_CHECK) && ui.opt(Prefs.UPDATE_AUTO_CHECK) is Boolean) {
                     editor.putBoolean(Prefs.UPDATE_AUTO_CHECK, ui.getBoolean(Prefs.UPDATE_AUTO_CHECK))
+                }
+            }
+            root.optJSONObject("auto_delete")?.let { ad ->
+                for (k in Prefs.AUTO_DELETE_KEYS) {
+                    if (ad.has(k) && ad.opt(k) is Number) {
+                        val v = ad.optInt(k, 0).coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS)
+                        editor.putInt(k, v)
+                    }
                 }
             }
             editor.commit()
@@ -393,8 +410,23 @@ class SettingsActivity : ComponentActivity() {
                     }
                 }
             }
+            val autoDeleteDays = remember {
+                mutableStateMapOf<String, Int>().apply {
+                    for (k in Prefs.AUTO_DELETE_KEYS) {
+                        put(k, prefs.getInt(k, 0).coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS))
+                    }
+                }
+            }
+            LaunchedEffect(configReloadTick) {
+                if (configReloadTick > 0) {
+                    for (k in Prefs.AUTO_DELETE_KEYS) {
+                        autoDeleteDays[k] = prefs.getInt(k, 0).coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS)
+                    }
+                }
+            }
 
             var showAntiRecallDialog by remember { mutableStateOf(false) }
+            var activeAutoDeleteDialogKey by remember { mutableStateOf<String?>(null) }
             var showForceStopDialog by remember { mutableStateOf(false) }
             var showThemeMenu by remember { mutableStateOf(false) }
             var seedStatusJson by remember { mutableStateOf(prefs.getString(Prefs.KEY_AR_SEED_STATUS, null)) }
@@ -414,6 +446,8 @@ class SettingsActivity : ComponentActivity() {
                 val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
                     if (key == Prefs.KEY_AR_SEED_STATUS) {
                         seedStatusJson = sp.getString(Prefs.KEY_AR_SEED_STATUS, null)
+                    } else if (key != null && key in Prefs.AUTO_DELETE_KEYS) {
+                        autoDeleteDays[key] = sp.getInt(key, 0).coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS)
                     }
                 }
                 prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -537,6 +571,33 @@ class SettingsActivity : ComponentActivity() {
                             ) {
                                 Text(Strings.gotIt(vi))
                             }
+                        },
+                    )
+                }
+
+                activeAutoDeleteDialogKey?.let { dialogKey ->
+                    val currentDays = autoDeleteDays[dialogKey] ?: 0
+                    val isRecalledMedia = dialogKey == Prefs.MESSENGER_ANTI_RECALL_AUTO_DELETE_DAYS
+                    AutoDeleteDaysDialog(
+                        vi = vi,
+                        title = if (isRecalledMedia) {
+                            Strings.antiRecallAutoDeleteTitle(vi)
+                        } else {
+                            Strings.vaultAutoDeleteTitle(vi)
+                        },
+                        description = if (isRecalledMedia) {
+                            Strings.antiRecallAutoDeleteDialogDesc(vi)
+                        } else {
+                            Strings.vaultAutoDeleteDesc(vi)
+                        },
+                        currentDays = currentDays,
+                        onDismiss = { activeAutoDeleteDialogKey = null },
+                        onSaveDays = { days ->
+                            val clamped = days.coerceIn(0, Prefs.AUTO_DELETE_MAX_DAYS)
+                            autoDeleteDays[dialogKey] = clamped
+                            prefs.edit().putInt(dialogKey, clamped).commit()
+                            syncPrefsToTargets(prefs)
+                            activeAutoDeleteDialogKey = null
                         },
                     )
                 }
@@ -834,8 +895,15 @@ class SettingsActivity : ComponentActivity() {
                                         updateTag = if (hasNewer) newestRelease?.tag else null,
                                         onOpenUpdates = { currentTab = MainTab.UPDATES },
                                         tweakStates = tweakStates,
+                                        autoDeleteDays = autoDeleteDays,
                                         seedStatusJson = seedStatusJson,
                                         onRefreshSeeds = { refreshSeedStatus() },
+                                        onOpenAutoDeleteDialog = { key -> activeAutoDeleteDialogKey = key },
+                                        onDisableAutoDelete = { key ->
+                                            autoDeleteDays[key] = 0
+                                            prefs.edit().putInt(key, 0).commit()
+                                            syncPrefsToTargets(prefs)
+                                        },
                                         onToggle = { key, on ->
                                             tweakStates[key] = on
                                             prefs.edit().putBoolean(key, on).commit()
@@ -961,8 +1029,11 @@ private fun TweaksTabContent(
     updateTag: String?,
     onOpenUpdates: () -> Unit,
     tweakStates: Map<String, Boolean>,
+    autoDeleteDays: Map<String, Int>,
     seedStatusJson: String?,
     onRefreshSeeds: () -> Unit,
+    onOpenAutoDeleteDialog: (String) -> Unit,
+    onDisableAutoDelete: (String) -> Unit,
     onToggle: (String, Boolean) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1082,6 +1153,55 @@ private fun TweaksTabContent(
                                 vi = vi,
                                 seedStatusJson = seedStatusJson,
                                 onRefresh = onRefreshSeeds,
+                            )
+                        }
+                        if (t.key == Prefs.MESSENGER_ANTI_RECALL_SKIP_OWN) {
+                            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+                            val arOn = tweakStates[Prefs.MESSENGER_ANTI_RECALL] ?: Prefs.defaultValue(Prefs.MESSENGER_ANTI_RECALL)
+                            val days = autoDeleteDays[Prefs.MESSENGER_ANTI_RECALL_AUTO_DELETE_DAYS] ?: 0
+                            AutoDeleteSwitchRow(
+                                title = Strings.antiRecallAutoDeleteTitle(vi),
+                                sub = if (days > 0) {
+                                    Strings.antiRecallAutoDeleteSummaryOn(vi, days)
+                                } else {
+                                    Strings.antiRecallAutoDeleteSummaryOff(vi)
+                                },
+                                days = days,
+                                enabled = arOn,
+                                onOpenDialog = { onOpenAutoDeleteDialog(Prefs.MESSENGER_ANTI_RECALL_AUTO_DELETE_DAYS) },
+                                onToggleOff = { onDisableAutoDelete(Prefs.MESSENGER_ANTI_RECALL_AUTO_DELETE_DAYS) },
+                            )
+                        }
+                        if (t.key == Prefs.MESSENGER_INSTANTS_VAULT) {
+                            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+                            val days = autoDeleteDays[Prefs.MESSENGER_INSTANTS_AUTO_DELETE_DAYS] ?: 0
+                            AutoDeleteSwitchRow(
+                                title = Strings.instantsAutoDeleteTitle(vi),
+                                sub = if (days > 0) {
+                                    Strings.instantsAutoDeleteSummaryOn(vi, days)
+                                } else {
+                                    Strings.instantsAutoDeleteSummaryOff(vi)
+                                },
+                                days = days,
+                                enabled = checked,
+                                onOpenDialog = { onOpenAutoDeleteDialog(Prefs.MESSENGER_INSTANTS_AUTO_DELETE_DAYS) },
+                                onToggleOff = { onDisableAutoDelete(Prefs.MESSENGER_INSTANTS_AUTO_DELETE_DAYS) },
+                            )
+                        }
+                        if (t.key == Prefs.INSTAGRAM_INSTANTS_VAULT) {
+                            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+                            val days = autoDeleteDays[Prefs.INSTAGRAM_INSTANTS_AUTO_DELETE_DAYS] ?: 0
+                            AutoDeleteSwitchRow(
+                                title = Strings.instantsAutoDeleteTitle(vi),
+                                sub = if (days > 0) {
+                                    Strings.instantsAutoDeleteSummaryOn(vi, days)
+                                } else {
+                                    Strings.instantsAutoDeleteSummaryOff(vi)
+                                },
+                                days = days,
+                                enabled = checked,
+                                onOpenDialog = { onOpenAutoDeleteDialog(Prefs.INSTAGRAM_INSTANTS_AUTO_DELETE_DAYS) },
+                                onToggleOff = { onDisableAutoDelete(Prefs.INSTAGRAM_INSTANTS_AUTO_DELETE_DAYS) },
                             )
                         }
                     }
@@ -1955,6 +2075,156 @@ private fun SwitchRow(
         }
         Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
+}
+
+@Composable
+private fun AutoDeleteSwitchRow(
+    title: String,
+    sub: String,
+    days: Int,
+    enabled: Boolean,
+    onOpenDialog: () -> Unit,
+    onToggleOff: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val isActive = days > 0
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled) { onOpenDialog() }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        Switch(
+            checked = isActive,
+            enabled = enabled,
+            onCheckedChange = { turnOn ->
+                if (turnOn) onOpenDialog() else onToggleOff()
+            },
+        )
+    }
+}
+
+@Composable
+private fun AutoDeleteDaysDialog(
+    vi: Boolean,
+    title: String,
+    description: String,
+    currentDays: Int,
+    onDismiss: () -> Unit,
+    onSaveDays: (Int) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var textValue by remember(currentDays) {
+        mutableStateOf(if (currentDays > 0) currentDays.toString() else "7")
+    }
+    var showError by remember { mutableStateOf(false) }
+    val parsedDays = textValue.trim().toIntOrNull()
+    val validDays = parsedDays != null && parsedDays in 1..Prefs.AUTO_DELETE_MAX_DAYS
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                ComposeIcons.Schedule,
+                contentDescription = null,
+                tint = cs.primary,
+            )
+        },
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Prefs.AUTO_DELETE_PRESET_DAYS.chunked(3).forEach { rowPresets ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowPresets.forEach { preset ->
+                                val selected = parsedDays == preset
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            textValue = preset.toString()
+                                            showError = false
+                                        },
+                                ) {
+                                    Text(
+                                        Strings.autoDeleteDaysShort(vi, preset),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = textValue,
+                    onValueChange = { raw ->
+                        textValue = raw.filter { it.isDigit() }.take(4)
+                        showError = false
+                    },
+                    label = { Text(Strings.autoDeleteCustomLabel(vi)) },
+                    placeholder = { Text(Strings.autoDeleteCustomHint(vi)) },
+                    singleLine = true,
+                    isError = showError,
+                    supportingText = if (showError) {
+                        { Text(Strings.autoDeleteInvalidDays(vi)) }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (validDays && parsedDays != null) {
+                        onSaveDays(parsedDays)
+                    } else {
+                        showError = true
+                    }
+                },
+                shape = CircleShape,
+            ) {
+                Text(Strings.save(vi))
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (currentDays > 0) {
+                    TextButton(onClick = { onSaveDays(0) }) {
+                        Text(Strings.turnOff(vi), color = cs.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(Strings.cancel(vi))
+                }
+            }
+        },
+    )
 }
 
 @Composable

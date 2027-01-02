@@ -17,6 +17,7 @@ object Prefs {
     const val PROVIDER_AUTHORITY = "dhp.tpl.groupstickerfix.prefs"
     const val METHOD_GET_ALL = "get_all"
     const val METHOD_REPORT_SEEDS = "report_seeds"
+    const val METHOD_SET_AUTO_DELETE = "set_auto_delete"
     const val ACTION_SYNC_PREFS = "dhp.tpl.groupstickerfix.ACTION_SYNC_PREFS"
     const val ACTION_QUERY_SEEDS = "dhp.tpl.groupstickerfix.ACTION_QUERY_SEEDS"
     const val KEY_AR_SEED_STATUS = "ar_seed_status_json"
@@ -49,6 +50,18 @@ object Prefs {
     const val ZALO_ORIGINAL_QUALITY = "zalo_original_quality"
     const val ZALO_PICKER_ORIGINAL = "zalo_picker_original"
     const val ZALO_CUSTOM_REACTION = "zalo_custom_reaction"
+
+    // Auto-delete retention settings (0 = Off / keep forever, >0 = delete older than N days)
+    const val MESSENGER_INSTANTS_AUTO_DELETE_DAYS = "messenger_instants_auto_delete_days"
+    const val INSTAGRAM_INSTANTS_AUTO_DELETE_DAYS = "instagram_instants_auto_delete_days"
+    const val MESSENGER_ANTI_RECALL_AUTO_DELETE_DAYS = "messenger_anti_recall_auto_delete_days"
+    val AUTO_DELETE_PRESET_DAYS = listOf(1, 3, 7, 14, 30, 90)
+    const val AUTO_DELETE_MAX_DAYS = 3650
+    val AUTO_DELETE_KEYS = setOf(
+        MESSENGER_INSTANTS_AUTO_DELETE_DAYS,
+        INSTAGRAM_INSTANTS_AUTO_DELETE_DAYS,
+        MESSENGER_ANTI_RECALL_AUTO_DELETE_DAYS,
+    )
 
     // App updater configuration
     const val UPDATE_CHANNEL = "update_channel"
@@ -340,5 +353,22 @@ object HookPrefs {
     fun long(key: String, def: Long = 0L): Long {
         maybeRefreshAsync()
         return (syncedCache[key] as? Number)?.toLong() ?: def
+    }
+
+    fun int(key: String, def: Int = 0): Int {
+        maybeRefreshAsync()
+        return (syncedCache[key] as? Number)?.toInt() ?: def
+    }
+
+    fun setLocalInt(key: String, value: Int) {
+        syncedCache[key] = value
+        lastSyncMs = System.currentTimeMillis()
+        val snapshot = HashMap(syncedCache)
+        syncExecutor.execute {
+            if (snapshot != lastSavedSnapshot) {
+                lastSavedSnapshot = snapshot
+                saveCacheToFile(snapshot)
+            }
+        }
     }
 }

@@ -87,7 +87,13 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                         if (pkg == MessengerHook.TARGET) {
                             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                                 MessengerAntiRecall.reportSeedStatusAsync(app)
-                            }, 3_000L)
+                                InstantsVault.pruneExpiredAsync(app, force = true)
+                                MessengerAntiRecall.pruneExpiredMediaAsync(app, force = true)
+                            }, 5_000L)
+                        } else if (pkg == InstagramInstants.TARGET) {
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                InstantsVault.pruneExpiredAsync(app, force = true)
+                            }, 5_000L)
                         }
                         try {
                             val receiver = object : BroadcastReceiver() {
@@ -100,6 +106,12 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                                     }
                                     if (intent?.action == Prefs.ACTION_SYNC_PREFS) {
                                         HookPrefs.applySyncedBundle(intent.extras)
+                                        if (pkg == MessengerHook.TARGET) {
+                                            InstantsVault.pruneExpiredAsync(app, force = true)
+                                            MessengerAntiRecall.pruneExpiredMediaAsync(app, force = true)
+                                        } else if (pkg == InstagramInstants.TARGET) {
+                                            InstantsVault.pruneExpiredAsync(app, force = true)
+                                        }
                                         if (HookPrefs.long("kill_at_$pkg", 0L) > procStartMs) {
                                             XposedBridge.log("${Resolver.TAG}: force-stopping $pkg via synced kill signal")
                                             Process.killProcess(Process.myPid())
