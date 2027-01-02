@@ -322,7 +322,7 @@ object InstagramInstants {
 
         if (dlEnabled) {
             if (decor.findViewWithTag<View>(DL_BTN_TAG) == null) {
-                val btn = makeCircleButton(ctx, DL_BTN_TAG, android.R.drawable.stat_sys_download) {
+                val btn = makeCircleButton(ctx, DL_BTN_TAG, M3Ui.IconKind.DOWNLOAD) {
                     val item = currentItem
                     if (item == null || item.url.isBlank()) {
                         Toast.makeText(ctx, Strings.noInstantMediaYet(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
@@ -331,7 +331,7 @@ object InstagramInstants {
                     Toast.makeText(ctx, Strings.downloadingInstant(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
                     InstantsVault.saveToGallery(ctx.applicationContext, item.url, item.isVideo)
                 }
-                val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.TOP or Gravity.END).apply {
+                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.END).apply {
                     topMargin = px(108)
                     marginEnd = px(16)
                 }
@@ -343,11 +343,11 @@ object InstagramInstants {
 
         if (vaultEnabled) {
             if (decor.findViewWithTag<View>(VAULT_VIEWER_BTN_TAG) == null) {
-                val btn = makeCircleButton(ctx, VAULT_VIEWER_BTN_TAG, android.R.drawable.ic_menu_recent_history) {
+                val btn = makeCircleButton(ctx, VAULT_VIEWER_BTN_TAG, M3Ui.IconKind.PHOTO_LIBRARY) {
                     InstantsVaultDialog.show(act, pauseCamera = { pauseCameraForVault(act) })
                 }
-                val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.TOP or Gravity.END).apply {
-                    topMargin = px(if (dlEnabled) 162 else 108)
+                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.END).apply {
+                    topMargin = px(if (dlEnabled) 166 else 108)
                     marginEnd = px(16)
                 }
                 decor.addView(btn, lp)
@@ -461,7 +461,7 @@ object InstagramInstants {
 
         if (uploadEnabled) {
             if (decor.findViewWithTag<View>(UPLOAD_BTN_TAG) == null) {
-                val btn = makeCircleButton(ctx, UPLOAD_BTN_TAG, android.R.drawable.ic_menu_gallery) {
+                val btn = makeCircleButton(ctx, UPLOAD_BTN_TAG, M3Ui.IconKind.UPLOAD) {
                     try {
                         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                             type = "*/*"
@@ -474,7 +474,7 @@ object InstagramInstants {
                         Toast.makeText(ctx, Strings.failedOpenGallery(Strings.isVietnamese(ctx), t.message), Toast.LENGTH_SHORT).show()
                     }
                 }
-                val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.START).apply {
+                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.START).apply {
                     bottomMargin = px(44)
                     marginStart = px(16)
                 }
@@ -486,11 +486,11 @@ object InstagramInstants {
 
         if (vaultEnabled) {
             if (decor.findViewWithTag<View>(VAULT_CAMERA_BTN_TAG) == null) {
-                val btn = makeCircleButton(ctx, VAULT_CAMERA_BTN_TAG, android.R.drawable.ic_menu_recent_history) {
+                val btn = makeCircleButton(ctx, VAULT_CAMERA_BTN_TAG, M3Ui.IconKind.PHOTO_LIBRARY) {
                     InstantsVaultDialog.show(act, pauseCamera = { pauseCameraForVault(act) })
                 }
-                val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.START).apply {
-                    bottomMargin = px(if (uploadEnabled) 98 else 44)
+                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.START).apply {
+                    bottomMargin = px(if (uploadEnabled) 102 else 44)
                     marginStart = px(16)
                 }
                 decor.addView(btn, lp)
@@ -1958,10 +1958,16 @@ object InstagramInstants {
         }
     }
 
-    private fun makeCircleButton(ctx: Context, tagName: String, iconRes: Int, onClick: () -> Unit): ImageButton =
-        M3Ui.expressiveOverlayIconButton(
+    private fun makeCircleButton(ctx: Context, tagName: String, iconKind: M3Ui.IconKind, onClick: () -> Unit): ImageButton =
+        M3Ui.createIconButton(
             ctx = ctx,
-            iconRes = iconRes,
+            kind = iconKind,
+            containerColor = 0xCC1C1E26.toInt(),
+            iconColor = Color.WHITE,
+            sizeDp = 48,
+            iconDp = 22,
+            cornerRadiusDp = M3Ui.Shape.LARGE,
+            elevationDp = 6,
             tagName = tagName,
             onClick = onClick,
         )

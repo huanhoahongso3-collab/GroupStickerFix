@@ -325,8 +325,8 @@ object ZaloCustomReaction {
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
-            elevation = px(12).toFloat()
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
+            elevation = px(16).toFloat()
             setPadding(px(16), px(18), px(16), px(14))
         }
 
@@ -338,25 +338,23 @@ object ZaloCustomReaction {
         headerRow.addView(
             TextView(ctx).apply {
                 text = Strings.zaloCustomReactionTitle(vi)
-                textSize = 18f
-                setTypeface(typeface, Typeface.BOLD)
+                textSize = 20f
+                typeface = M3Ui.fontBold
                 setTextColor(pal.onSurface)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             },
         )
         headerRow.addView(
-            TextView(ctx).apply {
-                text = Strings.close(vi)
-                textSize = 13f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(pal.onSurface)
-                minimumHeight = px(40)
-                gravity = Gravity.CENTER
-                background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat(), pal.outlineVariant, px(1), rippleColor = pal.ripple)
-                setPadding(px(14), px(6), px(14), px(6))
-                M3Ui.applyExpressivePress(this)
-                setOnClickListener { dlg.dismiss() }
-            },
+            M3Ui.createIconButton(
+                ctx = ctx,
+                kind = M3Ui.IconKind.CLOSE,
+                containerColor = pal.surfaceContainerHighest,
+                iconColor = pal.onSurface,
+                contentDesc = Strings.close(vi),
+                sizeDp = 48,
+                onClick = { dlg.dismiss() },
+            ),
+            LinearLayout.LayoutParams(px(48), px(48)),
         )
         root.addView(headerRow)
 
@@ -386,9 +384,10 @@ object ZaloCustomReaction {
             chipViews.forEachIndexed { idx, tv ->
                 val sel = idx == selectedCategory
                 tv.isSelected = sel
+                tv.typeface = if (sel) M3Ui.fontBold else M3Ui.fontMedium
                 tv.setTextColor(if (sel) pal.onSecondaryContainer else pal.onSurfaceVariant)
                 tv.background = M3Ui.roundedBg(
-                    if (sel) pal.secondaryContainer else pal.surfaceContainerHigh,
+                    if (sel) pal.secondaryContainer else pal.surfaceContainer,
                     px(M3Ui.Shape.FULL).toFloat(),
                     rippleColor = pal.ripple,
                 )
@@ -453,10 +452,11 @@ object ZaloCustomReaction {
             setHintTextColor(pal.onSurfaceVariant)
             setTextColor(pal.onSurface)
             textSize = 15f
+            typeface = M3Ui.fontMedium
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(px(16), 0, px(16), 0)
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(24).toFloat(), pal.outlineVariant, px(1))
+            background = M3Ui.roundedBg(pal.surfaceContainer, px(24).toFloat())
             setOnFocusChangeListener { _, focused ->
                 val lp = grid.layoutParams
                 lp.height = if (focused) px(96) else gridHeight
@@ -477,7 +477,7 @@ object ZaloCustomReaction {
         val sendBtn = TextView(ctx).apply {
             text = Strings.send(vi)
             textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             setTextColor(pal.onPrimary)
             gravity = Gravity.CENTER
             background = M3Ui.roundedBg(pal.primary, px(999).toFloat(), rippleColor = pal.ripple)

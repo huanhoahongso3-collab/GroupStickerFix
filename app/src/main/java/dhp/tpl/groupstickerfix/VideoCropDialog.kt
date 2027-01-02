@@ -79,19 +79,22 @@ object VideoCropDialog {
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(18), px(18), px(18), px(18))
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(28).toFloat(), pal.outlineVariant, 1)
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(28).toFloat())
+            elevation = px(16).toFloat()
         }
 
         val vi = Strings.isVietnamese(ctx)
         val title = TextView(ctx).apply {
             text = Strings.cropVideoTitle(vi)
             setTextColor(pal.onSurface)
-            textSize = 18f
-            setTypeface(null, android.graphics.Typeface.BOLD)
+            textSize = 20f
+            typeface = M3Ui.fontBold
+            letterSpacing = -0.01f
         }
         val subtitle = TextView(ctx).apply {
             setTextColor(pal.onSurfaceVariant)
-            textSize = 12.5f
+            textSize = 13f
+            typeface = M3Ui.fontMedium
             setPadding(0, px(4), 0, px(12))
         }
         fun updateSubtitle() {
@@ -235,13 +238,16 @@ object VideoCropDialog {
             visibility = View.GONE
             setPadding(0, px(10), 0, px(4))
         }
-        val progressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = 0
+        val progressBar = M3Ui.createExpressiveProgressBar(ctx, pal).apply {
             visibility = View.GONE
         }
         root.addView(progressText)
-        root.addView(progressBar)
+        root.addView(
+            progressBar,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = px(4)
+            },
+        )
 
         val btnRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -251,7 +257,7 @@ object VideoCropDialog {
         val rotateBtn = TextView(ctx).apply {
             text = "↻ 90°"
             textSize = 13.5f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = M3Ui.fontBold
             minimumHeight = px(48)
             setPadding(px(16), px(10), px(16), px(10))
             M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer, rippleColor = pal.ripple)
@@ -260,15 +266,15 @@ object VideoCropDialog {
         val cancelBtn = TextView(ctx).apply {
             text = Strings.cancel(vi)
             textSize = 13.5f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = M3Ui.fontBold
             minimumHeight = px(48)
             setPadding(px(16), px(10), px(16), px(10))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
         }
         val cropBtn = TextView(ctx).apply {
             text = Strings.cropAndUse(vi)
             textSize = 13.5f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = M3Ui.fontBold
             minimumHeight = px(48)
             setPadding(px(20), px(10), px(20), px(10))
             M3Ui.pillTextStyle(this, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
@@ -314,7 +320,7 @@ object VideoCropDialog {
                     cancelled = cancelled,
                     onProgress = { pct ->
                         mainHandler.post {
-                            progressBar.progress = pct
+                            progressBar.setProgress(pct)
                             progressText.text = Strings.croppingProgress(vi, pct)
                         }
                     },

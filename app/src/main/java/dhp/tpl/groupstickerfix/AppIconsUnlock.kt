@@ -1026,15 +1026,15 @@ object AppIconsUnlock {
 
         val card = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
-            elevation = px(12).toFloat()
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
+            elevation = px(16).toFloat()
             setPadding(px(18), px(20), px(18), px(14))
         }
 
         card.addView(TextView(act).apply {
             text = Strings.igAppIconTitle(vi)
             textSize = 20f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             setTextColor(pal.onSurface)
             setPadding(px(6), 0, px(6), px(12))
         })
@@ -1053,7 +1053,7 @@ object AppIconsUnlock {
                     act,
                     idx,
                     choices.size,
-                    if (isSelected) pal.primaryContainer else pal.surfaceContainerHigh,
+                    if (isSelected) pal.primaryContainer else pal.surfaceContainer,
                     pal.ripple,
                 )
                 M3Ui.applyExpressivePress(this)
@@ -1084,7 +1084,7 @@ object AppIconsUnlock {
             row.addView(TextView(act).apply {
                 text = label
                 textSize = 15.5f
-                setTypeface(typeface, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                typeface = if (isSelected) M3Ui.fontBold else M3Ui.fontMedium
                 setTextColor(if (isSelected) pal.onPrimaryContainer else pal.onSurface)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -1114,10 +1114,10 @@ object AppIconsUnlock {
         val closeBtn = TextView(act).apply {
             text = Strings.close(vi)
             textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             minimumHeight = px(44)
             setPadding(px(18), px(10), px(18), px(10))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
             setOnClickListener { dialog.dismiss() }
         }
         card.addView(LinearLayout(act).apply {

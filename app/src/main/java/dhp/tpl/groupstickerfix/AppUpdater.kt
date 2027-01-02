@@ -552,8 +552,8 @@ object AppUpdater {
 
         val card = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
-            elevation = px(12).toFloat()
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
+            elevation = px(16).toFloat()
             setPadding(px(22), px(22), px(22), px(18))
         }
 
@@ -561,13 +561,14 @@ object AppUpdater {
             text = Strings.updateTitle(vi)
             textSize = 20f
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             letterSpacing = -0.01f
         })
 
         val statusTv = TextView(act).apply {
             text = Strings.updateChecking(vi)
             textSize = 13.5f
+            typeface = M3Ui.fontMedium
             setTextColor(pal.onSurfaceVariant)
             setLineSpacing(px(3).toFloat(), 1f)
             setPadding(0, px(8), 0, px(4))
@@ -583,14 +584,14 @@ object AppUpdater {
         val installedPill = TextView(act).apply {
             text = Strings.updateInstalledVersion(vi, installedVer, installedCode)
             textSize = 11.5f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             setTextColor(pal.onSurfaceVariant)
             setPadding(px(10), px(4), px(10), px(4))
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
+            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.FULL).toFloat())
         }
         val latestPill = TextView(act).apply {
             textSize = 11.5f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             setPadding(px(10), px(4), px(10), px(4))
         }
         metaRow.addView(installedPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -599,8 +600,8 @@ object AppUpdater {
         metaRow.addView(latestPill)
         card.addView(metaRow)
 
-        val loadingBar = ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate = true
+        val loadingBar = M3Ui.createExpressiveProgressBar(act, pal).apply {
+            setIndeterminate(true)
             visibility = View.VISIBLE
         }
         card.addView(loadingBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -622,7 +623,7 @@ object AppUpdater {
             movementMethod = LinkMovementMethod.getInstance()
             setLineSpacing(px(3).toFloat(), 1f)
             setPadding(px(14), px(12), px(14), px(12))
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.LARGE).toFloat())
+            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.LARGE).toFloat())
         }
         val maxNotesH = (act.resources.displayMetrics.heightPixels * 0.36f).toInt()
         val notesScroll = M3Ui.maxHeightScrollView(act, maxNotesH).apply {
@@ -641,10 +642,10 @@ object AppUpdater {
         val githubBtn = TextView(act).apply {
             text = Strings.updateOpenGithub(vi)
             textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             minimumHeight = px(44)
             setPadding(px(14), px(10), px(14), px(10))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
             visibility = View.GONE
             setOnClickListener {
                 val url = selectedRelease?.pageUrl ?: "https://github.com/$REPO/releases"
@@ -654,10 +655,10 @@ object AppUpdater {
         val closeBtn = TextView(act).apply {
             text = Strings.close(vi)
             textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             minimumHeight = px(44)
             setPadding(px(16), px(10), px(16), px(10))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
             setOnClickListener {
                 cancelled.set(true)
                 dialog.dismiss()
@@ -665,7 +666,7 @@ object AppUpdater {
         }
         val primaryBtn = TextView(act).apply {
             textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = M3Ui.fontBold
             minimumHeight = px(44)
             setPadding(px(18), px(10), px(18), px(10))
             M3Ui.pillTextStyle(this, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
@@ -689,9 +690,8 @@ object AppUpdater {
             githubBtn.visibility = View.GONE
             closeBtn.text = Strings.cancel(vi)
             loadingBar.visibility = View.VISIBLE
-            loadingBar.isIndeterminate = false
-            loadingBar.max = 100
-            loadingBar.progress = 0
+            loadingBar.setIndeterminate(false)
+            loadingBar.setProgress(0)
             progressTv.visibility = View.VISIBLE
             progressTv.text = Strings.updateDownloading(vi, 0, "0.0", "?")
 
@@ -703,8 +703,8 @@ object AppUpdater {
                             val pct = if (total > 0L) ((dl * 100L) / total).toInt().coerceIn(0, 100) else 0
                             val dlMb = String.format(Locale.US, "%.1f", dl / (1024.0 * 1024.0))
                             val totMb = if (total > 0L) String.format(Locale.US, "%.1f", total / (1024.0 * 1024.0)) else "?"
-                            loadingBar.isIndeterminate = total <= 0L
-                            loadingBar.progress = pct
+                            loadingBar.setIndeterminate(total <= 0L)
+                            loadingBar.setProgress(pct)
                             progressTv.text = Strings.updateDownloading(vi, pct, dlMb, totMb)
                         }
                     }
@@ -735,7 +735,7 @@ object AppUpdater {
 
         startFetch = {
             loadingBar.visibility = View.VISIBLE
-            loadingBar.isIndeterminate = true
+            loadingBar.setIndeterminate(true)
             progressTv.visibility = View.GONE
             notesScroll.visibility = View.GONE
             metaRow.visibility = View.GONE
