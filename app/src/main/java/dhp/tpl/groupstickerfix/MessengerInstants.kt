@@ -1546,24 +1546,17 @@ object MessengerInstants {
 
         // 1) E2EE MSYS TAM mutation (runTamClientThreadUpdateEphemeralMediaStatus)
         runCatching {
-            val tamMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_view_once_tam_v1") { bridge ->
-                val byRun = bridge.findMethod(
+            val tamMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_view_once_tam_v2") { bridge ->
+                bridge.findMethod(
                     org.luckypray.dexkit.query.FindMethod.create().matcher(
                         org.luckypray.dexkit.query.matchers.MethodMatcher.create()
                             .usingStrings("runTamClientThreadUpdateEphemeralMediaStatus")
                     )
-                )
-                val byMailbox = bridge.findMethod(
-                    org.luckypray.dexkit.query.FindMethod.create().matcher(
-                        org.luckypray.dexkit.query.matchers.MethodMatcher.create()
-                            .usingStrings("TamClientThreadUpdateEphemeralMediaStatus")
-                    )
-                )
-                (byRun + byMailbox).distinctBy { it.descriptor }.ifEmpty { null }
+                ).ifEmpty { null }
             }
             if (!tamMethods.isNullOrEmpty()) {
                 for (m in tamMethods) {
-                    if (Modifier.isAbstract(m.modifiers)) continue
+                    if (Modifier.isAbstract(m.modifiers) || m.isSynthetic || m.returnType == String::class.java) continue
                     XposedBridge.hookMethod(m, object : XC_MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_INFINITE)) return
@@ -1606,38 +1599,7 @@ object MessengerInstants {
             }
         }
 
-        // 3) ThreadView ExecuteEphemeralMediaAction
-        runCatching {
-            val actionMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_view_once_action_v1") { bridge ->
-                bridge.findMethod(
-                    org.luckypray.dexkit.query.FindMethod.create().matcher(
-                        org.luckypray.dexkit.query.matchers.MethodMatcher.create()
-                            .usingStrings("ExecuteEphemeralMediaAction")
-                    )
-                ).ifEmpty { null }
-            }
-            if (!actionMethods.isNullOrEmpty()) {
-                for (m in actionMethods) {
-                    if (Modifier.isAbstract(m.modifiers)) continue
-                    XposedBridge.hookMethod(m, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_INFINITE)) return
-                            param.result = when (m.returnType) {
-                                Boolean::class.javaPrimitiveType -> false
-                                Void.TYPE -> null
-                                else -> null
-                            }
-                            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] blocked ephemeral action (${m.declaringClass.simpleName}.${m.name})")
-                        }
-                    })
-                    hookedCount++
-                }
-            }
-        }.onFailure {
-            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] action hook failed: $it")
-        }
-
-        // 4) EphemeralMediaData constructor guard: force SEEN/REPLAYED/EXPIRED back to UNSEEN
+        // 3) EphemeralMediaData constructor guard: force SEEN/REPLAYED/EXPIRED back to UNSEEN
         runCatching {
             val dataCls = XposedHelpers.findClass("com.facebook.messaging.model.attachment.EphemeralMediaData", cl)
             val stateCls = XposedHelpers.findClass("com.facebook.messaging.model.attachment.EphemeralMediaState", cl)

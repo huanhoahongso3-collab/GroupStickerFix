@@ -219,6 +219,11 @@ object Strings {
         "gif" -> "GIF"
         else -> key
     }
+    fun seedPanelHint(vi: Boolean) = pick(
+        vi,
+        "How to seed: open 1 E2EE chat and 1 Open/Group chat for Bg Pump; view or send a photo, video, file, sticker, or GIF in each chat type for media.",
+        "Cách tạo mẫu: chỉ cần mở 1 đoạn chat E2EE và 1 đoạn chat thường/nhóm để tạo mẫu Nền; xem hoặc gửi ảnh, video, tệp, nhãn dán hoặc GIF trong từng loại chat cho mẫu media.",
+    )
 
     // Hooked-app update notification
     fun updateNotifChannelName(vi: Boolean) = pick(vi, "App Updates", "Cập nhật ứng dụng")
@@ -835,8 +840,8 @@ object Strings {
     )
     fun antiRecallEnableDialogMessage(vi: Boolean) = pick(
         vi,
-        "After force-stopping and opening Messenger, open 1 chat once (and view/send a photo, video, file, sticker, or GIF you want saved) to generate the cold-start data template. Both your own and other people's messages seed the templates.\n\nTemplates auto-update whenever Messenger updates and periodically renew (every 30 min for background pump, 6 hours for media). Text and voice notes need no template.",
-        "Sau khi buộc dừng và mở lại Messenger, hãy mở 1 đoạn chat 1 lần (và xem/gửi thử ảnh, video, tệp, nhãn dán hoặc GIF bạn muốn lưu) để tạo mẫu dữ liệu khởi động nguội. Cả tin nhắn của bạn lẫn người khác đều tạo được mẫu.\n\nMẫu dữ liệu sẽ tự động cập nhật khi Messenger cập nhật và tự làm mới định kỳ (mỗi 30 phút cho tải ngầm, 6 giờ cho media). Văn bản và ghi âm không cần mẫu.",
+        "After force-stopping and opening Messenger, open 1 E2EE chat and 1 Open/Group chat once to seed Bg Pump (and view/send a photo, video, file, sticker, or GIF in each chat type you want saved) to generate the cold-start data templates. Both your own and other people's messages seed the templates.\n\nTemplates auto-update whenever Messenger updates and periodically renew (every 30 min for background pump, 6 hours for media). Text and voice notes need no template.",
+        "Sau khi buộc dừng và mở lại Messenger, hãy mở 1 đoạn chat E2EE và 1 đoạn chat thường/nhóm 1 lần để tạo mẫu Nền (và xem/gửi thử ảnh, video, tệp, nhãn dán hoặc GIF trong từng loại chat bạn muốn lưu) để tạo mẫu dữ liệu khởi động nguội. Cả tin nhắn của bạn lẫn người khác đều tạo được mẫu.\n\nMẫu dữ liệu sẽ tự động cập nhật khi Messenger cập nhật và tự làm mới định kỳ (mỗi 30 phút cho tải ngầm, 6 giờ cho media). Văn bản và ghi âm không cần mẫu.",
     )
     fun gotIt(vi: Boolean) = pick(vi, "Got it", "Đã hiểu")
     fun antiRecallColdStartToast(vi: Boolean) = pick(

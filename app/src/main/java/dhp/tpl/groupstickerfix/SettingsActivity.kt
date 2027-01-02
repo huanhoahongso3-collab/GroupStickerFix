@@ -113,7 +113,6 @@ class SettingsActivity : ComponentActivity() {
         const val TAB_UPDATES = "updates"
         const val TAB_ABOUT = "about"
         private const val KEY_ALT_ICON = "alt_icon_active"
-        private const val KEY_ALT_ICON_VER = "alt_icon_ver_code"
     }
 
     private var requestedTab by mutableStateOf<MainTab?>(null)
@@ -201,7 +200,7 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    private fun applyLauncherIcon(prefs: SharedPreferences, alt: Boolean, versionCode: Long) {
+    private fun applyLauncherIcon(prefs: SharedPreferences, alt: Boolean) {
         val defComp = ComponentName(this, "$packageName.LauncherDefault")
         val altComp = ComponentName(this, "$packageName.LauncherAlt")
         val pm = packageManager
@@ -217,7 +216,6 @@ class SettingsActivity : ComponentActivity() {
         )
         prefs.edit()
             .putBoolean(KEY_ALT_ICON, alt)
-            .putLong(KEY_ALT_ICON_VER, if (alt) versionCode else -1L)
             .commit()
         updateTaskIcon(alt)
     }
@@ -320,9 +318,6 @@ class SettingsActivity : ComponentActivity() {
         syncPrefsToTargets(prefs)
 
         val (installedVer, installedCode) = AppUpdater.installedVersionInfo(this)
-        if (prefs.getBoolean(KEY_ALT_ICON, false) && prefs.getLong(KEY_ALT_ICON_VER, -1L) != installedCode) {
-            runCatching { applyLauncherIcon(prefs, alt = false, versionCode = installedCode) }
-        }
         val initialAltIcon = prefs.getBoolean(KEY_ALT_ICON, false)
         updateTaskIcon(initialAltIcon)
         val initialTab = tabFromExtra(intent)
@@ -935,7 +930,7 @@ class SettingsActivity : ComponentActivity() {
                                         onToggleAltIcon = {
                                             val next = !altIconActive
                                             runCatching {
-                                                applyLauncherIcon(prefs, alt = next, versionCode = installedCode)
+                                                applyLauncherIcon(prefs, alt = next)
                                                 altIconActive = next
                                             }
                                         },
@@ -1181,6 +1176,12 @@ private fun AntiRecallSeedPanel(
                 } else {
                     SeedGroupChips(Strings.seedGroupE2ee(vi), "e2ee", itemKeys, seedMap, vi)
                     SeedGroupChips(Strings.seedGroupOpen(vi), "open", itemKeys, seedMap, vi)
+                    Text(
+                        Strings.seedPanelHint(vi),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
                 }
             }
         }
