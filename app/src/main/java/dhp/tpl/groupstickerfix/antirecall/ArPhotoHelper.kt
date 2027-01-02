@@ -15,6 +15,8 @@ import java.lang.reflect.Modifier
 /**
  * Photo quality ranking, TAM SharedPreferences resolution/backfill, and promoteThumbnailToFullRes().
  */
+private val photoWaitTimedOutKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
 internal fun MessengerAntiRecall.uriQualityScore(uri: String): Int = when {
     uri.contains("content_type=1") -> 2
     uri.contains("content_type=0") -> 0
@@ -303,11 +305,15 @@ internal fun MessengerAntiRecall.promoteThumbnailToFullRes(msg: Any, keys: List<
                     bestSize = size
                 }
             }
+            if (preferredStr != null) {
+                photoWaitTimedOutKeys.removeAll(keys.toSet())
+            }
             // Fast-recall race: when Messenger recalls an E2EE photo right before TAM finishes writing
             // the mapping/file (usually 1-4s), waiting briefly off the UI thread resolves it on the
             // very first render instead of handing a dead msys:// spinner to Fresco.
             if (preferredStr == null && ctx != null && Looper.myLooper() != Looper.getMainLooper() &&
-                seenUris.any { it.contains(".tam-attachment/") }
+                seenUris.any { it.contains(".tam-attachment/") } &&
+                keys.none { it in photoWaitTimedOutKeys }
             ) {
                 val nowWait = System.currentTimeMillis()
                 if (nowWait - (photoWaitWindowStartMs.get() ?: 0L) > 15_000L) {
@@ -315,7 +321,7 @@ internal fun MessengerAntiRecall.promoteThumbnailToFullRes(msg: Any, keys: List<
                     photoWaitWindowSpentMs.set(0L)
                 }
                 val spentBefore = photoWaitWindowSpentMs.get() ?: 0L
-                val remainingBudget = (6_000L - spentBefore).coerceAtMost(3_500L)
+                val remainingBudget = (3_000L - spentBefore).coerceAtMost(1_500L)
                 if (remainingBudget >= 200L) {
                     val startWait = System.currentTimeMillis()
                     val deadline = startWait + remainingBudget
@@ -339,10 +345,12 @@ internal fun MessengerAntiRecall.promoteThumbnailToFullRes(msg: Any, keys: List<
                     val waitedMs = System.currentTimeMillis() - startWait
                     photoWaitWindowSpentMs.set(spentBefore + waitedMs)
                     if (preferredStr != null) {
+                        photoWaitTimedOutKeys.removeAll(keys.toSet())
                         XposedBridge.log(
                             "$TAG: [msgr-ar] photo-wait ok k=${keys.firstOrNull()} waited=${waitedMs}ms bytes=$bestSize score=$bestScore"
                         )
                     } else {
+                        photoWaitTimedOutKeys.addAll(keys)
                         XposedBridge.log(
                             "$TAG: [msgr-ar] photo-wait timeout k=${keys.firstOrNull()} waited=${waitedMs}ms"
                         )
