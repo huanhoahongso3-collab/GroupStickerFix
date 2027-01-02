@@ -17,6 +17,51 @@ import java.util.Collections
 /**
  * Version-tagged .bak-backed template persistence, attach_type_meta learning, and cold-start row extractors.
  */
+private val lastSeedReportMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+internal fun MessengerAntiRecall.reportSeedStatusAsync(ctx: Context?) {
+    val appCtx = ctx?.applicationContext ?: ctx ?: return
+    val now = System.currentTimeMillis()
+    val prev = lastSeedReportMs.get()
+    if (now - prev < 1_000L || !lastSeedReportMs.compareAndSet(prev, now)) return
+    Thread({
+        runCatching {
+            val root = File(appCtx.filesDir, VAULT_DIR)
+            val pumpDoc = readTemplateJsonWithBackup(root, PUMP_TEMPLATE_FILE)
+            fun hasFile(fn: String): Boolean {
+                val p = File(root, fn)
+                if (p.isFile && p.length() > 2L) return true
+                val b = File(root, "$fn.bak")
+                return b.isFile && b.length() > 2L
+            }
+            val seeds = JSONObject().apply {
+                put("pump_e2ee", pumpDoc?.has("e2ee") == true)
+                put("pump_open", pumpDoc?.has("open") == true)
+                put("photo_e2ee", hasFile(PHOTO_TEMPLATE_FILE))
+                put("photo_open", hasFile(OPEN_PHOTO_TEMPLATE_FILE))
+                put("video_e2ee", hasFile(VIDEO_TEMPLATE_FILE))
+                put("video_open", hasFile(OPEN_VIDEO_TEMPLATE_FILE))
+                put("doc_e2ee", hasFile(DOC_TEMPLATE_FILE))
+                put("doc_open", hasFile(OPEN_DOC_TEMPLATE_FILE))
+                put("sticker_e2ee", hasFile(STICKER_ASSET_TEMPLATE_FILE))
+                put("sticker_open", hasFile(OPEN_STICKER_ASSET_TEMPLATE_FILE))
+                put("gif_e2ee", hasFile(GIF_TEMPLATE_FILE))
+                put("gif_open", hasFile(OPEN_GIF_TEMPLATE_FILE))
+            }
+            val payload = JSONObject().apply {
+                put("updatedAt", System.currentTimeMillis())
+                put("seeds", seeds)
+            }
+            appCtx.contentResolver.call(
+                Uri.parse("content://${Prefs.PROVIDER_AUTHORITY}"),
+                Prefs.METHOD_REPORT_SEEDS,
+                payload.toString(),
+                null,
+            )
+        }
+    }, "gsf-seed-report").apply { isDaemon = true }.start()
+}
+
 internal fun MessengerAntiRecall.writeFileAtomicWithBackup(root: File, fileName: String, payload: String) {
     root.mkdirs()
     val target = File(root, fileName)
@@ -32,6 +77,7 @@ internal fun MessengerAntiRecall.writeFileAtomicWithBackup(root: File, fileName:
         tmp.copyTo(target, overwrite = true)
         tmp.delete()
     }
+    reportSeedStatusAsync(resolveAppContext())
 }
 
 internal fun MessengerAntiRecall.readTemplateJsonWithBackup(root: File, fileName: String): JSONObject? {

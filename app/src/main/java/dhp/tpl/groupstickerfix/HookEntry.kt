@@ -84,9 +84,20 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                         if (app.packageName != pkg) return
                         HookPrefs.attachContext(app)
                         AppUpdater.scheduleHookedAppAutoCheck(app, modulePath)
+                        if (pkg == MessengerHook.TARGET) {
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                MessengerAntiRecall.reportSeedStatusAsync(app)
+                            }, 3_000L)
+                        }
                         try {
                             val receiver = object : BroadcastReceiver() {
                                 override fun onReceive(context: Context?, intent: Intent?) {
+                                    if (intent?.action == Prefs.ACTION_QUERY_SEEDS) {
+                                        if (pkg == MessengerHook.TARGET) {
+                                            MessengerAntiRecall.reportSeedStatusAsync(app)
+                                        }
+                                        return
+                                    }
                                     if (intent?.action == Prefs.ACTION_SYNC_PREFS) {
                                         HookPrefs.applySyncedBundle(intent.extras)
                                         if (HookPrefs.long("kill_at_$pkg", 0L) > procStartMs) {
@@ -103,6 +114,7 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                             }
                             val filter = IntentFilter(ACTION_FORCE_STOP).apply {
                                 addAction(Prefs.ACTION_SYNC_PREFS)
+                                addAction(Prefs.ACTION_QUERY_SEEDS)
                             }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)

@@ -238,6 +238,19 @@ class SettingsActivity : ComponentActivity() {
             var showAntiRecallDialog by remember { mutableStateOf(false) }
             var showForceStopDialog by remember { mutableStateOf(false) }
             var showThemeMenu by remember { mutableStateOf(false) }
+            var seedStatusJson by remember { mutableStateOf(prefs.getString(Prefs.KEY_AR_SEED_STATUS, null)) }
+
+            fun refreshSeedStatus() {
+                runCatching {
+                    sendBroadcast(Intent(Prefs.ACTION_QUERY_SEEDS).setPackage(Prefs.PKG_MESSENGER))
+                }
+                window.decorView.postDelayed({
+                    seedStatusJson = prefs.getString(Prefs.KEY_AR_SEED_STATUS, null)
+                }, 600L)
+            }
+            LaunchedEffect(Unit) {
+                refreshSeedStatus()
+            }
 
             // Updater state
             var isChecking by remember { mutableStateOf(false) }
@@ -653,6 +666,8 @@ class SettingsActivity : ComponentActivity() {
                                         updateTag = if (hasNewer) newestRelease?.tag else null,
                                         onOpenUpdates = { currentTab = MainTab.UPDATES },
                                         tweakStates = tweakStates,
+                                        seedStatusJson = seedStatusJson,
+                                        onRefreshSeeds = { refreshSeedStatus() },
                                         onToggle = { key, on ->
                                             tweakStates[key] = on
                                             prefs.edit().putBoolean(key, on).commit()
@@ -765,6 +780,8 @@ private fun TweaksTabContent(
     updateTag: String?,
     onOpenUpdates: () -> Unit,
     tweakStates: Map<String, Boolean>,
+    seedStatusJson: String?,
+    onRefreshSeeds: () -> Unit,
     onToggle: (String, Boolean) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -872,6 +889,159 @@ private fun TweaksTabContent(
                             checked = checked,
                             onChange = { onToggle(t.key, it) },
                         )
+                        if (t.key == Prefs.MESSENGER_ANTI_RECALL && checked) {
+                            AntiRecallSeedPanel(
+                                vi = vi,
+                                seedStatusJson = seedStatusJson,
+                                onRefresh = onRefreshSeeds,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AntiRecallSeedPanel(
+    vi: Boolean,
+    seedStatusJson: String?,
+    onRefresh: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val seedMap: Map<String, Boolean>? = remember(seedStatusJson) {
+        if (seedStatusJson.isNullOrBlank()) null
+        else runCatching {
+            val obj = org.json.JSONObject(seedStatusJson).optJSONObject("seeds") ?: return@runCatching null
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, obj.optBoolean(k, false))
+                }
+            }
+        }.getOrNull()
+    }
+    val itemKeys = listOf("pump", "photo", "video", "doc", "sticker", "gif")
+    val seededCount = seedMap?.let { m ->
+        itemKeys.sumOf { k ->
+            (if (m["${k}_e2ee"] == true) 1 else 0) + (if (m["${k}_open"] == true) 1 else 0)
+        }
+    } ?: 0
+    var expanded by remember(seededCount) { mutableStateOf(seededCount < 12) }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+    ) {
+        Column(
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    Strings.seedPanelTitle(vi),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = if (seededCount == 12) cs.tertiaryContainer else cs.surfaceContainerHighest,
+                ) {
+                    Text(
+                        "$seededCount/12",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (seededCount == 12) cs.onTertiaryContainer else cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        ComposeIcons.Refresh,
+                        Strings.updateCheckAgain(vi),
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            if (expanded) {
+                if (seedMap == null) {
+                    Text(
+                        Strings.seedPanelNotSynced(vi),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                } else {
+                    SeedGroupChips(Strings.seedGroupE2ee(vi), "e2ee", itemKeys, seedMap, vi)
+                    SeedGroupChips(Strings.seedGroupOpen(vi), "open", itemKeys, seedMap, vi)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeedGroupChips(
+    title: String,
+    suffix: String,
+    itemKeys: List<String>,
+    seedMap: Map<String, Boolean>,
+    vi: Boolean,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        itemKeys.chunked(3).forEach { rowKeys ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                rowKeys.forEach { k ->
+                    val ok = seedMap["${k}_$suffix"] == true
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (ok) cs.primaryContainer else cs.surfaceContainerHigh,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                (if (ok) "✓ " else "") + Strings.seedItemLabel(k, vi),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (ok) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (ok) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

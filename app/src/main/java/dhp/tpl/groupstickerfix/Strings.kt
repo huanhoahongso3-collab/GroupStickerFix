@@ -201,6 +201,25 @@ object Strings {
         "Đã gửi lệnh buộc dừng tới $count ứng dụng",
     )
 
+    // Anti-recall template seed status panel
+    fun seedPanelTitle(vi: Boolean) = pick(vi, "Template seed status", "Trạng thái mẫu dữ liệu")
+    fun seedPanelNotSynced(vi: Boolean) = pick(
+        vi,
+        "Open Messenger once to sync seed status.",
+        "Mở Messenger một lần để đồng bộ trạng thái mẫu.",
+    )
+    fun seedGroupE2ee(vi: Boolean) = pick(vi, "E2EE chats", "Đoạn chat E2EE")
+    fun seedGroupOpen(vi: Boolean) = pick(vi, "Open / Group chats", "Nhóm / Chat thường")
+    fun seedItemLabel(key: String, vi: Boolean): String = when (key) {
+        "pump" -> pick(vi, "Bg Pump", "Nền")
+        "photo" -> pick(vi, "Photo", "Ảnh")
+        "video" -> pick(vi, "Video", "Video")
+        "doc" -> pick(vi, "File", "Tệp")
+        "sticker" -> pick(vi, "Sticker", "Nhãn dán")
+        "gif" -> "GIF"
+        else -> key
+    }
+
     // Hooked-app update notification
     fun updateNotifChannelName(vi: Boolean) = pick(vi, "App Updates", "Cập nhật ứng dụng")
     fun updateNotifTitle(vi: Boolean, tag: String) = pick(

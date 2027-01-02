@@ -998,10 +998,14 @@ internal fun MessengerAntiRecall.pumpThread(threadId: Long) {
     var usedColdStart = false
     val tmpl = perThreadTemplates[threadId]
         ?: (if (isE2ee) threadSourceTemplateE2ee else threadSourceTemplateOpen)
-        ?: threadSourceTemplateArgs
         ?: resolveAppContext()?.let { ctx ->
-            buildColdStartTemplateArgs(ctx, ctor, threadId, isE2ee)?.also { usedColdStart = true }
+            buildColdStartTemplateArgs(ctx, ctor, threadId, isE2ee)?.also {
+                usedColdStart = true
+                val liveExec = threadSourceTemplateArgs?.getOrNull(3)
+                if (liveExec != null && it.size > 3) it[3] = liveExec
+            }
         }
+        ?: threadSourceTemplateArgs
         ?: run {
             XposedBridge.log(
                 "$TAG: [msgr-ar] pump skipped for $threadId (no template yet; sess=${lastFbUserSession != null} tk=${lastThreadKeyById.containsKey(threadId)})"

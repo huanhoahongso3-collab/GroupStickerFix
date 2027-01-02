@@ -17,7 +17,6 @@ class PrefsProvider : ContentProvider() {
 
     @SuppressLint("WorldReadableFiles")
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method != Prefs.METHOD_GET_ALL) return null
         val ctx = context ?: return null
         val prefs = try {
             @Suppress("DEPRECATION")
@@ -25,6 +24,13 @@ class PrefsProvider : ContentProvider() {
         } catch (_: SecurityException) {
             ctx.getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE)
         }
+        if (method == Prefs.METHOD_REPORT_SEEDS) {
+            if (!arg.isNullOrEmpty()) {
+                prefs.edit().putString(Prefs.KEY_AR_SEED_STATUS, arg).commit()
+            }
+            return Bundle.EMPTY
+        }
+        if (method != Prefs.METHOD_GET_ALL) return null
         val out = Bundle()
         for ((k, v) in prefs.all) {
             when (v) {

@@ -16,7 +16,10 @@ object Prefs {
     const val MODULE_PKG = "dhp.tpl.groupstickerfix"
     const val PROVIDER_AUTHORITY = "dhp.tpl.groupstickerfix.prefs"
     const val METHOD_GET_ALL = "get_all"
+    const val METHOD_REPORT_SEEDS = "report_seeds"
     const val ACTION_SYNC_PREFS = "dhp.tpl.groupstickerfix.ACTION_SYNC_PREFS"
+    const val ACTION_QUERY_SEEDS = "dhp.tpl.groupstickerfix.ACTION_QUERY_SEEDS"
+    const val KEY_AR_SEED_STATUS = "ar_seed_status_json"
 
     const val MESSENGER_STICKER = "messenger_sticker"
     const val MESSENGER_GPHOTOS_MULTI = "messenger_gphotos_multi"
