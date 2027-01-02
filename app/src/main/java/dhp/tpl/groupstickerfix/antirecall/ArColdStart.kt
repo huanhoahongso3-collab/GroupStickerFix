@@ -322,6 +322,7 @@ internal fun MessengerAntiRecall.ensureColdAttachMethods(cl: ClassLoader): Tripl
         Triple(attM, cntM, strM)
     }.onFailure { t ->
         XposedBridge.log("$TAG: [msgr-ar] cold-start attach resolver failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (cold-start attach)", Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)
     }.getOrNull()
 }
 

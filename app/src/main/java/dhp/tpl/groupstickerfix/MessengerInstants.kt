@@ -102,6 +102,12 @@ object MessengerInstants {
     private var activeComposerFragRef: WeakReference<Any>? = null
 
     @Volatile
+    private var viewerOverlayRootRef: WeakReference<ViewGroup>? = null
+
+    @Volatile
+    private var composerOverlayRootRef: WeakReference<ViewGroup>? = null
+
+    @Volatile
     private var activeSimpleCameraFragRef: WeakReference<Any>? = null
 
     @Volatile
@@ -234,42 +240,38 @@ object MessengerInstants {
                             ?: (param.args.firstOrNull() as? ViewGroup)
                             ?: return
                         appContext = root.context.applicationContext
-                        if (dlOn && root.findViewWithTag<View>(BTN_TAG) == null) {
-                            addDownloadButton(
-                                root,
-                                BTN_TAG,
-                                urlProvider = { pickQuicksnapOriginalUrl(frag) },
-                                bitmapProvider = { null },
-                            )
-                        }
-                        if (vaultOn) {
-                            if (fragName == VIEWER_FRAG) {
-                                archiveActiveViewerInstant(frag, root)
-                                val h = Handler(Looper.getMainLooper())
-                                h.postDelayed({ archiveActiveViewerInstant(frag, root) }, 400L)
-                                h.postDelayed({ archiveActiveViewerInstant(frag, root) }, 1200L)
-                            }
-                            if (root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
-                                addVaultButton(root, nextToDownload = dlOn) {
-                                    if (fragName == VIEWER_FRAG) archiveActiveViewerInstant(frag, root)
-                                }
-                            }
+                        ensureViewerButtons(frag, fragName, root)
+                        if (vaultOn && fragName == VIEWER_FRAG) {
+                            archiveActiveViewerInstant(frag, root)
+                            val h = Handler(Looper.getMainLooper())
+                            h.postDelayed({ archiveActiveViewerInstant(frag, root) }, 400L)
+                            h.postDelayed({ archiveActiveViewerInstant(frag, root) }, 1200L)
                         }
                     }
                 })
-                if (fragName == VIEWER_FRAG) {
-                    XposedBridge.hookAllMethods(fragCls, "onResume", object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)) return
-                            val frag = param.thisObject
-                            val root = getOverlayRoot(frag)
-                            archiveActiveViewerInstant(frag, root)
-                            if (fragName == VIEWER_FRAG && HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)) {
-                                Handler(Looper.getMainLooper()).postDelayed({ archiveActiveViewerInstant(frag, root) }, 500L)
-                            }
+                XposedBridge.hookAllMethods(fragCls, "onResume", object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val dlOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)
+                        val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
+                        if (!dlOn && !vaultOn) return
+                        val frag = param.thisObject
+                        val root = getOverlayRoot(frag)
+                        if (root != null) {
+                            ensureViewerButtons(frag, fragName, root)
                         }
-                    })
+                        if (fragName == VIEWER_FRAG && vaultOn) {
+                            archiveActiveViewerInstant(frag, root)
+                            Handler(Looper.getMainLooper()).postDelayed({ archiveActiveViewerInstant(frag, root) }, 500L)
+                        }
+                    }
+                })
+                val clearViewerHook = object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        clearViewerOverlay(getOverlayRoot(param.thisObject))
+                    }
                 }
+                XposedBridge.hookAllMethods(fragCls, "onPause", clearViewerHook)
+                XposedBridge.hookAllMethods(fragCls, "onDestroyView", clearViewerHook)
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: $fragName hook failed: $t")
                 PatchMonitor.reportFailure("Messenger Instants Viewer", Prefs.MESSENGER_INSTANTS_DOWNLOAD)
@@ -310,6 +312,8 @@ object MessengerInstants {
                         ?: (param.args.firstOrNull() as? ViewGroup)
                         ?: return
                     if (root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
+                        removeTag(root, BTN_TAG)
+                        removeTag(root, UPLOAD_BTN_TAG)
                         addVaultButton(root, nextToDownload = false)
                     }
                 }
@@ -684,18 +688,23 @@ object MessengerInstants {
                     activeComposerFragRef = WeakReference(param.thisObject)
                     if (uploadOn) {
                         watchComposerCaption(root)
-                        if (root.findViewWithTag<View>(UPLOAD_BTN_TAG) == null) {
-                            addUploadButton(root)
-                        }
                     }
-                    if (vaultOn && root.findViewWithTag<View>(VAULT_BTN_TAG) == null) {
-                        addVaultButton(root, nextToDownload = false)
-                    }
+                    ensureComposerButtons(root)
                 }
             })
             XposedBridge.hookAllMethods(compCls, "onResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)) return
+                    val uploadOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)
+                    val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
+                    if (uploadOn || vaultOn) {
+                        val root = getOverlayRoot(param.thisObject)
+                        if (root != null) {
+                            composerRootRef = WeakReference(root)
+                            activeComposerFragRef = WeakReference(param.thisObject)
+                            ensureComposerButtons(root)
+                        }
+                    }
+                    if (!uploadOn) return
                     if (pendingGalleryFile == null) {
                         clearGalleryPreview()
                     } else {
@@ -703,10 +712,20 @@ object MessengerInstants {
                     }
                 }
             })
+            XposedBridge.hookAllMethods(compCls, "onPause", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    clearComposerOverlay(getOverlayRoot(param.thisObject))
+                }
+            })
             XposedBridge.hookAllMethods(compCls, "onDestroyView", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
+                    val root = getOverlayRoot(param.thisObject)
+                    clearComposerOverlay(root)
                     if (activeComposerFragRef?.get() === param.thisObject) {
                         activeComposerFragRef = null
+                    }
+                    if (root != null && composerOverlayRootRef?.get() === root) {
+                        composerOverlayRootRef = null
                     }
                     clearGalleryPreview()
                 }
@@ -724,6 +743,7 @@ object MessengerInstants {
                     if (inSyntheticCameraToggle) return
                     val f = param.thisObject
                     activeSimpleCameraFragRef = WeakReference(f)
+                    clearViewerOverlay(getOverlayRoot(f))
                     if (vaultOpenCount > 0) {
                         Handler(Looper.getMainLooper()).post {
                             if (vaultOpenCount <= 0) return@post
@@ -2082,6 +2102,88 @@ object MessengerInstants {
     private fun toastMain(msg: String) {
         val ctx = appContext ?: return
         Handler(Looper.getMainLooper()).post { Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun removeTag(root: ViewGroup?, tagName: String) {
+        if (root == null) return
+        while (true) {
+            val existing = root.findViewWithTag<View>(tagName) ?: return
+            val parent = existing.parent as? ViewGroup ?: return
+            parent.removeView(existing)
+        }
+    }
+
+    private fun clearViewerOverlay(extraRoot: ViewGroup? = null) {
+        val roots = listOfNotNull(
+            viewerOverlayRootRef?.get(),
+            extraRoot,
+            extraRoot?.rootView as? ViewGroup,
+        )
+        for (r in roots) {
+            removeTag(r, BTN_TAG)
+            removeTag(r, VAULT_BTN_TAG)
+        }
+    }
+
+    private fun clearComposerOverlay(extraRoot: ViewGroup? = null) {
+        val roots = listOfNotNull(
+            composerOverlayRootRef?.get(),
+            extraRoot,
+            extraRoot?.rootView as? ViewGroup,
+        )
+        for (r in roots) {
+            removeTag(r, UPLOAD_BTN_TAG)
+            removeTag(r, VAULT_BTN_TAG)
+        }
+    }
+
+    private fun isComposerActive(): Boolean {
+        val comp = activeComposerFragRef?.get() ?: return false
+        val added = runCatching { XposedHelpers.callMethod(comp, "isAdded") as? Boolean }.getOrNull() == true
+        val resumed = runCatching { XposedHelpers.callMethod(comp, "isResumed") as? Boolean }.getOrNull() == true
+        val view = runCatching { XposedHelpers.callMethod(comp, "getView") as? View }.getOrNull()
+        return added && resumed && view != null && view.isAttachedToWindow && view.visibility == View.VISIBLE
+    }
+
+    private fun ensureViewerButtons(frag: Any, fragName: String, root: ViewGroup) {
+        if (fragName == VIEWER_FRAG && isComposerActive()) {
+            clearViewerOverlay(root)
+            return
+        }
+        val dlOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_DOWNLOAD)
+        val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
+        clearComposerOverlay(root)
+        removeTag(root, BTN_TAG)
+        removeTag(root, VAULT_BTN_TAG)
+        viewerOverlayRootRef = WeakReference(root)
+        if (dlOn) {
+            addDownloadButton(
+                root,
+                BTN_TAG,
+                urlProvider = { pickQuicksnapOriginalUrl(frag) },
+                bitmapProvider = { null },
+            )
+        }
+        if (vaultOn) {
+            addVaultButton(root, nextToDownload = dlOn) {
+                if (fragName == VIEWER_FRAG) archiveActiveViewerInstant(frag, root)
+            }
+        }
+    }
+
+    private fun ensureComposerButtons(root: ViewGroup) {
+        val uploadOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_UPLOAD)
+        val vaultOn = HookPrefs.enabled(Prefs.MESSENGER_INSTANTS_VAULT)
+        clearViewerOverlay(root)
+        removeTag(root, UPLOAD_BTN_TAG)
+        removeTag(root, VAULT_BTN_TAG)
+        composerOverlayRootRef = WeakReference(root)
+        if (uploadOn) {
+            addUploadButton(root)
+        }
+        if (vaultOn) {
+            addVaultButton(root, nextToDownload = false)
+        }
     }
 
     private fun getOverlayRoot(fragment: Any): ViewGroup? {

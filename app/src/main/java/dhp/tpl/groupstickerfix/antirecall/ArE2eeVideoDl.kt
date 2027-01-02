@@ -102,6 +102,7 @@ internal fun MessengerAntiRecall.installE2eeVideoDlHooks(
             listOf(openMd, readMd, closeMd)
         } ?: run {
             XposedBridge.log("$TAG: [msgr-ar] e2ee-full-dl DataSource not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (E2EE media download)", Prefs.MESSENGER_ANTI_RECALL)
             return
         }
 
@@ -123,6 +124,7 @@ internal fun MessengerAntiRecall.installE2eeVideoDlHooks(
                 p[6] == Boolean::class.javaPrimitiveType
         }?.apply { isAccessible = true } ?: run {
             XposedBridge.log("$TAG: [msgr-ar] e2ee-full-dl ctor mismatch on ${dsCls.name}")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (E2EE media download)", Prefs.MESSENGER_ANTI_RECALL)
             return
         }
 
@@ -130,6 +132,7 @@ internal fun MessengerAntiRecall.installE2eeVideoDlHooks(
             !Modifier.isStatic(f.modifiers) && Uri::class.java.isAssignableFrom(f.type)
         }?.apply { isAccessible = true } ?: run {
             XposedBridge.log("$TAG: [msgr-ar] e2ee-full-dl DataSpec Uri field missing on ${specCls.name}")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (E2EE media download)", Prefs.MESSENGER_ANTI_RECALL)
             return
         }
 
@@ -149,6 +152,7 @@ internal fun MessengerAntiRecall.installE2eeVideoDlHooks(
 
         if (specKeyPosLenCtor == null && specUriCtor == null) {
             XposedBridge.log("$TAG: [msgr-ar] e2ee-full-dl DataSpec ctor missing on ${specCls.name}")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (E2EE media download)", Prefs.MESSENGER_ANTI_RECALL)
             return
         }
 
@@ -208,6 +212,7 @@ internal fun MessengerAntiRecall.installE2eeVideoDlHooks(
         )
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] installE2eeVideoDlHooks failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (E2EE media download)", Prefs.MESSENGER_ANTI_RECALL)
     }
 }
 

@@ -262,8 +262,7 @@ object InstagramInstants {
                         appContext = act.applicationContext
                         currentActivityRef = WeakReference(act)
                         val decor = act.window?.decorView as? ViewGroup
-                        val camAttached = decor != null && coverLayoutClass?.let { hasAttachedDescendant(decor, it) } == true
-                        if (!camAttached) {
+                        if (!isCameraActiveIn(decor)) {
                             showViewerButtonsOnCurrentActivity()
                         }
                     }
@@ -296,9 +295,15 @@ object InstagramInstants {
 
     private fun showViewerButtonsOnCurrentActivity() {
         mainHandler.post {
+            if (!viewerActive) return@post
             val act = currentActivityRef?.get() ?: return@post
             if (act.isFinishing || act.isDestroyed) return@post
             val decor = act.window?.decorView as? ViewGroup ?: return@post
+            if (isCameraActiveIn(decor)) {
+                removeTag(decor, DL_BTN_TAG)
+                removeTag(decor, VAULT_VIEWER_BTN_TAG)
+                return@post
+            }
             attachViewerButtons(decor, act)
         }
     }
@@ -313,6 +318,13 @@ object InstagramInstants {
     }
 
     private fun attachViewerButtons(decor: ViewGroup, act: Activity) {
+        if (isCameraActiveIn(decor)) {
+            removeTag(decor, DL_BTN_TAG)
+            removeTag(decor, VAULT_VIEWER_BTN_TAG)
+            return
+        }
+        removeTag(decor, UPLOAD_BTN_TAG)
+        removeTag(decor, VAULT_CAMERA_BTN_TAG)
         val ctx = decor.context
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
@@ -415,7 +427,15 @@ object InstagramInstants {
                     cameraPreviewHostRef = WeakReference(v)
                     val act = findActivity(v.context) ?: return
                     val decor = act.window?.decorView as? ViewGroup ?: return
+                    removeTag(decor, DL_BTN_TAG)
+                    removeTag(decor, VAULT_VIEWER_BTN_TAG)
+                    val curDecor = currentActivityRef?.get()?.window?.decorView as? ViewGroup
+                    if (curDecor != null && curDecor !== decor) {
+                        removeTag(curDecor, DL_BTN_TAG)
+                        removeTag(curDecor, VAULT_VIEWER_BTN_TAG)
+                    }
                     decor.post {
+                        if (!v.isAttachedToWindow && !isCameraActiveIn(decor)) return@post
                         removeTag(decor, DL_BTN_TAG)
                         removeTag(decor, VAULT_VIEWER_BTN_TAG)
                         attachCameraButtons(decor, act)
@@ -438,7 +458,7 @@ object InstagramInstants {
                     val act = findActivity(v.context) ?: return
                     val decor = act.window?.decorView as? ViewGroup ?: return
                     decor.post {
-                        if (!hasAttachedDescendant(decor, coverLayout)) {
+                        if (!isCameraActiveIn(decor)) {
                             removeTag(decor, UPLOAD_BTN_TAG)
                             removeTag(decor, VAULT_CAMERA_BTN_TAG)
                             if (viewerActive) {
@@ -452,6 +472,8 @@ object InstagramInstants {
     }
 
     private fun attachCameraButtons(decor: ViewGroup, act: Activity) {
+        removeTag(decor, DL_BTN_TAG)
+        removeTag(decor, VAULT_VIEWER_BTN_TAG)
         val ctx = decor.context
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
@@ -1973,8 +1995,18 @@ object InstagramInstants {
         )
 
     private fun removeTag(root: ViewGroup, tagName: String) {
-        val existing = root.findViewWithTag<View>(tagName) ?: return
-        (existing.parent as? ViewGroup)?.removeView(existing)
+        while (true) {
+            val existing = root.findViewWithTag<View>(tagName) ?: return
+            val parent = existing.parent as? ViewGroup ?: return
+            parent.removeView(existing)
+        }
+    }
+
+    private fun isCameraActiveIn(decor: ViewGroup?): Boolean {
+        val host = cameraPreviewHostRef?.get()
+        if (host != null && host.isAttachedToWindow) return true
+        val cls = coverLayoutClass ?: return false
+        return decor != null && hasAttachedDescendant(decor, cls)
     }
 
     private fun hasAttachedDescendant(root: View, targetClass: Class<*>): Boolean {

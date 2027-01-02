@@ -323,6 +323,7 @@ internal fun MessengerAntiRecall.installThreadSourcePumpHooks(
 
         if (methods == null || methods.size != 3) {
             XposedBridge.log("$TAG: [msgr-ar] thread source not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (background pump)", Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)
             return
         }
 
@@ -337,6 +338,7 @@ internal fun MessengerAntiRecall.installThreadSourcePumpHooks(
 
         if (ctor == null) {
             XposedBridge.log("$TAG: [msgr-ar] thread source ctor not found on ${srcCls.name}")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (background pump)", Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)
             return
         }
 
@@ -407,9 +409,13 @@ internal fun MessengerAntiRecall.installThreadSourcePumpHooks(
             }?.firstOrNull()?.apply { runCatching { isAccessible = true } }
             coldAttachWrapperMethod = wrap
             XposedBridge.log("$TAG: [msgr-ar] cold-start attach wrapper -> ${wrap?.name ?: "NULL"}")
+            if (wrap == null) {
+                PatchMonitor.reportFailure("Messenger Anti-Recall (cold-start attach)", Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)
+            }
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] installThreadSourcePumpHooks failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (background pump)", Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)
     }
 }
 
@@ -571,6 +577,7 @@ internal fun MessengerAntiRecall.buildColdStartTemplateArgs(ctx: Context, ctor: 
         )
     }.onFailure { t ->
         XposedBridge.log("$TAG: [msgr-ar] cold-start template build failed ($usedBucket): $t — scheduling re-seed")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (pump template)", Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)
         pumpTemplateLastRenewMs.remove(usedBucket)
         recordIoExecutor.execute {
             runCatching {
@@ -637,6 +644,7 @@ internal fun MessengerAntiRecall.extractThreadIdFromThreadKey(tkObj: Any?): Long
 }
 
 internal fun MessengerAntiRecall.notifyRecalledMessage(threadId: Long?) {
+    if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_NOTIFY)) return
     if (threadId == null) {
         mainHandler.postDelayed({
             if (System.currentTimeMillis() - lastAnyRecallAlertMs < 3_000L) return@postDelayed
@@ -1115,6 +1123,7 @@ internal fun MessengerAntiRecall.pumpThread(threadId: Long) {
             mainHandler.postDelayed({ teardown() }, TimeUnit.SECONDS.toMillis(PUMP_TTL_SECONDS))
         }.onFailure { t ->
             XposedBridge.log("$TAG: [msgr-ar] pumpThread($threadId) failed: $t")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (background pump)", Prefs.MESSENGER_ANTI_RECALL_BG_PUMP)
         }
     }
 }

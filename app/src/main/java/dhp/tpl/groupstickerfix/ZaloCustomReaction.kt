@@ -191,6 +191,7 @@ object ZaloCustomReaction {
                 }.take(1).ifEmpty { null }
             }?.singleOrNull() ?: run {
                 XposedBridge.log("$TAG: [zalo] reaction listener callback not found on ${listenerType.name}")
+                PatchMonitor.reportFailure("Zalo Custom Reaction", Prefs.ZALO_CUSTOM_REACTION)
                 return null
             }
             callback.isAccessible = true
@@ -210,6 +211,7 @@ object ZaloCustomReaction {
                 }.take(1).ifEmpty { null }
             }?.singleOrNull() ?: run {
                 XposedBridge.log("$TAG: [zalo] reaction companion factory not found on ${companionType.name}")
+                PatchMonitor.reportFailure("Zalo Custom Reaction", Prefs.ZALO_CUSTOM_REACTION)
                 return null
             }
             factory.isAccessible = true
@@ -227,6 +229,7 @@ object ZaloCustomReaction {
             )
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [zalo] resolveBindings failed: $t")
+            PatchMonitor.reportFailure("Zalo Custom Reaction", Prefs.ZALO_CUSTOM_REACTION)
             null
         }
     }

@@ -317,6 +317,11 @@ object Strings {
             "Viền đánh dấu tin nhắn đã thu hồi",
         )
         Prefs.MESSENGER_ANTI_RECALL_BG_PUMP -> pick(vi, "Background chat pump", "Tải ngầm đoạn chat")
+        Prefs.MESSENGER_ANTI_RECALL_NOTIFY -> pick(
+            vi,
+            "Notify when a message is recalled",
+            "Thông báo khi có tin nhắn bị thu hồi",
+        )
         Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> pick(vi, "Download Instants", "Tải xuống Instant")
         Prefs.INSTAGRAM_INSTANTS_UPLOAD -> pick(vi, "Upload Instant from gallery", "Đăng Instant từ thư viện")
         Prefs.INSTAGRAM_INSTANTS_VAULT -> pick(
@@ -412,6 +417,11 @@ object Strings {
             vi,
             "Passively observe closed chats on notification after boot delay (uses real executor & skips forced remote reqFetch storms to avoid UtilityContext stalls)",
             "Lắng nghe thụ động đoạn chat đang đóng khi có thông báo sau khi khởi động (tránh gọi reqFetch liên tục để không treo UtilityContext)",
+        )
+        Prefs.MESSENGER_ANTI_RECALL_NOTIFY -> pick(
+            vi,
+            "(OFF by default) Show a notification and toast alert whenever someone unsends a message (requires Keep recalled messages)",
+            "(Mặc định tắt) Hiển thị thông báo và toast mỗi khi có người thu hồi tin nhắn (cần bật Giữ tin nhắn đã thu hồi)",
         )
         Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> pick(
             vi,

@@ -268,6 +268,7 @@ internal fun MessengerAntiRecall.resolveContentTypeGetters(lp: XC_LoadPackage.Lo
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] resolveContentTypeGetters failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (content types)", Prefs.MESSENGER_ANTI_RECALL)
     }
 }
 
@@ -322,6 +323,7 @@ internal fun MessengerAntiRecall.resolveIdGetters(lp: XC_LoadPackage.LoadPackage
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] resolveIdGetters failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (message IDs)", Prefs.MESSENGER_ANTI_RECALL)
     }
 }
 
@@ -365,6 +367,7 @@ internal fun MessengerAntiRecall.resolveTimestampGetter(lp: XC_LoadPackage.LoadP
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] resolveTimestampGetter failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (timestamps)", Prefs.MESSENGER_ANTI_RECALL)
     }
 }
 
@@ -454,6 +457,7 @@ internal fun MessengerAntiRecall.resolveMessageModels(
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] resolveMessageModels failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (message models)", Prefs.MESSENGER_ANTI_RECALL)
     }
 
     // Resolve DocMessage via Doc.<init> caller
@@ -498,6 +502,7 @@ internal fun MessengerAntiRecall.resolveMessageModels(
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] resolveDocModel failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (doc model)", Prefs.MESSENGER_ANTI_RECALL)
     }
 
     // Cache base message/builder reflection handles and ImmutableList.copyOf
@@ -776,9 +781,11 @@ internal fun MessengerAntiRecall.resolvePoisonMetadataKeys(
             )
         } else {
             XposedBridge.log("$TAG: [msgr-ar] poison metadata extractors not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (metadata)", Prefs.MESSENGER_ANTI_RECALL)
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] resolvePoisonMetadataKeys failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (metadata)", Prefs.MESSENGER_ANTI_RECALL)
     }
 }
 
@@ -884,8 +891,10 @@ internal fun MessengerAntiRecall.resolveDeletedFlagGetters(
             XposedBridge.log("$TAG: [msgr-ar] recall flag getters resolved (${methods.joinToString { it.name }})")
         } else {
             XposedBridge.log("$TAG: [msgr-ar] recall flag getters not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (recall flags)", Prefs.MESSENGER_ANTI_RECALL)
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] resolveDeletedFlagGetters failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (recall flags)", Prefs.MESSENGER_ANTI_RECALL)
     }
 }

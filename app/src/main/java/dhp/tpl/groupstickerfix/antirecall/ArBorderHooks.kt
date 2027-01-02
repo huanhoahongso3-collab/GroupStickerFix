@@ -524,9 +524,11 @@ internal fun MessengerAntiRecall.installBorderHooks(
             )
         } else {
             XposedBridge.log("$TAG: [msgr-ar] RoundedCornersDecorator not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] RoundedCornersDecorator resolve failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
     }
 
     // 4) Hook decorator registry (BRi.B04) to insert fallback border on recalled rows
@@ -587,9 +589,13 @@ internal fun MessengerAntiRecall.installBorderHooks(
                     }
                 }
                 XposedBridge.log("$TAG: [msgr-ar] hooked decorator registry on $regHooked/${decoRegMethods.size} impl(s)")
+                if (regHooked == 0) {
+                    PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
+                }
             }
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: [msgr-ar] decorator registry resolve failed: $t")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
         }
     }
 
@@ -648,9 +654,11 @@ internal fun MessengerAntiRecall.installBorderHooks(
             }
         } else {
             XposedBridge.log("$TAG: [msgr-ar] section diff / row component methods not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] section diff resolve failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
     }
 
     // 5b) Hook baseMsg.equals(Object) and DataDiffSection DiffUtil.Callback.areContentsTheSame(int, int)
@@ -713,9 +721,11 @@ internal fun MessengerAntiRecall.installBorderHooks(
             XposedBridge.log("$TAG: [msgr-ar] hooked diff callback -> ${m.declaringClass.name}.${m.name}")
         } ?: run {
             XposedBridge.log("$TAG: [msgr-ar] diff callback method not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] diff callback resolve failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
     }
 
     // 6) Resolve and hook native border Drawable for distinct dashed pill emoji border
@@ -815,9 +825,11 @@ internal fun MessengerAntiRecall.installBorderHooks(
             XposedBridge.log("$TAG: [msgr-ar] hooked emoji border drawable -> ${slqCls.name}.${drawMethod.name}")
         } ?: run {
             XposedBridge.log("$TAG: [msgr-ar] emoji border drawable not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] emoji border drawable resolve failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (recalled border)", Prefs.MESSENGER_ANTI_RECALL_BORDER)
     }
 }
 
