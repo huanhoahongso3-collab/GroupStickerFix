@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.GroupStickerFix.Alt" parent="Theme.GroupStickerFix">
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_alt</item>
+    </style>
+</resources>

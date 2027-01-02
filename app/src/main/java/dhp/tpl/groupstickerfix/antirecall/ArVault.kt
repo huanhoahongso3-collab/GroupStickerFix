@@ -726,6 +726,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             json.put("type", TYPE_PHOTO)
             json.put("items", arr)
             json.put("summary", Strings.summaryPhoto(Strings.isVietnamese(resolveAppContext()), arr.length()))
+            extractViewOnceMetadataEntries(msg)?.let { json.put("voMeta", it) }
         }
         videoModel?.msgCls?.isInstance(msg) == true -> {
             val vid = videoMsgField?.get(msg) as? Parcelable ?: return null
@@ -741,6 +742,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             json.put("type", TYPE_VIDEO)
             json.put("item", b64)
             json.put("summary", Strings.summaryVideo(Strings.isVietnamese(resolveAppContext())))
+            extractViewOnceMetadataEntries(msg)?.let { json.put("voMeta", it) }
         }
         audioModel?.msgCls?.isInstance(msg) == true -> {
             val uri = audioMsgUriField?.get(msg) as? Uri
@@ -1299,6 +1301,7 @@ internal fun MessengerAntiRecall.rebuildPhotoMessage(
     if (items.isEmpty()) return null
     val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
     if (!copyBaseBuilderFields(tombstone, builder)) return null
+    restoreViewOnceMetadataToBuilder(builder, json, cl)
     return runCatching {
         bList.set(builder, copyOf.invoke(null, items))
         buildM.invoke(builder)
@@ -1396,10 +1399,82 @@ internal fun MessengerAntiRecall.rebuildVideoMessage(
     }
     val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
     if (!copyBaseBuilderFields(tombstone, builder)) return null
+    restoreViewOnceMetadataToBuilder(builder, json, cl)
     return runCatching {
         bField.set(builder, vid)
         buildM.invoke(builder)
     }.getOrNull()
+}
+
+private val voMetaKeySingletons = ConcurrentHashMap<String, Any>()
+
+internal fun MessengerAntiRecall.extractViewOnceMetadataEntries(msg: Any): JSONArray? {
+    val mapField = baseMsgMapField ?: return null
+    val raw = runCatching { mapField.get(msg) as? Map<*, *> }.getOrNull() ?: return null
+    if (raw.isEmpty()) return null
+    val uKey = unsentMetaKey
+    val dKey = deletedMetaKey
+    val out = JSONArray()
+    for ((k, v) in raw) {
+        if (k == null || v == null) continue
+        if (uKey != null && (k === uKey || k == uKey)) continue
+        if (dKey != null && (k === dKey || k == dKey)) continue
+        val kn = k.javaClass.name
+        val vn = v.javaClass.name
+        val vStr = runCatching { v.toString() }.getOrDefault("")
+        val isVo = kn.contains("ephemeral", ignoreCase = true) ||
+            kn.contains("viewonce", ignoreCase = true) ||
+            kn.contains("view_once", ignoreCase = true) ||
+            vn.contains("ephemeral", ignoreCase = true) ||
+            vn.contains("viewonce", ignoreCase = true) ||
+            vn.contains("view_once", ignoreCase = true) ||
+            vStr.contains("ephemeral", ignoreCase = true) ||
+            vStr.contains("view_once", ignoreCase = true) ||
+            vStr.contains("viewonce", ignoreCase = true)
+        if (!isVo) continue
+        voMetaKeySingletons[kn] = k
+        val entry = JSONObject().apply {
+            put("keyCls", kn)
+            put("valCls", vn)
+            if (v is Parcelable) {
+                marshalParcelableBase64(v)?.let { put("valB64", it) }
+            }
+        }
+        out.put(entry)
+    }
+    return if (out.length() > 0) out else null
+}
+
+internal fun MessengerAntiRecall.restoreViewOnceMetadataToBuilder(builder: Any, json: JSONObject, cl: ClassLoader) {
+    val arr = json.optJSONArray("voMeta") ?: return
+    if (arr.length() == 0) return
+    val mapField = baseBuilderMapField ?: return
+    runCatching {
+        val existing = mapField.get(builder) as? Map<*, *>
+        val mutable = HashMap<Any?, Any?>()
+        if (existing != null) mutable.putAll(existing)
+        var restored = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val keyClsName = obj.optString("keyCls")
+            val valClsName = obj.optString("valCls")
+            val valB64 = obj.optString("valB64")
+            if (keyClsName.isEmpty() || valClsName.isEmpty() || valB64.isEmpty()) continue
+            val keyObj = voMetaKeySingletons[keyClsName] ?: runCatching {
+                val kc = Class.forName(keyClsName, false, cl)
+                kc.declaredFields.firstOrNull { f ->
+                    Modifier.isStatic(f.modifiers) && f.type == kc
+                }?.apply { isAccessible = true }?.get(null)
+            }.getOrNull() ?: continue
+            val valObj = unmarshalParcelableBase64(valB64, valClsName, cl) ?: continue
+            mutable[keyObj] = valObj
+            restored++
+        }
+        if (restored > 0) {
+            mapField.set(builder, mutable)
+            XposedBridge.log("$TAG: [msgr-ar] restored $restored View-Once metadata entry(ies)")
+        }
+    }
 }
 
 internal fun MessengerAntiRecall.updateVaultVideoRecordMedia(
@@ -1540,6 +1615,7 @@ internal fun MessengerAntiRecall.rebuildDocMessage(
     if (items.isEmpty()) return null
     val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
     if (!copyBaseBuilderFields(tombstone, builder)) return null
+    restoreViewOnceMetadataToBuilder(builder, json, cl)
     return runCatching {
         bList.set(builder, copyOf.invoke(null, items))
         buildM.invoke(builder)

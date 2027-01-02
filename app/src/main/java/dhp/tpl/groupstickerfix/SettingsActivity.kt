@@ -3,6 +3,7 @@
 package dhp.tpl.groupstickerfix
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -218,6 +219,26 @@ class SettingsActivity : ComponentActivity() {
             .putBoolean(KEY_ALT_ICON, alt)
             .putLong(KEY_ALT_ICON_VER, if (alt) versionCode else -1L)
             .commit()
+        updateTaskIcon(alt)
+    }
+
+    private fun updateTaskIcon(alt: Boolean) {
+        runCatching {
+            val iconRes = if (alt) R.mipmap.ic_launcher_alt else R.mipmap.ic_launcher
+            val td = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                ActivityManager.TaskDescription.Builder()
+                    .setLabel(Strings.APP_NAME)
+                    .setIcon(iconRes)
+                    .build()
+            } else {
+                @Suppress("DEPRECATION")
+                ActivityManager.TaskDescription(
+                    Strings.APP_NAME,
+                    getDrawable(iconRes)?.toBitmap(),
+                )
+            }
+            setTaskDescription(td)
+        }
     }
 
     @SuppressLint("WorldReadableFiles")
@@ -303,6 +324,7 @@ class SettingsActivity : ComponentActivity() {
             runCatching { applyLauncherIcon(prefs, alt = false, versionCode = installedCode) }
         }
         val initialAltIcon = prefs.getBoolean(KEY_ALT_ICON, false)
+        updateTaskIcon(initialAltIcon)
         val initialTab = tabFromExtra(intent)
         val appIconBitmap = runCatching {
             packageManager.getApplicationIcon(packageName).toBitmap().asImageBitmap()

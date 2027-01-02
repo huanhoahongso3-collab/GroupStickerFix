@@ -30,6 +30,7 @@ object Prefs {
     const val MESSENGER_INSTANTS_FILTERS = "messenger_instants_filters"
     const val MESSENGER_INSTANTS_VAULT = "messenger_instants_vault"
     const val MESSENGER_VIEW_ONCE_DOWNLOAD = "messenger_view_once_download"
+    const val MESSENGER_VIEW_ONCE_INFINITE = "messenger_view_once_infinite"
     const val MESSENGER_NOTES_DOWNLOAD = "messenger_notes_download"
     const val MESSENGER_UNLOCK_APP_ICONS = "messenger_unlock_app_icons"
     const val MESSENGER_ANTI_RECALL = "messenger_anti_recall"
@@ -81,6 +82,7 @@ object Prefs {
         Tweak(MESSENGER_INSTANTS_FILTERS, PKG_MESSENGER),
         Tweak(MESSENGER_INSTANTS_VAULT, PKG_MESSENGER),
         Tweak(MESSENGER_VIEW_ONCE_DOWNLOAD, PKG_MESSENGER),
+        Tweak(MESSENGER_VIEW_ONCE_INFINITE, PKG_MESSENGER),
         Tweak(MESSENGER_NOTES_DOWNLOAD, PKG_MESSENGER),
         Tweak(MESSENGER_UNLOCK_APP_ICONS, PKG_MESSENGER),
         Tweak(MESSENGER_ANTI_RECALL, PKG_MESSENGER),

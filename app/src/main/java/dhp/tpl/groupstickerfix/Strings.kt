@@ -308,6 +308,11 @@ object Strings {
             "Kho lưu trữ Instant (giữ vĩnh viễn)",
         )
         Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD -> pick(vi, "Download View-Once media", "Tải media xem một lần")
+        Prefs.MESSENGER_VIEW_ONCE_INFINITE -> pick(
+            vi,
+            "View View-Once media infinitely",
+            "Xem media xem một lần vô hạn",
+        )
         Prefs.MESSENGER_NOTES_DOWNLOAD -> pick(vi, "Download Note photos", "Tải ảnh Ghi chú (Note)")
         Prefs.MESSENGER_UNLOCK_APP_ICONS -> pick(vi, "Unlock app icons", "Mở khóa biểu tượng ứng dụng")
         Prefs.MESSENGER_ANTI_RECALL -> pick(vi, "Keep recalled messages", "Giữ tin nhắn đã thu hồi")
@@ -402,6 +407,11 @@ object Strings {
             vi,
             "Add a download button when viewing View-Once photos and videos in chat",
             "Thêm nút tải xuống khi xem ảnh hoặc video chỉ xem một lần trong đoạn chat",
+        )
+        Prefs.MESSENGER_VIEW_ONCE_INFINITE -> pick(
+            vi,
+            "Prevent Messenger from marking View-Once photos and videos as seen/expired so you can reopen them anytime",
+            "Ngăn Messenger đánh dấu ảnh/video xem một lần là đã xem/hết hạn để bạn có thể mở lại bất cứ lúc nào",
         )
         Prefs.MESSENGER_NOTES_DOWNLOAD -> pick(
             vi,

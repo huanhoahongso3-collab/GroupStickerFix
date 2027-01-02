@@ -1082,7 +1082,6 @@ internal fun MessengerAntiRecall.pumpThread(threadId: Long) {
         runCatching {
             val existing = activePumps[threadId]
             if (existing != null) {
-                reqFetch.invoke(existing.first, 0)
                 return@runCatching
             }
             val args = tmpl.clone()
@@ -1147,21 +1146,8 @@ internal fun MessengerAntiRecall.pumpThread(threadId: Long) {
             observerRef = noOpObserver
             addObs.invoke(src, noOpObserver)
             activePumps[threadId] = src to noOpObserver
-            // Prefer passive addObserver snapshot delivery; avoid hammering remote reqFetch(src, 0)
-            // on a synthetic MailboxThreadDataSource (which can trigger UtilityContext spinlocks).
-            mainHandler.postDelayed({
-                if (!tornDown.get() && !obsDelivered.get()) {
-                    val hasNet = hasValidatedNetwork(resolveAppContext())
-                    if (hasNet) {
-                        runCatching {
-                            reqFetch.invoke(src, 0)
-                            XposedBridge.log("$TAG: [msgr-ar] pump fallback reqFetch sent for $threadId")
-                        }
-                    } else {
-                        XposedBridge.log("$TAG: [msgr-ar] pump fallback skipped (no net) for $threadId")
-                    }
-                }
-            }, 600L)
+            // Strictly passive addObserver snapshot delivery — never invoke reqFetch(src, 0)
+            // on a synthetic MailboxThreadDataSource (triggers UtilityContext spinlock/network stall).
             XposedBridge.log(
                 "$TAG: [msgr-ar] pumped thread $threadId " +
                     "(e2ee=$isE2ee cold=$usedColdStart perThread=${perThreadTemplates.containsKey(threadId)} " +
