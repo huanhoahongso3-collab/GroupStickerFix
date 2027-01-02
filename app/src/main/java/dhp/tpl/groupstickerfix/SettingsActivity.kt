@@ -161,6 +161,17 @@ class SettingsActivity : ComponentActivity() {
             packageManager.getApplicationIcon(packageName).toBitmap().asImageBitmap()
         }.getOrNull()
 
+        val targetAppIcons: Map<String, androidx.compose.ui.graphics.ImageBitmap> = buildMap {
+            val iconPx = (36 * resources.displayMetrics.density).toInt().coerceAtLeast(72)
+            for (pkg in Prefs.TARGET_APPS.keys) {
+                runCatching {
+                    packageManager.getApplicationIcon(pkg)
+                        .toBitmap(width = iconPx, height = iconPx)
+                        .asImageBitmap()
+                }.getOrNull()?.let { put(pkg, it) }
+            }
+        }
+
         setContent {
             var themeMode by remember {
                 mutableStateOf(prefs.getString("theme_mode", "system") ?: "system")
@@ -440,6 +451,7 @@ class SettingsActivity : ComponentActivity() {
                                         installedVer = installedVer,
                                         installedCode = installedCode,
                                         appIcon = appIconBitmap,
+                                        appIcons = targetAppIcons,
                                         updateTag = if (hasNewer) newestRelease?.tag else null,
                                         onOpenUpdates = { currentTab = MainTab.UPDATES },
                                         tweakStates = tweakStates,
@@ -551,6 +563,7 @@ private fun TweaksTabContent(
     installedVer: String,
     installedCode: Long,
     appIcon: androidx.compose.ui.graphics.ImageBitmap?,
+    appIcons: Map<String, androidx.compose.ui.graphics.ImageBitmap>,
     updateTag: String?,
     onOpenUpdates: () -> Unit,
     tweakStates: Map<String, Boolean>,
@@ -648,6 +661,7 @@ private fun TweaksTabContent(
                     icon = icon,
                     title = appName,
                     trailingPill = "$activeCount/${tweaks.size}",
+                    iconBitmap = appIcons[pkg],
                 ) {
                     tweaks.forEachIndexed { idx, t ->
                         if (idx > 0) {
@@ -1214,6 +1228,7 @@ private fun SettingsCard(
     icon: ImageVector,
     title: String,
     trailingPill: String? = null,
+    iconBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1227,18 +1242,28 @@ private fun SettingsCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.primaryContainer,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            icon,
-                            null,
-                            tint = cs.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp),
-                        )
+                if (iconBitmap != null) {
+                    Image(
+                        bitmap = iconBitmap,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp)),
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = cs.primaryContainer,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                icon,
+                                null,
+                                tint = cs.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
                 Text(
