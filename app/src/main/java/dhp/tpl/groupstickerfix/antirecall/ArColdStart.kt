@@ -201,7 +201,14 @@ internal fun MessengerAntiRecall.logAttachSignatureIfNeeded(
             }
         }
     }
-    val effectiveKind = if (kind == "PH" && (hasGifHint || hasEntity6 || (mime == "image/webp" && hasFbsbx))) "GIF" else kind
+    val effectiveKind = if (
+        kind == "PH" && (
+            hasGifHint ||
+                hasEntity6 ||
+                (mime == "image/webp" && hasFbsbx) ||
+                (mime == "image/webp" && hasTamUri && !hasTamKey)
+            )
+    ) "GIF" else kind
     val mode = if (hasTamUri) "e2ee" else "open"
     val sigKey = "$effectiveKind:$mode:$mime:$hasFbsbx:$hasFbcdn:$hasT59"
     if (!loggedAttachSigs.add(sigKey)) return
@@ -331,7 +338,11 @@ internal fun MessengerAntiRecall.isGifPhotoAscii(ascii: String): Boolean =
         ascii.contains("entity_type=6") ||
         ascii.contains("GIPHY", ignoreCase = true) ||
         ascii.contains("Tenor", ignoreCase = true) ||
-        (ascii.contains("image/webp", ignoreCase = true) && ascii.contains("/v/t59.2708-21/"))
+        (ascii.contains("image/webp", ignoreCase = true) && ascii.contains("/v/t59.2708-21/")) ||
+        (ascii.contains("image/webp", ignoreCase = true) &&
+            ascii.contains(".tam-attachment/") &&
+            !ascii.contains("tam-photo:") &&
+            !ascii.contains("tam-thumbnail:"))
 
 internal fun MessengerAntiRecall.saveMediaTemplateIfNeeded(
     ctx: Context,

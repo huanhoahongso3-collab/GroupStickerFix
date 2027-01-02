@@ -11,8 +11,8 @@ android {
         applicationId = "dhp.tpl.groupstickerfix"
         minSdk = 28
         targetSdk = 35
-        versionCode = 98
-        versionName = "3.0.7-dev2"
+        versionCode = 99
+        versionName = "3.0.7-dev3"
     }
     signingConfigs {
         create("release") {
