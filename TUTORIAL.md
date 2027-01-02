@@ -116,6 +116,12 @@ Saves View-Once photos and decrypted View-Once videos in chat.
 3. Tap the overlaid **Download** button to save the original photo or decrypted MP4 directly to your gallery.
 > **Note:** Normal photos and videos opened in Messenger's shared `MediaViewFragment` are strictly excluded (`isViewOnceMediaViewer()`), so they never show the View-Once button or overwrite the View-Once video cache.
 
+### View View-Once Media Infinitely (`messenger_view_once_infinite`)
+Lets you re-open View-Once photos and videos in Messenger without marking them as seen/expired. *(Enabled by default as an independent toggle.)*
+1. Keep **Messenger: view View-Once media infinitely** enabled (force-stop Messenger after toggling).
+2. Open any View-Once photo or video — it can be opened repeatedly.
+3. When **Anti-Recall** is also enabled, recalled View-Once photos and videos preserve their View-Once metadata and restore as View-Once bubbles instead of exposed normal media.
+
 ### Download Note Photos (`messenger_notes_download`)
 Saves photo or GIF Notes posted by other people.
 1. Enable **Messenger: download Note photos** and force-stop Messenger.

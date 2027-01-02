@@ -124,14 +124,13 @@ object Prefs {
 
 /**
  * Hook side: reads the module's prefs from inside the target app.
- * - Root (LSPosed): reads live via XSharedPreferences.
- * - Non-root (LSPatch): falls back to PrefsProvider ContentProvider IPC, ACTION_SYNC_PREFS
- *   broadcasts, and a local cold-start JSON cache inside the target app's filesDir.
+ * Reads are 100% lock-free from [syncedCache] so hooks on the main thread can never block on
+ * `XSharedPreferences.awaitLoadedLocked()`. Refreshing from `XSharedPreferences` (root LSPosed)
+ * or `PrefsProvider` IPC (non-root LSPatch) happens strictly on the background `gsf-prefs-sync`
+ * executor.
  */
 object HookPrefs {
-    private const val PROVIDER_SYNC_TTL_MS = 3_000L
-    private const val XPREFS_RELOAD_TTL_MS = 500L
-    private const val XPREFS_RECHECK_FAIL_TTL_MS = 5_000L
+    private const val SYNC_TTL_MS = 1_500L
     private const val CACHE_FILE_NAME = "gsf_prefs_cache.json"
     private val PROVIDER_URI: Uri = Uri.parse("content://${Prefs.PROVIDER_AUTHORITY}")
 
@@ -149,7 +148,7 @@ object HookPrefs {
     private var cacheFile: File? = null
 
     @Volatile
-    private var lastProviderSyncMs: Long = 0L
+    private var lastSyncMs: Long = 0L
 
     @Volatile
     private var xprefsModeKnown: Boolean = false
@@ -158,13 +157,14 @@ object HookPrefs {
     private var xprefsUsable: Boolean = false
 
     @Volatile
-    private var lastXprefsCheckMs: Long = 0L
+    private var lastSavedSnapshot: Map<String, Any> = emptyMap()
 
     fun initForTarget(dataDir: String?) {
         if (dataDir.isNullOrEmpty()) return
         val file = File(File(dataDir, "files"), CACHE_FILE_NAME)
         cacheFile = file
         loadCacheFromFile(file)
+        maybeRefreshAsync(force = true)
     }
 
     fun attachContext(ctx: Context) {
@@ -175,23 +175,65 @@ object HookPrefs {
         if (syncedCache.isEmpty()) {
             loadCacheFromFile(file)
         }
-        if (!canUseXprefs()) {
-            runCatching { pullFromProvider(app) }
-        }
+        maybeRefreshAsync(app, force = true)
     }
 
     fun maybeRefreshFromProviderAsync(ctx: Context? = null) {
-        if (canUseXprefs()) return
+        maybeRefreshAsync(ctx, force = false)
+    }
+
+    private fun maybeRefreshAsync(ctx: Context? = null, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - lastProviderSyncMs < PROVIDER_SYNC_TTL_MS) return
-        val targetCtx = (ctx ?: appContext) ?: return
+        if (!force && now - lastSyncMs < SYNC_TTL_MS) return
+        val targetCtx = ctx ?: appContext
         if (!refreshInFlight.compareAndSet(false, true)) return
         syncExecutor.execute {
             try {
-                pullFromProvider(targetCtx)
+                val refreshedFromXprefs = tryRefreshFromXprefs()
+                if (!refreshedFromXprefs && targetCtx != null) {
+                    pullFromProvider(targetCtx)
+                }
             } finally {
+                lastSyncMs = System.currentTimeMillis()
                 refreshInFlight.set(false)
             }
+        }
+    }
+
+    private fun tryRefreshFromXprefs(): Boolean {
+        return try {
+            if (!xprefsModeKnown || xprefs.hasFileChanged()) {
+                xprefs.reload()
+            }
+            val all = xprefs.all
+            val usable = xprefs.file.canRead() || all.isNotEmpty()
+            xprefsUsable = usable
+            xprefsModeKnown = true
+            if (!usable) return false
+            val fresh = HashMap<String, Any>()
+            for ((k, v) in all) {
+                if (v is Boolean || v is String || v is Long || v is Int || v is Float) {
+                    fresh[k] = v
+                }
+            }
+            replaceCacheInPlace(fresh)
+            if (fresh != lastSavedSnapshot) {
+                lastSavedSnapshot = fresh
+                saveCacheToFile(fresh)
+            }
+            true
+        } catch (_: Throwable) {
+            xprefsUsable = false
+            xprefsModeKnown = true
+            false
+        }
+    }
+
+    private fun replaceCacheInPlace(fresh: Map<String, Any>) {
+        syncedCache.putAll(fresh)
+        val keysToRemove = syncedCache.keys.filter { it !in fresh }
+        for (k in keysToRemove) {
+            syncedCache.remove(k)
         }
     }
 
@@ -205,11 +247,15 @@ object HookPrefs {
                 fresh[k] = v
             }
         }
-        syncedCache.clear()
-        syncedCache.putAll(fresh)
-        lastProviderSyncMs = System.currentTimeMillis()
+        replaceCacheInPlace(fresh)
+        lastSyncMs = System.currentTimeMillis()
         val snapshot = HashMap(fresh)
-        syncExecutor.execute { saveCacheToFile(snapshot) }
+        syncExecutor.execute {
+            if (snapshot != lastSavedSnapshot) {
+                lastSavedSnapshot = snapshot
+                saveCacheToFile(snapshot)
+            }
+        }
     }
 
     private fun pullFromProvider(ctx: Context) {
@@ -219,27 +265,7 @@ object HookPrefs {
                 applySyncedBundle(bundle)
             }
         } catch (_: Throwable) {
-        } finally {
-            lastProviderSyncMs = System.currentTimeMillis()
         }
-    }
-
-    private fun canUseXprefs(): Boolean {
-        val now = System.currentTimeMillis()
-        val ttl = if (xprefsUsable) XPREFS_RELOAD_TTL_MS else XPREFS_RECHECK_FAIL_TTL_MS
-        if (xprefsModeKnown && now - lastXprefsCheckMs < ttl) {
-            return xprefsUsable
-        }
-        val usable = try {
-            xprefs.reload()
-            xprefs.file.canRead() || xprefs.all.isNotEmpty()
-        } catch (_: Throwable) {
-            false
-        }
-        xprefsUsable = usable
-        xprefsModeKnown = true
-        lastXprefsCheckMs = now
-        return usable
     }
 
     private fun loadCacheFromFile(file: File) {
@@ -269,8 +295,8 @@ object HookPrefs {
                 }
             }
             if (loaded.isNotEmpty()) {
-                syncedCache.clear()
-                syncedCache.putAll(loaded)
+                replaceCacheInPlace(loaded)
+                lastSavedSnapshot = loaded
             }
         }
     }
@@ -302,38 +328,17 @@ object HookPrefs {
     }
 
     fun enabled(key: String): Boolean {
-        if (canUseXprefs()) {
-            return try {
-                xprefs.getBoolean(key, Prefs.defaultValue(key))
-            } catch (_: Throwable) {
-                Prefs.defaultValue(key)
-            }
-        }
-        maybeRefreshFromProviderAsync()
+        maybeRefreshAsync()
         return (syncedCache[key] as? Boolean) ?: Prefs.defaultValue(key)
     }
 
     fun string(key: String, def: String, ctx: Context? = null): String {
-        if (canUseXprefs()) {
-            return try {
-                xprefs.getString(key, def) ?: def
-            } catch (_: Throwable) {
-                def
-            }
-        }
-        maybeRefreshFromProviderAsync(ctx)
+        maybeRefreshAsync(ctx)
         return (syncedCache[key] as? String) ?: def
     }
 
     fun long(key: String, def: Long = 0L): Long {
-        if (canUseXprefs()) {
-            return try {
-                xprefs.getLong(key, def)
-            } catch (_: Throwable) {
-                def
-            }
-        }
-        maybeRefreshFromProviderAsync()
+        maybeRefreshAsync()
         return (syncedCache[key] as? Number)?.toLong() ?: def
     }
 }

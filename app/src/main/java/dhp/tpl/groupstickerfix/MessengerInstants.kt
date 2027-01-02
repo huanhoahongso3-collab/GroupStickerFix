@@ -1543,6 +1543,7 @@ object MessengerInstants {
     private fun installViewOnceInfinite(lp: XC_LoadPackage.LoadPackageParam, modulePath: String) {
         val cl = lp.classLoader
         var hookedCount = 0
+        var binderHooks = 0
 
         // 1) SDK View-Once Action Sender (SdkViewOnceActionSendBinder)
         runCatching {
@@ -1567,6 +1568,7 @@ object MessengerInstants {
                         }
                     })
                     hookedCount++
+                    binderHooks++
                 }
             }
         }.onFailure {
@@ -1596,6 +1598,7 @@ object MessengerInstants {
                         }
                     })
                     hookedCount++
+                    binderHooks++
                 }
             }
         }.onFailure {
@@ -1674,8 +1677,8 @@ object MessengerInstants {
             XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] EphemeralMediaData guard failed: $it")
         }
 
-        XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] hooked $hookedCount View-Once Infinite target(s)")
-        if (hookedCount == 0) {
+        XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] hooked $hookedCount View-Once Infinite target(s) (binders=$binderHooks)")
+        if (hookedCount == 0 || binderHooks == 0) {
             PatchMonitor.reportFailure("Messenger View-Once Infinite", Prefs.MESSENGER_VIEW_ONCE_INFINITE)
         }
     }

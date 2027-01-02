@@ -933,10 +933,15 @@ internal fun MessengerAntiRecall.resolveViewOnceMetadataKey(
             XposedBridge.log(
                 "$TAG: [msgr-ar] resolved View-Once metadata key (ok=${viewOnceMetaKey != null}, cls=${keyCls.simpleName})"
             )
+            if (viewOnceMetaKey == null) {
+                PatchMonitor.reportFailure("Messenger Anti-Recall (View-Once metadata)", Prefs.MESSENGER_ANTI_RECALL)
+            }
         } else {
             XposedBridge.log("$TAG: [msgr-ar] View-Once metadata key class not found")
+            PatchMonitor.reportFailure("Messenger Anti-Recall (View-Once metadata)", Prefs.MESSENGER_ANTI_RECALL)
         }
     } catch (t: Throwable) {
         XposedBridge.log("$TAG: [msgr-ar] resolveViewOnceMetadataKey failed: $t")
+        PatchMonitor.reportFailure("Messenger Anti-Recall (View-Once metadata)", Prefs.MESSENGER_ANTI_RECALL)
     }
 }

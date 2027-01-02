@@ -141,6 +141,15 @@ We **do not** hook camera capture. Instead, we let Messenger capture normally an
   - **View-Once Videos:**
     - Messenger plays E2EE View-Once videos via HeroPlayer/ExoPlayer, which opens the decrypted local MP4 directly.
     - While a real View-Once viewer is active (`ephemeralActive == true`, skipping `gsf-*` module threads), hooks `FileInputStream`, `RandomAccessFile`, and `ParcelFileDescriptor.open`, checks bytes `4..7 == "ftyp"` (ISO BMFF / MP4 header), reassembles multi-chunk ExoPlayer `.v3.exo` files in offset order into `cacheDir/gsf_vo_video.mp4` (skipping redundant re-assembly when total chunk size is unchanged), and prioritizes this decrypted local MP4 before `MediaMessageItem` reflection.
+  - **View-Once Infinite (`installViewOnceInfinite`, `v3.0.7`):**
+    - `msgr_vo_sdk_binder_v1` — DexKit: `usingStrings("SdkViewOnceActionSendBinder", "openedViewOnceMessage: type=VIEW_ONCE_ACTION otid=")`, `returnType = void`, skipping abstract/synthetic/`$t`-merged classes.
+    - `msgr_vo_mdcore_binder_v1` — DexKit: `usingStrings("MDCoreViewOnceActionSendBinder", "raven_view_non_otid_target")`, `returnType = void`, skipping abstract/synthetic/`$t`-merged classes.
+    - `MailboxFeature.safeDispatchToDbConnectionAndResolve` — direct hook filtered to argument `"TamClientThreadUpdateEphemeralMediaStatus"`.
+    - `UpdateEphemeralMediaStateRemoteDataSource` & `UpdateEphemeralMediaStateRepository$updateEphemeralMediaState$1` (`invokeSuspend`) — Open Chat / Broadcast SDK state update block.
+    - `EphemeralMediaData` constructor guard — forces `SEEN` / `REPLAYED` / `EXPIRED` back to `UNSEEN`.
+    - Reports failure via `PatchMonitor.reportFailure("Messenger View-Once Infinite", Prefs.MESSENGER_VIEW_ONCE_INFINITE)` if `hookedCount == 0 || binderHooks == 0`.
+  - **View-Once Recall Metadata Key (`msgr_ar_vo_meta_key_v1`, `v3.0.7`):**
+    - Resolved via `Resolver.resolveClass()` from the method using `"click_seen_view_once_media"` and `"click_unseen_view_once_media"`, matching the self-typed non-enum singleton class implementing `MessageMetadataKey` (`unsentMetaKey`'s interface).
 - **Smali search if viewer fragment is renamed:**
   ```bash
   grep -rn "EphemeralMediaData\|MediaMessageItem" smali_out/
