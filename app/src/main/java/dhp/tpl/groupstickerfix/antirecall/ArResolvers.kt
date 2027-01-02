@@ -898,3 +898,44 @@ internal fun MessengerAntiRecall.resolveDeletedFlagGetters(
         PatchMonitor.reportFailure("Messenger Anti-Recall (recall flags)", Prefs.MESSENGER_ANTI_RECALL)
     }
 }
+
+internal fun MessengerAntiRecall.resolveViewOnceMetadataKey(
+    lp: XC_LoadPackage.LoadPackageParam,
+    modulePath: String,
+) {
+    try {
+        val metaKeyIface = unsentMetaKey?.javaClass?.interfaces?.firstOrNull()?.name
+        val keyCls = Resolver.resolveClass(lp, modulePath, "msgr_ar_vo_meta_key_v1") { bridge ->
+            val clickHandler = bridge.findMethod(
+                FindMethod.create().matcher(
+                    MethodMatcher.create()
+                        .usingStrings("click_seen_view_once_media", "click_unseen_view_once_media")
+                )
+            ).firstOrNull() ?: return@resolveClass null
+            for (uf in clickHandler.usingFields) {
+                val f = uf.field
+                if (f.declaredClassName != f.typeName) continue
+                val clsData = bridge.getClassData(f.declaredClassName) ?: continue
+                if (!clsData.isEnum &&
+                    clsData.interfaceNames.isNotEmpty() &&
+                    (metaKeyIface == null || metaKeyIface in clsData.interfaceNames)
+                ) {
+                    return@resolveClass clsData.name
+                }
+            }
+            null
+        }
+        if (keyCls != null) {
+            viewOnceMetaKey = keyCls.declaredFields.firstOrNull { f ->
+                Modifier.isStatic(f.modifiers) && f.type == keyCls
+            }?.apply { isAccessible = true }?.get(null)
+            XposedBridge.log(
+                "$TAG: [msgr-ar] resolved View-Once metadata key (ok=${viewOnceMetaKey != null}, cls=${keyCls.simpleName})"
+            )
+        } else {
+            XposedBridge.log("$TAG: [msgr-ar] View-Once metadata key class not found")
+        }
+    } catch (t: Throwable) {
+        XposedBridge.log("$TAG: [msgr-ar] resolveViewOnceMetadataKey failed: $t")
+    }
+}

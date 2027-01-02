@@ -1406,74 +1406,69 @@ internal fun MessengerAntiRecall.rebuildVideoMessage(
     }.getOrNull()
 }
 
-private val voMetaKeySingletons = ConcurrentHashMap<String, Any>()
-
-internal fun MessengerAntiRecall.extractViewOnceMetadataEntries(msg: Any): JSONArray? {
+internal fun MessengerAntiRecall.extractViewOnceMetadataEntries(msg: Any): JSONObject? {
+    val key = viewOnceMetaKey ?: return null
     val mapField = baseMsgMapField ?: return null
     val raw = runCatching { mapField.get(msg) as? Map<*, *> }.getOrNull() ?: return null
-    if (raw.isEmpty()) return null
-    val uKey = unsentMetaKey
-    val dKey = deletedMetaKey
-    val out = JSONArray()
-    for ((k, v) in raw) {
-        if (k == null || v == null) continue
-        if (uKey != null && (k === uKey || k == uKey)) continue
-        if (dKey != null && (k === dKey || k == dKey)) continue
-        val kn = k.javaClass.name
-        val vn = v.javaClass.name
-        val vStr = runCatching { v.toString() }.getOrDefault("")
-        val isVo = kn.contains("ephemeral", ignoreCase = true) ||
-            kn.contains("viewonce", ignoreCase = true) ||
-            kn.contains("view_once", ignoreCase = true) ||
-            vn.contains("ephemeral", ignoreCase = true) ||
-            vn.contains("viewonce", ignoreCase = true) ||
-            vn.contains("view_once", ignoreCase = true) ||
-            vStr.contains("ephemeral", ignoreCase = true) ||
-            vStr.contains("view_once", ignoreCase = true) ||
-            vStr.contains("viewonce", ignoreCase = true)
-        if (!isVo) continue
-        voMetaKeySingletons[kn] = k
-        val entry = JSONObject().apply {
-            put("keyCls", kn)
-            put("valCls", vn)
-            if (v is Parcelable) {
-                marshalParcelableBase64(v)?.let { put("valB64", it) }
+    val v = raw[key] ?: return null
+    var enumCls: String? = null
+    var enumName: String? = null
+    var intVal: Int? = null
+    var boolVal = false
+    for (f in v.javaClass.declaredFields) {
+        if (Modifier.isStatic(f.modifiers)) continue
+        f.isAccessible = true
+        val fv = runCatching { f.get(v) }.getOrNull()
+        when {
+            f.type.isEnum -> {
+                enumCls = f.type.name
+                enumName = (fv as? Enum<*>)?.name
+            }
+            f.type == java.lang.Integer::class.java || f.type == Int::class.javaPrimitiveType -> {
+                intVal = (fv as? Number)?.toInt()
+            }
+            f.type == Boolean::class.javaPrimitiveType || f.type == java.lang.Boolean::class.java -> {
+                boolVal = (fv as? Boolean) ?: false
             }
         }
-        out.put(entry)
     }
-    return if (out.length() > 0) out else null
+    if (enumCls == null || enumName == null) return null
+    val out = JSONObject().apply {
+        put("valCls", v.javaClass.name)
+        put("enumCls", enumCls)
+        put("enumName", enumName)
+        if (intVal != null) put("intVal", intVal)
+        put("boolVal", boolVal)
+    }
+    XposedBridge.log("$TAG: [msgr-ar] captured View-Once metadata (cls=${v.javaClass.simpleName}, enum=$enumName, int=$intVal, bool=$boolVal)")
+    return out
 }
 
 internal fun MessengerAntiRecall.restoreViewOnceMetadataToBuilder(builder: Any, json: JSONObject, cl: ClassLoader) {
-    val arr = json.optJSONArray("voMeta") ?: return
-    if (arr.length() == 0) return
+    val obj = json.optJSONObject("voMeta") ?: return
+    val keyObj = viewOnceMetaKey ?: return
     val mapField = baseBuilderMapFields.firstOrNull() ?: return
     runCatching {
+        val valCls = Class.forName(obj.optString("valCls"), false, cl)
+        val enumCls = Class.forName(obj.optString("enumCls"), false, cl)
+        val enumName = obj.optString("enumName")
+        val enumConst = enumCls.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == enumName } ?: return
+        val intObj: Any? = if (obj.has("intVal") && !obj.isNull("intVal")) Integer.valueOf(obj.optInt("intVal")) else null
+        val boolVal = obj.optBoolean("boolVal", false)
+        val ctor = valCls.declaredConstructors.firstOrNull { c ->
+            val p = c.parameterTypes
+            p.size == 3 &&
+                p[0].isEnum &&
+                (p[1] == java.lang.Integer::class.java || p[1] == Int::class.javaPrimitiveType) &&
+                (p[2] == Boolean::class.javaPrimitiveType || p[2] == java.lang.Boolean::class.java)
+        }?.apply { isAccessible = true } ?: return
+        val valObj = ctor.newInstance(enumConst, intObj, boolVal)
         val existing = mapField.get(builder) as? Map<*, *>
         val mutable = HashMap<Any?, Any?>()
         if (existing != null) mutable.putAll(existing)
-        var restored = 0
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val keyClsName = obj.optString("keyCls")
-            val valClsName = obj.optString("valCls")
-            val valB64 = obj.optString("valB64")
-            if (keyClsName.isEmpty() || valClsName.isEmpty() || valB64.isEmpty()) continue
-            val keyObj = voMetaKeySingletons[keyClsName] ?: runCatching {
-                val kc = Class.forName(keyClsName, false, cl)
-                kc.declaredFields.firstOrNull { f ->
-                    Modifier.isStatic(f.modifiers) && f.type == kc
-                }?.apply { isAccessible = true }?.get(null)
-            }.getOrNull() ?: continue
-            val valObj = unmarshalParcelableBase64(valB64, valClsName, cl) ?: continue
-            mutable[keyObj] = valObj
-            restored++
-        }
-        if (restored > 0) {
-            mapField.set(builder, mutable)
-            XposedBridge.log("$TAG: [msgr-ar] restored $restored View-Once metadata entry(ies)")
-        }
+        mutable[keyObj] = valObj
+        mapField.set(builder, mutable)
+        XposedBridge.log("$TAG: [msgr-ar] restored View-Once metadata (enum=$enumName, int=$intObj, bool=$boolVal)")
     }
 }
 

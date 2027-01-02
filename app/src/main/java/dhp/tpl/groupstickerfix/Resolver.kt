@@ -56,4 +56,34 @@ object Resolver {
             return methods
         }
     }
+
+    /** Resolves and caches a single class name per APK build in the app's data dir. */
+    fun resolveClass(
+        lp: XC_LoadPackage.LoadPackageParam,
+        modulePath: String,
+        name: String,
+        find: (DexKitBridge) -> String?,
+    ): Class<*>? {
+        val cl = lp.classLoader
+        val apk = File(lp.appInfo.sourceDir)
+        val key = "${apk.length()}-${apk.lastModified()}"
+        val cache = File(lp.appInfo.dataDir, "groupstickerfix.${lp.packageName}.$name.cache")
+
+        try {
+            val lines = cache.takeIf { it.exists() }?.readLines()
+            if (lines != null && lines.size >= 2 && lines[0] == key) {
+                return Class.forName(lines[1], false, cl)
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: class cache unusable: $t")
+        }
+
+        ensureLoaded(modulePath)
+        DexKitBridge.create(apk.absolutePath).use { bridge ->
+            val clsName = find(bridge) ?: return null
+            val cls = runCatching { Class.forName(clsName, false, cl) }.getOrNull() ?: return null
+            try { cache.writeText("$key\n$clsName\n") } catch (_: Throwable) {}
+            return cls
+        }
+    }
 }

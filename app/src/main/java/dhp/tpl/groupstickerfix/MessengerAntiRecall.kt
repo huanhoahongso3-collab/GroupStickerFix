@@ -378,6 +378,7 @@ object MessengerAntiRecall {
     @Volatile internal var baseMsgMapField: Field? = null
     @Volatile internal var unsentMetaKey: Any? = null
     @Volatile internal var deletedMetaKey: Any? = null
+    @Volatile internal var viewOnceMetaKey: Any? = null
     @Volatile internal var immutableListCopyOf: Method? = null
 
     // Payload fields discovered structurally by type (no hardcoded field names)
@@ -487,6 +488,7 @@ object MessengerAntiRecall {
         resolveIdGetters(lp, modulePath)
         resolveTimestampGetter(lp, modulePath)
         resolvePoisonMetadataKeys(lp, modulePath, isUnsentMethods?.firstOrNull()?.name)
+        resolveViewOnceMetadataKey(lp, modulePath)
         resolveDeletedFlagGetters(lp, modulePath, isUnsentMethods?.firstOrNull()?.name)
 
         // 3) Resolve ThreadView message models & structural payload fields

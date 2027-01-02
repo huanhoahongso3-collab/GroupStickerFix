@@ -990,10 +990,14 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
         var isDoc = false
         var docMime: String? = null
         var docFileName: String? = null
+        var docFileSize = 0L
         var skipNonPhoto = false
 
         for (col in 0 until colLimit) {
             val lv = readColLong(aRow, col)
+            if (lv != null && lv in 65L..99_999_999L && lv > docFileSize) {
+                docFileSize = lv
+            }
             if (lv != null && lv in 100_000_000L..9_999_999_999L) {
                 if (rowPks.add(lv) && diagTokens.size < 16) {
                     diagTokens.add("c$col:pk(len=${lv.toString().length})")
@@ -1380,7 +1384,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                 if (dObj != null) {
                     val dItem = unmarshalParcelableBase64(dObj.optString("item"), DOC_CLS, cl)
                     if (dItem != null) {
-                        rewriteDocTemplateFields(dItem, resolvedUri, fName, fMime, 0L)
+                        rewriteDocTemplateFields(dItem, resolvedUri, fName, fMime, docFileSize)
                         val b64 = (dItem as? Parcelable)?.let { marshalParcelableBase64(it) }
                         if (b64 != null) {
                             val dJson = JSONObject().apply {
@@ -1394,7 +1398,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                             archiveSnapshotAsync(ctx, MemorySnapshot(dJson, emptyList(), listOf(resolvedUri)), keys)
                             XposedBridge.log(
                                 "$TAG: [msgr-ar] cold-start archived DOC k=$primaryKey open=${!resolvedUri.startsWith("msys://")} " +
-                                    "ext=${fName.substringAfterLast('.', "").take(8)} mime=$fMime"
+                                    "ext=${fName.substringAfterLast('.', "").take(8)} mime=$fMime size=$docFileSize"
                             )
                             return true
                         }
