@@ -451,3 +451,8 @@ Logs alone do not prove Fresco rendered the JPEG (e.g., E2EE spinner/blurhash ov
 adb -s 127.0.0.1:5555 exec-out screencap -p > check.png
 ```
 Confirm both foreground and background send+recall cases render crisp images with red recalled borders—and test a 2+ photo burst recalled quickly to verify parallel mirroring, `tam-retry`, and `content_type=1` selection.
+
+### 6. `v3.0.0` Reliability Updates
+- **E2EE pump seed shadowing fix (`ArBackgroundPump.kt`):** `pumpThread()` now resolves persisted disk cold-start templates (`buildColdStartTemplateArgs`) **before** falling back to an opposite-type in-memory `threadSourceTemplateArgs`, borrowing the live executor when available so an existing E2EE seed is never shadowed by an Open config (`threadType=2` / `flags=0` vs E2EE `threadType=15` / `flags=4096`).
+- **12-slot Template Seed Status IPC (`ArColdStart.kt`, `HookEntry.kt`, `Prefs.kt`, `PrefsProvider.kt`, `SettingsActivity.kt`):** Messenger reports all 12 cold-start template slots (`pump`, `photo`, `video`, `doc`, `sticker`, `gif` × `e2ee`/`open`) via `ContentProvider.call(..., METHOD_REPORT_SEEDS)` on startup, first `Activity.onResume` if not yet reported, template write, and on-demand `ACTION_QUERY_SEEDS` broadcast (retries automatically on transient IPC errors — works on both root LSPosed and non-root LSPatch Local mode).
+- **Repeated `photo-wait timeout` stall fix (`ArPhotoHelper.kt`):** Unmirrored recalled E2EE `.tam-attachment/` photos that time out are recorded in `photoWaitTimedOutKeys` so they only wait once per session (`1.5s` cap / `3s` 15s-window budget) and automatically clear if a mirrored file resolves later.

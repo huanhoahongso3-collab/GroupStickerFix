@@ -24,10 +24,13 @@ A step-by-step guide to installing **Group Sticker Fix** and using every patch a
 3. Install the patched APK and open it.
 4. Module preferences and the bottom **Force stop** button work automatically on non-root LSPatch Local mode via `PrefsProvider` (`ContentProvider` IPC), live `ACTION_SYNC_PREFS` / `ACTION_FORCE_STOP` broadcasts, and a local cold-start cache inside each target app.
 
-### Module Settings UI
-- Open **Group Sticker Fix** from your launcher (or from LSPosed's module settings button).
-- Use the **Theme** chip (`System` / `Light` / `Dark`) and **Language** chip (`System` / `English` / `Tiếng Việt`) at the top. All UI and hooked-app overlays, dialogs, toasts, and notifications are localized in pure Kotlin (`Strings.kt`), working identically on both **root LSPosed** and **non-root LSPatch**.
-- Each toggle is independent and saved immediately.
+### Module Settings UI (`v3.0.0`)
+- Open **Group Sticker Fix** from your launcher (or from LSPosed's module settings button). It features a 3-tab **Material 3 Expressive** interface (**Tweaks / Updates / About**) with real installed target app icons (and vector fallback) and a soft **light pink** fallback palette on Android 11-.
+- Use the top-bar **Palette** button on **Tweaks** (or **About → Appearance**) to switch **Theme** (`System` / `Light` / `Dark`) and **Language** (`System` / `English` / `Tiếng Việt`). All UI and hooked-app overlays, dialogs, toasts, and notifications are localized in pure Kotlin (`Strings.kt`), working identically on both **root LSPosed** and **non-root LSPatch Local mode**.
+- Each toggle is independent and saved immediately. When **Messenger: keep recalled messages** is ON, an expandable **Template seed status** panel shows live status for all `12` cold-start template slots (**E2EE** & **Open/Group**), synced automatically via `PrefsProvider` IPC.
+- Tap the bottom **Force stop** button to stop any installed hooked app (or **Force stop all**) via hook IPC — works on both root LSPosed and non-root LSPatch Local mode.
+- Open the **Updates** tab to check for updates (rate-limit-free GitHub Atom feed), switch between **Release** and **Beta** channels, view full-screen changelogs, and install newer builds (downgrades between Beta and Release are strictly blocked).
+- In **Messenger** and **Instagram** Instants, overlay buttons (Download, Upload, Vault) sit cleanly at **lower-middle left** (`136dp` / `194dp`), and the Vault uses a **pure black** background with **A→Z** person filtering.
 
 ---
 

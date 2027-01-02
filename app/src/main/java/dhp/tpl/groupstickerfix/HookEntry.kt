@@ -135,7 +135,11 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                 "onResume",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        HookPrefs.maybeRefreshFromProviderAsync(param.thisObject as? Activity)
+                        val act = param.thisObject as? Activity
+                        HookPrefs.maybeRefreshFromProviderAsync(act)
+                        if (pkg == MessengerHook.TARGET && !MessengerAntiRecall.hasReportedSeeds()) {
+                            MessengerAntiRecall.reportSeedStatusAsync(act)
+                        }
                         if (HookPrefs.long("kill_at_$pkg", 0L) > procStartMs) {
                             XposedBridge.log("${Resolver.TAG}: force-stopping $pkg via HookPrefs kill signal")
                             Process.killProcess(Process.myPid())
