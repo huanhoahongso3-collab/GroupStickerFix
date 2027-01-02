@@ -191,8 +191,8 @@ object Strings {
         )
         Prefs.MESSENGER_ANTI_RECALL -> pick(
             vi,
-            "(OFF by default) Disable recalled/unsent message hiding so unsent texts, photos, videos, voice notes, files, stickers, emojis, and links stay visible in Open & E2EE chats. Open 1 chat once after enabling to generate cold-start templates (auto-updates with Messenger).",
-            "(Mặc định tắt) Tắt ẩn tin nhắn đã thu hồi để vẫn xem được văn bản, ảnh, video, ghi âm, tệp, nhãn dán, emoji và liên kết trong đoạn chat thường & E2EE. Mở 1 đoạn chat 1 lần sau khi bật để tạo mẫu dữ liệu (tự cập nhật khi Messenger cập nhật).",
+            "(OFF by default) Disable recalled/unsent message hiding so unsent texts, photos, videos, voice notes, files, stickers, emojis, and links stay visible in Open & E2EE chats. Open 1 chat once after enabling to generate cold-start templates (works with your own or others' messages; auto-updates with Messenger).",
+            "(Mặc định tắt) Tắt ẩn tin nhắn đã thu hồi để vẫn xem được văn bản, ảnh, video, ghi âm, tệp, nhãn dán, emoji và liên kết trong đoạn chat thường & E2EE. Mở 1 đoạn chat 1 lần sau khi bật để tạo mẫu dữ liệu (dùng được cả tin nhắn của bạn hoặc người khác; tự cập nhật khi Messenger cập nhật).",
         )
         Prefs.MESSENGER_ANTI_RECALL_BORDER -> pick(
             vi,
@@ -570,8 +570,8 @@ object Strings {
     )
     fun antiRecallEnableDialogMessage(vi: Boolean) = pick(
         vi,
-        "After force-stopping and opening Messenger, open 1 chat once (and view a photo, video, file, sticker, or GIF you want saved) to generate the cold-start data template.\n\nTemplates auto-update whenever Messenger updates and periodically renew (every 30 min for background pump, 6 hours for media). Text and voice notes need no template.",
-        "Sau khi buộc dừng và mở lại Messenger, hãy mở 1 đoạn chat 1 lần (và xem thử ảnh, video, tệp, nhãn dán hoặc GIF bạn muốn lưu) để tạo mẫu dữ liệu khởi động nguội.\n\nMẫu dữ liệu sẽ tự động cập nhật khi Messenger cập nhật và tự làm mới định kỳ (mỗi 30 phút cho tải ngầm, 6 giờ cho media). Văn bản và ghi âm không cần mẫu.",
+        "After force-stopping and opening Messenger, open 1 chat once (and view/send a photo, video, file, sticker, or GIF you want saved) to generate the cold-start data template. Both your own and other people's messages seed the templates.\n\nTemplates auto-update whenever Messenger updates and periodically renew (every 30 min for background pump, 6 hours for media). Text and voice notes need no template.",
+        "Sau khi buộc dừng và mở lại Messenger, hãy mở 1 đoạn chat 1 lần (và xem/gửi thử ảnh, video, tệp, nhãn dán hoặc GIF bạn muốn lưu) để tạo mẫu dữ liệu khởi động nguội. Cả tin nhắn của bạn lẫn người khác đều tạo được mẫu.\n\nMẫu dữ liệu sẽ tự động cập nhật khi Messenger cập nhật và tự làm mới định kỳ (mỗi 30 phút cho tải ngầm, 6 giờ cho media). Văn bản và ghi âm không cần mẫu.",
     )
     fun gotIt(vi: Boolean) = pick(vi, "Got it", "Đã hiểu")
     fun antiRecallColdStartToast(vi: Boolean) = pick(
