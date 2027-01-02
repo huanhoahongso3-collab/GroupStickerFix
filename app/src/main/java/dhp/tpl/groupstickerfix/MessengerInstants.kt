@@ -2139,8 +2139,8 @@ object MessengerInstants {
             }
         }
 
-        val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.START).apply {
-            topMargin = px(140)
+        val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.START).apply {
+            bottomMargin = px(136)
             marginStart = px(14)
         }
         root.addView(btn, lp)
@@ -2172,8 +2172,8 @@ object MessengerInstants {
         }
 
         val hasPrimary = nextToDownload || root.findViewWithTag<View>(UPLOAD_BTN_TAG) != null
-        val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.START).apply {
-            topMargin = px(if (hasPrimary) 198 else 140)
+        val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.START).apply {
+            bottomMargin = px(if (hasPrimary) 194 else 136)
             marginStart = px(14)
         }
         root.addView(btn, lp)
@@ -2291,8 +2291,8 @@ object MessengerInstants {
             }
         }
 
-        val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.START).apply {
-            topMargin = px(140)
+        val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.START).apply {
+            bottomMargin = px(136)
             marginStart = px(14)
         }
         root.addView(btn, lp)
