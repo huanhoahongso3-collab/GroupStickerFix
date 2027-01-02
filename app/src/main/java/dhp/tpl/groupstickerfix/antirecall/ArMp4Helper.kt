@@ -417,7 +417,7 @@ internal fun MessengerAntiRecall.clampPartialMp4(rawFile: File, playFile: File):
     if (clampedMvhdDur <= 0L) return false
     if (mvhdVer == 0) writeU32Be(moov, mvhdDp + 16, clampedMvhdDur) else writeU64Be(moov, mvhdDp + 24, clampedMvhdDur)
 
-    val tmp = File(playFile.parentFile, "${playFile.name}.tmp")
+    val tmp = File(playFile.parentFile, "${playFile.name}.tmp-${Thread.currentThread().id}")
     return runCatching {
         val buf = ByteArray(64 * 1024)
         rawFile.inputStream().use { ins ->
@@ -483,93 +483,96 @@ internal fun MessengerAntiRecall.latestExoChunkAgeMs(ctx: Context, uriStr: Strin
 
 internal fun MessengerAntiRecall.tryAssembleExoVideoToVault(ctx: Context, mediaDir: File, uriStr: String): Pair<String, Boolean>? {
     val dir = findExoChunkDir(ctx, uriStr) ?: return null
-    // Deduplicate chunks sharing the same start offset, preferring the largest non-empty file.
-    val byOffset = java.util.TreeMap<Long, File>()
-    for (f in dir.listFiles { c -> c.isFile && c.name.endsWith(".v3.exo") && c.length() > 0L } ?: return null) {
-        val startOff = f.name.split('.').getOrNull(1)?.toLongOrNull() ?: continue
-        val prev = byOffset[startOff]
-        if (prev == null || f.length() > prev.length()) byOffset[startOff] = f
-    }
-    if (byOffset.isEmpty() || byOffset.firstKey() != 0L) return null
-
-    val contiguous = ArrayList<File>()
-    var cursor = 0L
-    for ((startOff, file) in byOffset) {
-        if (startOff > cursor) break
-        if (startOff == cursor) {
-            val len = file.length()
-            if (cursor + len > MAX_SINGLE_MEDIA_BYTES) break
-            contiguous.add(file)
-            cursor += len
-        }
-    }
-    if (contiguous.isEmpty() || cursor <= 0L) return null
-
     val baseHash = hashKey(uriStr).take(24)
-    val rawName = "${baseHash}_video.mp4"
-    val playName = "${baseHash}_play.mp4"
-    val rawDst = File(mediaDir, rawName)
-    val playDst = File(mediaDir, playName)
-    val dirSig = "${dir.lastModified()}:$cursor:${contiguous.size}"
-    if (rawDst.isFile && rawDst.length() >= cursor && exoDirLastSig[uriStr] == dirSig) {
-        val expected = parseMp4ExpectedEnd(rawDst)
-        val complete = expected != null && rawDst.length() >= expected
-        if (complete) return rawName to true
-        if (playDst.isFile && playDst.length() == rawDst.length()) return playName to false
-        return rawName to false
-    }
-
-    if (!rawDst.isFile || rawDst.length() < cursor) {
-        if (cursor < 128_000L) {
-            // Still check small complete videos (< 128 KB) by assembling once
-            val firstSz = contiguous[0].length()
-            if (firstSz < 32L) return null
+    val lock = exoAssemblyLocks.computeIfAbsent(baseHash) { Any() }
+    synchronized(lock) {
+        // Deduplicate chunks sharing the same start offset, preferring the largest non-empty file.
+        val byOffset = java.util.TreeMap<Long, File>()
+        for (f in dir.listFiles { c -> c.isFile && c.name.endsWith(".v3.exo") && c.length() > 0L } ?: return null) {
+            val startOff = f.name.split('.').getOrNull(1)?.toLongOrNull() ?: continue
+            val prev = byOffset[startOff]
+            if (prev == null || f.length() > prev.length()) byOffset[startOff] = f
         }
-        val assembled = runCatching {
-            mediaDir.mkdirs()
-            val tmp = File(mediaDir, "$rawName.tmp")
-            val buf = ByteArray(64 * 1024)
-            tmp.outputStream().use { out ->
-                for (cf in contiguous) {
-                    cf.inputStream().use { ins ->
-                        while (true) {
-                            val n = ins.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
+        if (byOffset.isEmpty() || byOffset.firstKey() != 0L) return null
+
+        val contiguous = ArrayList<File>()
+        var cursor = 0L
+        for ((startOff, file) in byOffset) {
+            if (startOff > cursor) break
+            if (startOff == cursor) {
+                val len = file.length()
+                if (cursor + len > MAX_SINGLE_MEDIA_BYTES) break
+                contiguous.add(file)
+                cursor += len
+            }
+        }
+        if (contiguous.isEmpty() || cursor <= 0L) return null
+
+        val rawName = "${baseHash}_video.mp4"
+        val playName = "${baseHash}_play.mp4"
+        val rawDst = File(mediaDir, rawName)
+        val playDst = File(mediaDir, playName)
+        val dirSig = "${dir.lastModified()}:$cursor:${contiguous.size}"
+        if (rawDst.isFile && rawDst.length() >= cursor && exoDirLastSig[uriStr] == dirSig) {
+            val expected = parseMp4ExpectedEnd(rawDst)
+            val complete = expected != null && rawDst.length() >= expected
+            if (complete) return rawName to true
+            if (playDst.isFile && playDst.length() == rawDst.length()) return playName to false
+            return rawName to false
+        }
+
+        if (!rawDst.isFile || rawDst.length() < cursor) {
+            if (cursor < 128_000L) {
+                // Still check small complete videos (< 128 KB) by assembling once
+                val firstSz = contiguous[0].length()
+                if (firstSz < 32L) return null
+            }
+            val assembled = runCatching {
+                mediaDir.mkdirs()
+                val tmp = File(mediaDir, "$rawName.tmp-${Thread.currentThread().id}")
+                val buf = ByteArray(64 * 1024)
+                tmp.outputStream().use { out ->
+                    for (cf in contiguous) {
+                        cf.inputStream().use { ins ->
+                            while (true) {
+                                val n = ins.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
                         }
                     }
                 }
-            }
-            if (!tmp.renameTo(rawDst)) {
-                tmp.copyTo(rawDst, overwrite = true)
-                tmp.delete()
-            }
-            true
-        }.getOrDefault(false)
-        if (!assembled) return null
-    }
+                if (!tmp.renameTo(rawDst)) {
+                    tmp.copyTo(rawDst, overwrite = true)
+                    tmp.delete()
+                }
+                true
+            }.getOrDefault(false)
+            if (!assembled) return null
+        }
 
-    exoDirLastSig[uriStr] = dirSig
-    val expectedEnd = parseMp4ExpectedEnd(rawDst)
-    val isComplete = expectedEnd != null && rawDst.length() >= expectedEnd
-    if (!isComplete && rawDst.length() < 128_000L) {
-        return null
-    }
-    if (isComplete) {
-        if (playDst.isFile) runCatching { playDst.delete() }
-        return rawName to true
-    }
-    // Build a clean, seekable clamped playback copy while keeping rawDst untouched for upgrades.
-    if (playDst.isFile && playDst.length() == rawDst.length()) {
-        return playName to false
-    }
-    return if (clampPartialMp4(rawDst, playDst)) {
-        XposedBridge.log(
-            "$TAG: [msgr-ar] exo-video clamped bytes=${rawDst.length()} expected=$expectedEnd durMs=${parseMp4DurationMs(playDst)}"
-        )
-        playName to false
-    } else {
-        rawName to false
+        exoDirLastSig[uriStr] = dirSig
+        val expectedEnd = parseMp4ExpectedEnd(rawDst)
+        val isComplete = expectedEnd != null && rawDst.length() >= expectedEnd
+        if (!isComplete && rawDst.length() < 128_000L) {
+            return null
+        }
+        if (isComplete) {
+            if (playDst.isFile) runCatching { playDst.delete() }
+            return rawName to true
+        }
+        // Build a clean, seekable clamped playback copy while keeping rawDst untouched for upgrades.
+        if (playDst.isFile && playDst.length() == rawDst.length()) {
+            return playName to false
+        }
+        return if (clampPartialMp4(rawDst, playDst)) {
+            XposedBridge.log(
+                "$TAG: [msgr-ar] exo-video clamped bytes=${rawDst.length()} expected=$expectedEnd durMs=${parseMp4DurationMs(playDst)}"
+            )
+            playName to false
+        } else {
+            rawName to false
+        }
     }
 }
 

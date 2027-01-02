@@ -292,7 +292,32 @@ object MessengerAntiRecall {
     internal val photoDumpedRecalled = AtomicBoolean(false)
     internal val photoDumpedLive = AtomicBoolean(false)
     internal val exoDirLastSig = ConcurrentHashMap<String, String>()
+    internal val exoAssemblyLocks = ConcurrentHashMap<String, Any>()
     internal val activeExoRefreshKeys = ConcurrentHashMap.newKeySet<String>()
+    internal val e2eeDlExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gsf-e2ee-dl").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+    }
+    internal val inE2eeFullDl = object : ThreadLocal<Boolean>() {
+        override fun initialValue(): Boolean = false
+    }
+    internal val e2eeOpenLoggedOnce = AtomicBoolean(false)
+    internal val e2eeFullDlInFlight = ConcurrentHashMap.newKeySet<String>()
+    internal val e2eeFullDlDone = ConcurrentHashMap.newKeySet<String>()
+    internal val e2eeFullDlFailed = ConcurrentHashMap.newKeySet<String>()
+    internal val e2eeSampleUriByUuid = ConcurrentHashMap<String, Uri>()
+    internal val e2eeCanonicalMsysUriByUuid = ConcurrentHashMap<String, String>()
+    internal val e2eeUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
+    @Volatile internal var e2eeDsCtor: Constructor<*>? = null
+    @Volatile internal var e2eeDsOpenMethod: Method? = null
+    @Volatile internal var e2eeDsReadMethod: Method? = null
+    @Volatile internal var e2eeDsCloseMethod: Method? = null
+    @Volatile internal var e2eeDsTemplateArgs: Array<Any?>? = null
+    @Volatile internal var e2eeDataSpecUriField: Field? = null
+    @Volatile internal var e2eeDataSpecKeyPosLenCtor: Constructor<*>? = null
+    @Volatile internal var e2eeDataSpecUriCtor: Constructor<*>? = null
     internal val photoUpgradeLastCheckMs = ConcurrentHashMap<String, Long>()
     internal val photoPromotedMinScore = ConcurrentHashMap<String, Int>()
 
@@ -478,6 +503,9 @@ object MessengerAntiRecall {
 
         // 5b) Resolve and hook MailboxThreadDataSource for headless background archiving
         installThreadSourcePumpHooks(lp, modulePath, cl)
+
+        // 5c) Resolve and hook E2EEStreamingDataSourceInternal for proactive full video download
+        installE2eeVideoDlHooks(lp, modulePath, cl)
 
         // 6) Resolve and hook native Litho border overlay around recalled messages & media
         installBorderHooks(lp, modulePath, cl)

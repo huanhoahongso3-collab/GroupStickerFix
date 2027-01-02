@@ -178,6 +178,15 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
     // screen-off Doze finishes downloading full-res att.* over prev.*), https/http -> HTTP pool.
     for (uriStr in record.downloadUris) {
         if (uriStr.startsWith("msys://")) {
+            if (recType == TYPE_VIDEO && uriStr.contains(".tam-attachment/")) {
+                extractTamVideoUuid(uriStr)?.let { uuid ->
+                    e2eeCanonicalMsysUriByUuid.putIfAbsent(uuid, uriStr)
+                    if (keys.isNotEmpty()) {
+                        if (e2eeUriToCacheKeys.size > 512) e2eeUriToCacheKeys.clear()
+                        e2eeUriToCacheKeys.getOrPut(uuid) { ConcurrentHashMap.newKeySet() }.addAll(keys)
+                    }
+                }
+            }
             val retryKey = "${keys.firstOrNull() ?: ""}|$uriStr"
             if (!activeTamRetries.add(retryKey)) {
                 onItemDone()
@@ -272,18 +281,27 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                                     scheduleMediaFlush()
                                 }
                                 if (changed || isComplete) {
-                                    // Drop stale pre-MP4 / partial video from RAM cache across ALL message keys
-                                    evictLiveCache(keys)
-                                    videoUriToCacheKeys.remove(uriStr)?.let { linked ->
-                                        evictLiveCache(linked.toList())
+                                    val ageMs = latestExoChunkAgeMs(ctx, uriStr)
+                                    val shouldEvict = isComplete || prevLen == 0L || ageMs == null || ageMs >= 20_000L
+                                    if (shouldEvict) {
+                                        evictLiveCache(keys)
+                                        videoUriToCacheKeys.remove(uriStr)?.let { linked ->
+                                            evictLiveCache(linked.toList())
+                                        }
                                     }
                                 }
                                 if (isComplete) {
                                     gotFull = true
+                                    extractTamVideoUuid(uriStr)?.let { e2eeFullDlDone.add(it) }
+                                    updateVaultVideoRecordMedia(ctx, uriStr, mirroredName, keys)
                                     XposedBridge.log(
                                         "$TAG: [msgr-ar] exo-video ok k=${keys.firstOrNull()} try=$attemptIdx bytes=$newLen full=true"
                                     )
+                                } else {
+                                    scheduleE2eeFullDownload(ctx, uriStr, delayMs = 4_000L)
                                 }
+                            } else {
+                                scheduleE2eeFullDownload(ctx, uriStr, delayMs = 4_000L)
                             }
                         }
                     } catch (_: Throwable) {
@@ -1102,26 +1120,7 @@ internal fun MessengerAntiRecall.rebuildVideoMessage(
                 }
                 updated[k] = f.absolutePath
                 if (isComplete && (prevWasPlay || prevLen == 0L) && cacheKeys.isNotEmpty()) {
-                    val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
-                    recordIoExecutor.execute {
-                        for (ck in cacheKeys) {
-                            runCatching {
-                                val rf = File(recDir, "${hashKey(ck)}.json")
-                                if (!rf.isFile) return@runCatching
-                                val doc = JSONObject(rf.readText(Charsets.UTF_8))
-                                val m = doc.optJSONObject("media") ?: JSONObject().also { doc.put("media", it) }
-                                if (m.optString(k) != name) {
-                                    m.put(k, name)
-                                    val tmp = File(recDir, "${rf.name}.tmp")
-                                    tmp.writeText(doc.toString(), Charsets.UTF_8)
-                                    if (!tmp.renameTo(rf)) {
-                                        tmp.copyTo(rf, overwrite = true)
-                                        tmp.delete()
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    updateVaultVideoRecordMedia(ctx, k, name, cacheKeys)
                 }
                 if (f.length() > prevLen || (isComplete && prevWasPlay)) {
                     XposedBridge.log("$TAG: [msgr-ar] exo-video refresh name=$name bytes=${f.length()} prev=$prevLen full=$isComplete")
@@ -1149,6 +1148,35 @@ internal fun MessengerAntiRecall.rebuildVideoMessage(
         bField.set(builder, vid)
         buildM.invoke(builder)
     }.getOrNull()
+}
+
+internal fun MessengerAntiRecall.updateVaultVideoRecordMedia(
+    ctx: Context,
+    uriKey: String,
+    fileName: String,
+    cacheKeys: List<String>,
+) {
+    if (cacheKeys.isEmpty() || uriKey.isEmpty() || fileName.isEmpty()) return
+    val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+    recordIoExecutor.execute {
+        for (ck in cacheKeys) {
+            runCatching {
+                val rf = File(recDir, "${hashKey(ck)}.json")
+                if (!rf.isFile) return@runCatching
+                val doc = JSONObject(rf.readText(Charsets.UTF_8))
+                val m = doc.optJSONObject("media") ?: JSONObject().also { doc.put("media", it) }
+                if (m.optString(uriKey) != fileName) {
+                    m.put(uriKey, fileName)
+                    val tmp = File(recDir, "${rf.name}.tmp")
+                    tmp.writeText(doc.toString(), Charsets.UTF_8)
+                    if (!tmp.renameTo(rf)) {
+                        tmp.copyTo(rf, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+            }
+        }
+    }
 }
 
 internal fun MessengerAntiRecall.rebuildAudioMessage(
