@@ -565,13 +565,13 @@ object Strings {
     fun antiRecallTitle(vi: Boolean) = pick(vi, "Anti-Recall", "Chống thu hồi")
     fun antiRecallColdStartToast(vi: Boolean) = pick(
         vi,
-        "Anti-Recall active — open 1 chat once after fresh install",
-        "Chống thu hồi đã bật — mở 1 chat 1 lần sau khi cài mới",
+        "Anti-Recall: data template missing — open 1 chat once to generate it",
+        "Chống thu hồi: chưa có mẫu dữ liệu — mở 1 đoạn chat 1 lần để tạo",
     )
     fun antiRecallColdStartBody(vi: Boolean) = pick(
         vi,
-        "Open 1 chat once after fresh install",
-        "Mở 1 chat 1 lần sau khi cài mới",
+        "Data template missing. Open 1 chat (and view media/files) once to generate it; it auto-updates when Messenger updates.",
+        "Chưa có mẫu dữ liệu. Hãy mở 1 đoạn chat (và xem thử media/tệp) 1 lần để tạo; mẫu sẽ tự cập nhật khi Messenger cập nhật.",
     )
     fun recallAlertChannelName(vi: Boolean) = pick(
         vi,

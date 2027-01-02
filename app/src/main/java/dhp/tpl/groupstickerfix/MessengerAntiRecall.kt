@@ -571,9 +571,11 @@ object MessengerAntiRecall {
                                             @Suppress("DEPRECATION")
                                             android.app.Notification.Builder(ctx)
                                         }
+                                        val body = Strings.antiRecallColdStartBody(vi)
                                         b.setSmallIcon(ctx.applicationInfo.icon)
                                             .setContentTitle(Strings.antiRecallTitle(vi))
-                                            .setContentText(Strings.antiRecallColdStartBody(vi))
+                                            .setContentText(body)
+                                            .setStyle(android.app.Notification.BigTextStyle().bigText(body))
                                             .setAutoCancel(true)
                                         nm.notify(COLDSTART_TIP_TAG, 9910, b.build())
                                     }
