@@ -714,11 +714,16 @@ object MessengerAntiRecall {
                 val rawDeleted2 = senderId != 0L &&
                     runCatching { deletedBool2Method?.invoke(msgList, row) as? Boolean }.getOrNull() == true
                 val keyHit = keys.any { it in recalledKeys }
-                val wasRecalled = isTombstone || isE2eeUnsend || hasPoison || rawUnsent || rawDeleted1 || rawDeleted2 || keyHit
+                val hasRealRecallSignal = isE2eeUnsend || hasPoison || rawUnsent || rawDeleted1 || rawDeleted2
 
                 if (!isTombstone && !isE2eeUnsend) {
-                    // Normal message (or Open Chat recalled message rendered natively after isUnsent=false)
-                    if (!wasRecalled) {
+                    // Normal message (or Open Chat recalled message rendered natively after isUnsent=false).
+                    // If a transient 6sP placeholder falsely put these keys in recalledKeys earlier,
+                    // un-poison and archive normally when no recall signal is actually present.
+                    if (!hasRealRecallSignal && keyHit) {
+                        recalledKeys.removeAll(keys.toSet())
+                    }
+                    if (!hasRealRecallSignal) {
                         cacheLive(keys, msg)
                         if (photoModel?.msgCls?.isInstance(msg) == true && photoDumpedLive.compareAndSet(false, true)) {
                             runCatching {
@@ -735,6 +740,12 @@ object MessengerAntiRecall {
                             archiveMessageAsync(ctx, msg, keys, msgList, row)
                         }
                     } else {
+                        resolveAppContext()?.let { ctx ->
+                            val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+                            if (keys.none { File(recDir, "${hashKey(it)}.json").isFile }) {
+                                archiveMessageAsync(ctx, msg, keys, msgList, row)
+                            }
+                        }
                         restoreMirroredMediaIfNeeded(keys)
                         val finalMsg = prepareRecalledMessage(msg, forceClone = true, keys = keys)
                         param.result = finalMsg
@@ -748,7 +759,9 @@ object MessengerAntiRecall {
                 }
 
                 // Case B: Tombstone or E2EE-wiped row -> restore from live RAM cache, then Disk Vault, then notif fallback
-                recalledKeys.addAll(keys)
+                if (hasRealRecallSignal) {
+                    recalledKeys.addAll(keys)
+                }
                 val cached = keys.firstNotNullOfOrNull { liveCache[it]?.takeIf({ isUsableMessageForCache(it) }) }
                 if (cached != null) {
                     restoreMirroredMediaIfNeeded(keys)
@@ -815,6 +828,7 @@ object MessengerAntiRecall {
                         }
                         param.result = finalMsg
                         markRecalled(keys, finalMsg, markInstance = true)
+                        recalledKeys.addAll(keys)
                         val pendInfo = when {
                             pendingVid -> " pendingMp4=true"
                             !photoReady -> " pendingPhoto=true"
