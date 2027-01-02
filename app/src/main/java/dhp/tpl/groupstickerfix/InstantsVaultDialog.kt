@@ -104,7 +104,7 @@ object InstantsVaultDialog {
         val appCtx = ctx.applicationContext
         val vaultBaseDir = InstantsVault.vaultDir(appCtx)
         val vi = Strings.isVietnamese(ctx)
-        val dark = M3Ui.isDark(ctx)
+        val dark = true
         val pal = M3Ui.palette(ctx, dark)
         fun px(v: Int) = M3Ui.px(ctx, v)
 
@@ -116,11 +116,11 @@ object InstantsVaultDialog {
         val selectedIds = LinkedHashSet<String>()
 
         val frameRoot = FrameLayout(ctx).apply {
-            setBackgroundColor(pal.surface)
+            setBackgroundColor(Color.BLACK)
         }
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.surface)
+            setBackgroundColor(Color.BLACK)
         }
 
         // Expressive Top App Bar
@@ -128,7 +128,7 @@ object InstantsVaultDialog {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(px(16), px(16), px(14), px(10))
-            setBackgroundColor(pal.surface)
+            setBackgroundColor(Color.BLACK)
         }
 
         val titleCol = LinearLayout(ctx).apply {
@@ -183,7 +183,7 @@ object InstantsVaultDialog {
         val emptyState = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(pal.surface)
+            setBackgroundColor(Color.BLACK)
             setPadding(px(24), px(48), px(24), px(48))
             addView(emptyIconBadge, LinearLayout.LayoutParams(px(72), px(72)))
             addView(emptyTv)
@@ -337,6 +337,7 @@ object InstantsVaultDialog {
                         applyFilter(null)
                         Toast.makeText(ctx, Strings.vaultCleared(vi), Toast.LENGTH_SHORT).show()
                     },
+                    dark = true,
                 )
             }
             val sender = selectedSender
@@ -371,11 +372,13 @@ object InstantsVaultDialog {
                                     applyFilter(null)
                                     Toast.makeText(ctx, Strings.vaultDeletedCount(vi, personCount), Toast.LENGTH_SHORT).show()
                                 },
+                                dark = true,
                             )
                         } else {
                             doClearAll()
                         }
                     },
+                    dark = true,
                 )
             }
         }
@@ -405,7 +408,7 @@ object InstantsVaultDialog {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(px(16), px(4), px(16), px(12))
-            setBackgroundColor(pal.surface)
+            setBackgroundColor(Color.BLACK)
         }
         filterBtn = M3Ui.createTonalChip(
             ctx = ctx,
@@ -463,6 +466,7 @@ object InstantsVaultDialog {
                 items = items,
                 selectedIndex = checkedIdx,
                 onSelect = { which -> applyFilter(values[which]) },
+                dark = true,
             )
         }
         exportFilteredBtn = M3Ui.createTonalChip(
@@ -487,6 +491,7 @@ object InstantsVaultDialog {
                     Toast.makeText(ctx, Strings.vaultExporting(vi, entries.size), Toast.LENGTH_SHORT).show()
                     InstantsVault.exportAllToGallery(ctx.applicationContext, entries)
                 },
+                dark = true,
             )
         }.also { it.view.visibility = View.GONE }
         exportAllBtn = M3Ui.createTonalChip(
@@ -510,6 +515,7 @@ object InstantsVaultDialog {
                     Toast.makeText(ctx, Strings.vaultExporting(vi, allEntries.size), Toast.LENGTH_SHORT).show()
                     InstantsVault.exportAllToGallery(ctx.applicationContext, allEntries)
                 },
+                dark = true,
             )
         }
         selectBtn = M3Ui.createTonalChip(
@@ -557,6 +563,7 @@ object InstantsVaultDialog {
                     Toast.makeText(ctx, Strings.vaultCreatingBackup(vi), Toast.LENGTH_SHORT).show()
                     InstantsVault.exportBackupZip(ctx.applicationContext, target)
                 },
+                dark = true,
             )
         }
         val restoreZipBtn = M3Ui.createTonalChip(
@@ -602,7 +609,7 @@ object InstantsVaultDialog {
         actionBar.addView(restoreZipBtn.view)
         actionScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
-            setBackgroundColor(pal.surface)
+            setBackgroundColor(Color.BLACK)
             addView(actionBar)
         }
         root.addView(actionScroll)
@@ -794,7 +801,7 @@ object InstantsVaultDialog {
             horizontalSpacing = gridSpacing
             verticalSpacing = gridSpacing
             setPadding(gridSpacing, gridSpacing, gridSpacing, px(24))
-            setBackgroundColor(pal.surface)
+            setBackgroundColor(Color.BLACK)
             clipToPadding = false
             this.adapter = adapter
             setOnItemClickListener { _, _, pos, _ ->
@@ -952,7 +959,7 @@ object InstantsVaultDialog {
         }
         dialog.show()
         frameRoot.requestApplyInsets()
-        M3Ui.applySystemBars(dialog.window, pal.surface, dark)
+        M3Ui.applySystemBars(dialog.window, Color.BLACK, dark = true)
     }
 
     private fun showFullScreen(
@@ -1105,6 +1112,7 @@ object InstantsVaultDialog {
                     }
                     Toast.makeText(ctx, Strings.vaultDeletedOne(vi), Toast.LENGTH_SHORT).show()
                 },
+                dark = true,
             )
         }
 
