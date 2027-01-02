@@ -856,6 +856,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
     val cl = msgList.javaClass.classLoader ?: return false
     val primaryKey = keys.first()
     val msgRs = findCqlResultSet(msgList)
+    var attWrapObj: Any? = null
     val attRs: Any = run {
         val fromWrap = if (wrapEarly != null) {
             val w = runCatching { wrapEarly.invoke(null, msgList, row) }
@@ -865,6 +866,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                     }
                 }
                 .getOrNull()
+            attWrapObj = w
             if (w != null) findCqlResultSet(w) ?: w else null
         } else null
         if (fromWrap != null) {
@@ -1208,12 +1210,14 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                         resetStaleVideoDuration(vItem, 0L)
                         val b64 = (vItem as? Parcelable)?.let { marshalParcelableBase64(it) }
                         if (b64 != null) {
+                            val voMeta = extractColdStartViewOnceMeta(attWrapObj, msgList, row, isE2ee = true)
                             val vJson = JSONObject().apply {
                                 put("ver", appVersionCode)
                                 put("ts", System.currentTimeMillis())
                                 put("type", TYPE_VIDEO)
                                 put("item", b64)
                                 put("summary", Strings.summaryVideo(Strings.isVietnamese(resolveAppContext())))
+                                if (voMeta != null) put("voMeta", voMeta)
                             }
                             // Mirror thumbnail + assemble full .mp4 from ExoPlayer .v3.exo cache (capped at 50 MB).
                             val dlUris = LinkedHashSet<String>()
@@ -1223,7 +1227,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                             XposedBridge.log(
                                 "$TAG: [msgr-ar] cold-start archived VIDEO k=$primaryKey eq8=$hasAttach pk=$pk " +
                                     "video=${videoUuid.take(8)} thumb=${thumbUuid.take(8)} matched=${segVideo != null || matchedOne != null} " +
-                                    "all=${uList.map { it.take(8) }} localSave=true"
+                                    "all=${uList.map { it.take(8) }} localSave=true vo=${voMeta != null}"
                             )
                             return true
                         }
@@ -1270,12 +1274,14 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                         resetStaleVideoDuration(vItem, 0L)
                         val b64 = (vItem as? Parcelable)?.let { marshalParcelableBase64(it) }
                         if (b64 != null) {
+                            val voMeta = extractColdStartViewOnceMeta(attWrapObj, msgList, row, isE2ee = false)
                             val vJson = JSONObject().apply {
                                 put("ver", appVersionCode)
                                 put("ts", System.currentTimeMillis())
                                 put("type", TYPE_VIDEO)
                                 put("item", b64)
                                 put("summary", Strings.summaryVideo(Strings.isVietnamese(resolveAppContext())))
+                                if (voMeta != null) put("voMeta", voMeta)
                             }
                             // Save open-chat video (.mp4, up to MAX_SINGLE_MEDIA_BYTES) and real thumbnail locally.
                             val dlUris = ArrayList<String>(2)
@@ -1292,7 +1298,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                                     "cTypeCol=${if (learnedAttachTypeCol >= 0) readColInt(aRow, learnedAttachTypeCol) else -1} " +
                                     "mime=$mime hasT59=${rowHttpUrls.any { it.contains("/v/t59.2708-21/") }} " +
                                     "exts=${rowHttpUrls.map { it.substringBefore('?').substringAfterLast('.').take(6) }} " +
-                                    "dlCount=${dlUris.size} localSave=true"
+                                    "dlCount=${dlUris.size} localSave=true vo=${voMeta != null}"
                             )
                             return true
                         }
@@ -1577,16 +1583,23 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
     }
 
     val isAllGif = archivedAsGif && itemsArr.length() == 1
+    val voMeta = extractColdStartViewOnceMeta(
+        attWrapObj,
+        msgList,
+        row,
+        isE2ee = allUris.any { it.contains(".tam-attachment/") },
+    )
     val json = JSONObject().apply {
         put("ver", appVersionCode)
         put("ts", System.currentTimeMillis())
         put("type", TYPE_PHOTO)
         put("items", itemsArr)
         put("summary", if (isAllGif) Strings.summaryGif(Strings.isVietnamese(resolveAppContext())) else Strings.summaryPhoto(Strings.isVietnamese(resolveAppContext()), itemsArr.length()))
+        if (voMeta != null) put("voMeta", voMeta)
     }
     archiveSnapshotAsync(ctx, MemorySnapshot(json, emptyList(), allUris.toList()), keys)
     XposedBridge.log(
-        "$TAG: [msgr-ar] cold-start archived ${if (isAllGif) "GIF" else "PHOTO"} k=$primaryKey eq8=$hasAttach items=${itemsArr.length()} uris=${allUris.size}"
+        "$TAG: [msgr-ar] cold-start archived ${if (isAllGif) "GIF" else "PHOTO"} k=$primaryKey eq8=$hasAttach items=${itemsArr.length()} uris=${allUris.size} vo=${voMeta != null}"
     )
     return true
 }

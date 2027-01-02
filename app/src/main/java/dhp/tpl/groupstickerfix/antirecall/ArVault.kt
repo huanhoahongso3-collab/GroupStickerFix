@@ -1406,11 +1406,7 @@ internal fun MessengerAntiRecall.rebuildVideoMessage(
     }.getOrNull()
 }
 
-internal fun MessengerAntiRecall.extractViewOnceMetadataEntries(msg: Any): JSONObject? {
-    val key = viewOnceMetaKey ?: return null
-    val mapField = baseMsgMapField ?: return null
-    val raw = runCatching { mapField.get(msg) as? Map<*, *> }.getOrNull() ?: return null
-    val v = raw[key] ?: return null
+internal fun MessengerAntiRecall.serializeViewOnceMetadataValue(v: Any): JSONObject? {
     var enumCls: String? = null
     var enumName: String? = null
     var intVal: Int? = null
@@ -1442,6 +1438,34 @@ internal fun MessengerAntiRecall.extractViewOnceMetadataEntries(msg: Any): JSONO
     }
     XposedBridge.log("$TAG: [msgr-ar] captured View-Once metadata (cls=${v.javaClass.simpleName}, enum=$enumName, int=$intVal, bool=$boolVal)")
     return out
+}
+
+internal fun MessengerAntiRecall.extractViewOnceMetadataEntries(msg: Any): JSONObject? {
+    val key = viewOnceMetaKey ?: return null
+    val mapField = baseMsgMapField ?: return null
+    val raw = runCatching { mapField.get(msg) as? Map<*, *> }.getOrNull() ?: return null
+    val v = raw[key] ?: return null
+    return serializeViewOnceMetadataValue(v)
+}
+
+internal fun MessengerAntiRecall.extractColdStartViewOnceMeta(
+    attWrap: Any?,
+    msgList: Any,
+    row: Int,
+    isE2ee: Boolean,
+): JSONObject? {
+    val m = viewOnceMetaExtractorMethod ?: return null
+    val tk = lastThreadKeyById.entries.firstOrNull { (k, _) ->
+        if (isE2ee) k < E2EE_THREAD_ID_CUTOFF else k >= E2EE_THREAD_ID_CUTOFF
+    }?.value ?: lastThreadKeyById.values.firstOrNull() ?: return null
+    return runCatching {
+        val ctor = m.declaringClass.declaredConstructors.firstOrNull { c ->
+            c.parameterCount == 1 && c.parameterTypes[0].isAssignableFrom(tk.javaClass)
+        }?.apply { isAccessible = true } ?: return@runCatching null
+        val inst = ctor.newInstance(tk)
+        val res = m.invoke(inst, attWrap, msgList, null, null, null, null, null, row) ?: return@runCatching null
+        serializeViewOnceMetadataValue(res)
+    }.getOrNull()
 }
 
 internal fun MessengerAntiRecall.restoreViewOnceMetadataToBuilder(builder: Any, json: JSONObject, cl: ClassLoader) {

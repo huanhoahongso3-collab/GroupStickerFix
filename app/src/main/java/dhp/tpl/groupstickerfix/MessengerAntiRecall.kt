@@ -379,6 +379,7 @@ object MessengerAntiRecall {
     @Volatile internal var unsentMetaKey: Any? = null
     @Volatile internal var deletedMetaKey: Any? = null
     @Volatile internal var viewOnceMetaKey: Any? = null
+    @Volatile internal var viewOnceMetaExtractorMethod: Method? = null
     @Volatile internal var immutableListCopyOf: Method? = null
 
     // Payload fields discovered structurally by type (no hardcoded field names)

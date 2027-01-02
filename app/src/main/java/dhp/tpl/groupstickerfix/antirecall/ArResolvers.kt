@@ -936,6 +936,32 @@ internal fun MessengerAntiRecall.resolveViewOnceMetadataKey(
             if (viewOnceMetaKey == null) {
                 PatchMonitor.reportFailure("Messenger Anti-Recall (View-Once metadata)", Prefs.MESSENGER_ANTI_RECALL)
             }
+            val extMethods = Resolver.resolve(lp, modulePath, 1, "msgr_ar_vo_meta_extractor_v1") { bridge ->
+                val ctorMethod = bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .name("<init>")
+                            .paramTypes("com.facebook.messaging.model.threadkey.ThreadKey")
+                            .addUsingField(
+                                org.luckypray.dexkit.query.matchers.FieldMatcher.create()
+                                    .declaredClass(keyCls.name)
+                                    .type(keyCls.name)
+                            )
+                    )
+                ).firstOrNull() ?: return@resolve null
+                bridge.findMethod(
+                    FindMethod.create().matcher(
+                        MethodMatcher.create()
+                            .declaredClass(ctorMethod.declaredClassName)
+                            .paramCount(8)
+                    )
+                ).filter { it.paramTypeNames.getOrNull(7) == "int" }.take(1).ifEmpty { null }
+            }
+            viewOnceMetaExtractorMethod = extMethods?.firstOrNull()?.apply { runCatching { isAccessible = true } }
+            XposedBridge.log(
+                "$TAG: [msgr-ar] resolved View-Once metadata extractor " +
+                    "(ok=${viewOnceMetaExtractorMethod != null}, cls=${viewOnceMetaExtractorMethod?.declaringClass?.simpleName ?: "null"})"
+            )
         } else {
             XposedBridge.log("$TAG: [msgr-ar] View-Once metadata key class not found")
             PatchMonitor.reportFailure("Messenger Anti-Recall (View-Once metadata)", Prefs.MESSENGER_ANTI_RECALL)
