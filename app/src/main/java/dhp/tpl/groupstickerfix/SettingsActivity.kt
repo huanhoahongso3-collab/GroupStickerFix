@@ -32,31 +32,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Autorenew
-import androidx.compose.material.icons.filled.Chat
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.NewReleases
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.RocketLaunch
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -323,7 +298,7 @@ class SettingsActivity : ComponentActivity() {
                         onDismissRequest = { showAntiRecallDialog = false },
                         icon = {
                             Icon(
-                                Icons.Filled.Info,
+                                ComposeIcons.Info,
                                 contentDescription = null,
                                 tint = cs.primary,
                             )
@@ -353,9 +328,9 @@ class SettingsActivity : ComponentActivity() {
                     MainTab.ABOUT -> Strings.navAbout(vi)
                 }
                 fun tabIcon(t: MainTab, selected: Boolean): ImageVector = when (t) {
-                    MainTab.TWEAKS -> if (selected) Icons.Filled.Tune else Icons.Outlined.Tune
-                    MainTab.UPDATES -> if (selected) Icons.Filled.SystemUpdate else Icons.Outlined.SystemUpdate
-                    MainTab.ABOUT -> if (selected) Icons.Filled.Info else Icons.Outlined.Info
+                    MainTab.TWEAKS -> if (selected) ComposeIcons.Tune else ComposeIcons.TuneOutlined
+                    MainTab.UPDATES -> if (selected) ComposeIcons.SystemUpdate else ComposeIcons.SystemUpdateOutlined
+                    MainTab.ABOUT -> if (selected) ComposeIcons.Info else ComposeIcons.InfoOutlined
                 }
 
                 Row(Modifier.fillMaxSize()) {
@@ -410,7 +385,7 @@ class SettingsActivity : ComponentActivity() {
                                             onClick = { runUpdateCheck(activeChannel) },
                                             enabled = !isChecking,
                                         ) {
-                                            Icon(Icons.Filled.Refresh, Strings.updateCheckAgain(vi))
+                                            Icon(ComposeIcons.Refresh, Strings.updateCheckAgain(vi))
                                         }
                                     }
                                 },
@@ -618,7 +593,7 @@ private fun TweaksTabContent(
                         )
                         StatusChip(
                             text = if (shared) Strings.statusLsposedActive(vi) else Strings.statusLsposedInactive(vi),
-                            icon = if (shared) Icons.Filled.Verified else Icons.Filled.ErrorOutline,
+                            icon = if (shared) ComposeIcons.Verified else ComposeIcons.ErrorOutline,
                             bg = if (shared) cs.tertiaryContainer else cs.errorContainer,
                             fg = if (shared) cs.onTertiaryContainer else cs.onErrorContainer,
                         )
@@ -639,7 +614,7 @@ private fun TweaksTabContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(Icons.Filled.AutoAwesome, null, tint = cs.onPrimaryContainer)
+                        Icon(ComposeIcons.AutoAwesome, null, tint = cs.onPrimaryContainer)
                         Text(
                             Strings.updateAvailable(vi, updateTag),
                             style = MaterialTheme.typography.bodyMedium,
@@ -664,10 +639,10 @@ private fun TweaksTabContent(
                 val appName = Prefs.TARGET_APPS[pkg] ?: pkg
                 val activeCount = tweaks.count { tweakStates[it.key] ?: Prefs.defaultValue(it.key) }
                 val icon = when (pkg) {
-                    Prefs.PKG_FACEBOOK -> Icons.Filled.Forum
-                    Prefs.PKG_MESSENGER -> Icons.Filled.Chat
-                    Prefs.PKG_INSTAGRAM -> Icons.Filled.PhotoCamera
-                    else -> Icons.Filled.Extension
+                    Prefs.PKG_FACEBOOK -> ComposeIcons.Forum
+                    Prefs.PKG_MESSENGER -> ComposeIcons.Chat
+                    Prefs.PKG_INSTAGRAM -> ComposeIcons.PhotoCamera
+                    else -> ComposeIcons.Extension
                 }
                 SettingsCard(
                     icon = icon,
@@ -752,7 +727,7 @@ private fun UpdatesTabContent(
                                     modifier = Modifier.size(48.dp),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Filled.SystemUpdate, null, tint = cs.onPrimary)
+                                        Icon(ComposeIcons.SystemUpdate, null, tint = cs.onPrimary)
                                     }
                                 }
                                 checkError != null -> Surface(
@@ -761,7 +736,7 @@ private fun UpdatesTabContent(
                                     modifier = Modifier.size(48.dp),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Filled.ErrorOutline, null, tint = cs.onErrorContainer)
+                                        Icon(ComposeIcons.ErrorOutline, null, tint = cs.onErrorContainer)
                                     }
                                 }
                                 else -> Surface(
@@ -770,7 +745,7 @@ private fun UpdatesTabContent(
                                     modifier = Modifier.size(48.dp),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Filled.CheckCircle, null, tint = cs.onSecondaryContainer)
+                                        Icon(ComposeIcons.CheckCircle, null, tint = cs.onSecondaryContainer)
                                     }
                                 }
                             }
@@ -862,7 +837,7 @@ private fun UpdatesTabContent(
                                     enabled = !isChecking,
                                     shape = CircleShape,
                                 ) {
-                                    Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
+                                    Icon(ComposeIcons.Refresh, null, Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         Strings.updateCheckAgain(vi),
@@ -878,7 +853,7 @@ private fun UpdatesTabContent(
             }
 
             item(key = "update_prefs") {
-                SettingsCard(Icons.Filled.Autorenew, Strings.updatePrefsSection(vi)) {
+                SettingsCard(ComposeIcons.Autorenew, Strings.updatePrefsSection(vi)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             Strings.updateChannelTitle(vi),
@@ -913,7 +888,7 @@ private fun UpdatesTabContent(
                     }
                     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
                     SwitchRow(
-                        leadingIcon = Icons.Filled.RocketLaunch,
+                        leadingIcon = ComposeIcons.RocketLaunch,
                         title = Strings.updateAutoCheckTitle(vi),
                         sub = Strings.updateAutoCheckSummary(vi),
                         checked = autoCheck,
@@ -923,7 +898,7 @@ private fun UpdatesTabContent(
             }
 
             item(key = "all_releases") {
-                SettingsCard(Icons.Filled.NewReleases, Strings.updateAllReleases(vi)) {
+                SettingsCard(ComposeIcons.NewReleases, Strings.updateAllReleases(vi)) {
                     if (releases.isEmpty()) {
                         Text(
                             if (activeChannel == Prefs.UPDATE_CHANNEL_RELEASE) {
@@ -991,7 +966,7 @@ private fun UpdatesTabContent(
                                     }
                                 }
                                 Icon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    ComposeIcons.KeyboardArrowRight,
                                     contentDescription = null,
                                     tint = cs.onSurfaceVariant,
                                 )
@@ -1015,7 +990,7 @@ private fun UpdatesTabContent(
                                 modifier = Modifier.weight(1f),
                             )
                             Icon(
-                                Icons.Filled.OpenInNew,
+                                ComposeIcons.OpenInNew,
                                 contentDescription = null,
                                 tint = cs.primary,
                                 modifier = Modifier.size(18.dp),
@@ -1114,7 +1089,7 @@ private fun AboutTabContent(
         }
 
         item(key = "appearance") {
-            SettingsCard(Icons.Filled.Palette, Strings.aboutAppearance(vi)) {
+            SettingsCard(ComposeIcons.Palette, Strings.aboutAppearance(vi)) {
                 Text(
                     Strings.themeLabel(vi),
                     style = MaterialTheme.typography.labelLarge,
@@ -1146,7 +1121,7 @@ private fun AboutTabContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Filled.Language, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Icon(ComposeIcons.Language, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     Text(
                         Strings.languageLabel(vi),
                         style = MaterialTheme.typography.labelLarge,
@@ -1178,7 +1153,7 @@ private fun AboutTabContent(
         }
 
         item(key = "links") {
-            SettingsCard(Icons.Filled.MenuBook, Strings.aboutLinksSection(vi)) {
+            SettingsCard(ComposeIcons.MenuBook, Strings.aboutLinksSection(vi)) {
                 val links = listOf(
                     Triple(Strings.aboutGithubRepo(vi), Strings.aboutGithubRepoSub(vi), AppUpdater.REPO_URL),
                     Triple(Strings.aboutReadme(vi), Strings.aboutReadmeSub(vi), AppUpdater.README_URL),
@@ -1212,7 +1187,7 @@ private fun AboutTabContent(
                             )
                         }
                         Icon(
-                            Icons.Filled.OpenInNew,
+                            ComposeIcons.OpenInNew,
                             contentDescription = null,
                             tint = cs.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
@@ -1223,7 +1198,7 @@ private fun AboutTabContent(
         }
 
         item(key = "credits") {
-            SettingsCard(Icons.Filled.Shield, Strings.aboutCreditsSection(vi)) {
+            SettingsCard(ComposeIcons.Shield, Strings.aboutCreditsSection(vi)) {
                 Text(
                     Strings.aboutCreditsBody(vi),
                     style = MaterialTheme.typography.bodySmall,

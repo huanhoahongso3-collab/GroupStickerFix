@@ -513,7 +513,30 @@ object AppUpdater {
         return outFile
     }
 
+    fun isUpgrade(candidateTag: String, installedVer: String): Boolean =
+        compareVersions(candidateTag, installedVer) > 0
+
     fun installApk(act: Activity, vi: Boolean) {
+        val apkFile = File(act.cacheDir, ApkFileProvider.APK_FILE_NAME)
+        if (apkFile.isFile) {
+            val (installedVer, installedCode) = installedVersionInfo(act)
+            @Suppress("DEPRECATION")
+            val arc = runCatching { act.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0) }.getOrNull()
+            if (arc != null) {
+                val apkVer = arc.versionName ?: "0.0.0"
+                val apkCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    arc.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    arc.versionCode.toLong()
+                }
+                if (apkCode < installedCode || (apkCode == installedCode && compareVersions(apkVer, installedVer) <= 0)) {
+                    apkFile.delete()
+                    Toast.makeText(act, Strings.updateDowngradeBlocked(vi, apkVer, installedVer), Toast.LENGTH_LONG).show()
+                    return
+                }
+            }
+        }
         if (!act.packageManager.canRequestPackageInstalls()) {
             Toast.makeText(act, Strings.updateInstallPermissionNeeded(vi), Toast.LENGTH_LONG).show()
             runCatching {
@@ -745,7 +768,12 @@ object AppUpdater {
 
             Thread {
                 try {
-                    val releases = fetchReleases()
+                    val channel = HookPrefs.string(
+                        Prefs.UPDATE_CHANNEL,
+                        Prefs.defaultUpdateChannel(installedVer),
+                        act,
+                    )
+                    val releases = fetchReleasesForChannel(channel)
                     mainHandler.post {
                         if (cancelled.get() || act.isFinishing) return@post
                         loadingBar.visibility = View.GONE
@@ -756,8 +784,7 @@ object AppUpdater {
                             return@post
                         }
                         selectedRelease = latest
-                        val cmp = compareVersions(latest.tag, installedVer)
-                        val isNewer = cmp > 0
+                        val isNewer = isUpgrade(latest.tag, installedVer)
                         metaRow.visibility = View.VISIBLE
                         val tagLabel = if (latest.isPreRelease) {
                             "${latest.tag} · ${Strings.updatePreReleaseBadge(vi)}"
@@ -780,9 +807,13 @@ object AppUpdater {
                             notesScroll.visibility = View.VISIBLE
                         }
                         githubBtn.visibility = View.VISIBLE
-                        primaryBtn.text = Strings.updateDownloadInstall(vi)
-                        primaryBtn.visibility = View.VISIBLE
-                        primaryBtn.setOnClickListener { startDownload(latest) }
+                        if (isNewer) {
+                            primaryBtn.text = Strings.updateDownloadInstall(vi)
+                            primaryBtn.visibility = View.VISIBLE
+                            primaryBtn.setOnClickListener { startDownload(latest) }
+                        } else {
+                            primaryBtn.visibility = View.GONE
+                        }
                     }
                 } catch (t: Throwable) {
                     mainHandler.post {

@@ -1,0 +1,7 @@
+-dontobfuscate
+-keep class dhp.tpl.groupstickerfix.** { *; }
+-keep class org.luckypray.dexkit.** { *; }
+-dontwarn de.robv.android.xposed.**
+-dontwarn org.luckypray.dexkit.**
+-dontwarn kotlin.annotations.**
+-dontwarn javax.annotation.**

@@ -29,9 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -166,7 +163,7 @@ class ChangelogActivity : ComponentActivity() {
                             navigationIcon = {
                                 IconButton(onClick = { finish() }) {
                                     Icon(
-                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        ComposeIcons.ArrowBack,
                                         contentDescription = Strings.close(vi),
                                     )
                                 }
@@ -192,7 +189,7 @@ class ChangelogActivity : ComponentActivity() {
                                 ) {
                                     Text(Strings.updateOpenGithub(vi))
                                     Spacer(Modifier.width(4.dp))
-                                    Icon(Icons.Filled.OpenInNew, null, Modifier.size(16.dp))
+                                    Icon(ComposeIcons.OpenInNew, null, Modifier.size(16.dp))
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(

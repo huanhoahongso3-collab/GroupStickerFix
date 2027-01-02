@@ -175,6 +175,11 @@ object Strings {
         "No changelog notes for this release.",
         "Không có ghi chú thay đổi cho bản này.",
     )
+    fun updateDowngradeBlocked(vi: Boolean, apkVer: String, curVer: String) = pick(
+        vi,
+        "Downgrade blocked: v$apkVer is older than installed v$curVer",
+        "Đã chặn hạ cấp: v$apkVer cũ hơn bản đang cài v$curVer",
+    )
 
     // Hooked-app update notification
     fun updateNotifChannelName(vi: Boolean) = pick(vi, "App Updates", "Cập nhật ứng dụng")
