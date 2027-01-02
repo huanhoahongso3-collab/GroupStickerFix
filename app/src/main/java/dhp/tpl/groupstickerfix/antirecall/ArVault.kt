@@ -954,7 +954,10 @@ internal fun MessengerAntiRecall.buildOpenDocSnapshotFromXma(
         }
     } ?: return null
     val dItem = unmarshalParcelableBase64(dObj.optString("item"), DOC_CLS, cl) ?: return null
-    rewriteDocTemplateFields(dItem, docUrl, fName, fMime, 0L)
+    val cachedSize = mirroredUriPathCache[docUrl]
+        ?.let { File(it).takeIf(File::isFile)?.length() }
+        ?: 0L
+    rewriteDocTemplateFields(dItem, docUrl, fName, fMime, cachedSize)
     val b64 = (dItem as? Parcelable)?.let { marshalParcelableBase64(it) } ?: return null
     val dJson = JSONObject().apply {
         put("ver", appVersionCode)
@@ -1433,8 +1436,10 @@ internal fun MessengerAntiRecall.rebuildDocMessage(
         .lowercase()
         .takeIf { it.isNotEmpty() && it.length <= 12 }
     var rwCount = 0
+    var lastSize = -1L
     for (i in 0 until arr.length()) {
         unmarshalParcelableBase64(arr.optString(i), DOC_CLS, cl)?.let { item ->
+            var localSize = 0L
             for (f in item.javaClass.declaredFields) {
                 if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
                 val s = runCatching {
@@ -1445,6 +1450,12 @@ internal fun MessengerAntiRecall.rebuildDocMessage(
                         else -> null
                     }
                 }.getOrNull() ?: continue
+                remappedPaths[s]?.let { path ->
+                    val lf = File(path)
+                    if (lf.isFile && lf.length() > 0L) {
+                        localSize = lf.length()
+                    }
+                }
                 if (s.contains(".tam-attachment/") || s.startsWith("https://") || s.startsWith("http://")) {
                     if (cacheKeys.isNotEmpty()) {
                         docUriToCacheKeys.getOrPut(s) { ConcurrentHashMap.newKeySet() }.addAll(cacheKeys)
@@ -1458,13 +1469,24 @@ internal fun MessengerAntiRecall.rebuildDocMessage(
             }
             if (remappedPaths.isNotEmpty()) {
                 remapMediaUrisOnObject(item, remappedPaths)
+                if (localSize > 0L) {
+                    for (f in item.javaClass.declaredFields) {
+                        if (!Modifier.isStatic(f.modifiers) && f.type == Long::class.javaPrimitiveType) {
+                            runCatching {
+                                f.isAccessible = true
+                                f.setLong(item, localSize)
+                                lastSize = localSize
+                            }
+                        }
+                    }
+                }
                 rwCount++
             }
             items.add(item)
         }
     }
     if (rwCount > 0) {
-        XposedBridge.log("$TAG: [msgr-ar] doc-fix k=${cacheKeys.firstOrNull()} remapped=$rwCount/${items.size}")
+        XposedBridge.log("$TAG: [msgr-ar] doc-fix k=${cacheKeys.firstOrNull()} remapped=$rwCount/${items.size} size=$lastSize")
     }
     if (items.isEmpty()) return null
     val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
