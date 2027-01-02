@@ -34,28 +34,33 @@ fun GsfExpressiveTheme(
         if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
     } else if (dark) {
         darkColorScheme(
-            primary = Color(0xFFA8C7FA),
-            onPrimary = Color(0xFF062E6F),
-            primaryContainer = Color(0xFF0842A0),
-            onPrimaryContainer = Color(0xFFD3E3FD),
-            secondary = Color(0xFFBEC6DC),
-            surface = Color(0xFF111318),
-            surfaceContainerLow = Color(0xFF191C22),
-            surfaceContainer = Color(0xFF1D2026),
-            surfaceContainerHigh = Color(0xFF282A30),
-            surfaceContainerHighest = Color(0xFF33353C),
+            primary = Color(0xFFFFB0CD),
+            onPrimary = Color(0xFF5D1137),
+            primaryContainer = Color(0xFF7B294E),
+            onPrimaryContainer = Color(0xFFFFD8E6),
+            secondary = Color(0xFFE2BDC9),
+            secondaryContainer = Color(0xFF5A3F49),
+            onSecondaryContainer = Color(0xFFFFD8E6),
+            surface = Color(0xFF181114),
+            surfaceContainerLow = Color(0xFF21191D),
+            surfaceContainer = Color(0xFF251D21),
+            surfaceContainerHigh = Color(0xFF30272B),
+            surfaceContainerHighest = Color(0xFF3B3236),
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF1B6EF3),
+            primary = Color(0xFF984065),
             onPrimary = Color.White,
-            primaryContainer = Color(0xFFD3E3FD),
-            onPrimaryContainer = Color(0xFF041E49),
-            surface = Color(0xFFF8F9FD),
-            surfaceContainerLow = Color(0xFFF2F4FA),
-            surfaceContainer = Color(0xFFECEFF6),
-            surfaceContainerHigh = Color(0xFFE6E9F0),
-            surfaceContainerHighest = Color(0xFFDDE1EA),
+            primaryContainer = Color(0xFFFFD8E6),
+            onPrimaryContainer = Color(0xFF3E0020),
+            secondary = Color(0xFF735761),
+            secondaryContainer = Color(0xFFFED9E5),
+            onSecondaryContainer = Color(0xFF2A151D),
+            surface = Color(0xFFFFF8F9),
+            surfaceContainerLow = Color(0xFFFFF0F3),
+            surfaceContainer = Color(0xFFFAEAEE),
+            surfaceContainerHigh = Color(0xFFF4E4E8),
+            surfaceContainerHighest = Color(0xFFEEDEE3),
         )
     }
     val activity = ctx as? ComponentActivity

@@ -331,9 +331,9 @@ object InstagramInstants {
                     Toast.makeText(ctx, Strings.downloadingInstant(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
                     InstantsVault.saveToGallery(ctx.applicationContext, item.url, item.isVideo)
                 }
-                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.END).apply {
-                    topMargin = px(108)
-                    marginEnd = px(16)
+                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.START).apply {
+                    topMargin = px(140)
+                    marginStart = px(14)
                 }
                 decor.addView(btn, lp)
             }
@@ -346,9 +346,9 @@ object InstagramInstants {
                 val btn = makeCircleButton(ctx, VAULT_VIEWER_BTN_TAG, M3Ui.IconKind.PHOTO_LIBRARY) {
                     InstantsVaultDialog.show(act, pauseCamera = { pauseCameraForVault(act) })
                 }
-                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.END).apply {
-                    topMargin = px(if (dlEnabled) 166 else 108)
-                    marginEnd = px(16)
+                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.START).apply {
+                    topMargin = px(if (dlEnabled) 198 else 140)
+                    marginStart = px(14)
                 }
                 decor.addView(btn, lp)
             }
@@ -474,9 +474,9 @@ object InstagramInstants {
                         Toast.makeText(ctx, Strings.failedOpenGallery(Strings.isVietnamese(ctx), t.message), Toast.LENGTH_SHORT).show()
                     }
                 }
-                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.START).apply {
-                    bottomMargin = px(44)
-                    marginStart = px(16)
+                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.START).apply {
+                    topMargin = px(140)
+                    marginStart = px(14)
                 }
                 decor.addView(btn, lp)
             }
@@ -489,9 +489,9 @@ object InstagramInstants {
                 val btn = makeCircleButton(ctx, VAULT_CAMERA_BTN_TAG, M3Ui.IconKind.PHOTO_LIBRARY) {
                     InstantsVaultDialog.show(act, pauseCamera = { pauseCameraForVault(act) })
                 }
-                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.START).apply {
-                    bottomMargin = px(if (uploadEnabled) 102 else 44)
-                    marginStart = px(16)
+                val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.TOP or Gravity.START).apply {
+                    topMargin = px(if (uploadEnabled) 198 else 140)
+                    marginStart = px(14)
                 }
                 decor.addView(btn, lp)
             }
