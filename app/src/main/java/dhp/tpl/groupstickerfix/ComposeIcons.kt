@@ -171,14 +171,39 @@ object ComposeIcons {
     }
 
     val Palette: ImageVector by lazy {
-        stroked("Palette") {
-            moveTo(20.5f, 12f); arcToRelative(8.5f, 8.5f, 0f, true, true, -17f, 0f)
-            arcToRelative(8.5f, 8.5f, 0f, true, true, 17f, 0f)
-            moveTo(9f, 10.5f); lineTo(9.1f, 10.5f)
-            moveTo(12.5f, 8.2f); lineTo(12.6f, 8.2f)
-            moveTo(15.6f, 11f); lineTo(15.7f, 11f)
-            moveTo(11f, 15f); lineTo(11.1f, 15f)
-        }
+        ImageVector.Builder("Palette", 24.dp, 24.dp, 24f, 24f)
+            .path(fill = Black, pathFillType = PathFillType.EvenOdd) {
+                // Classic Material Symbols artist palette silhouette
+                moveTo(12f, 2f)
+                curveTo(6.49f, 2f, 2f, 6.49f, 2f, 12f)
+                curveTo(2f, 17.51f, 6.49f, 22f, 12f, 22f)
+                curveTo(13.38f, 22f, 14.5f, 20.88f, 14.5f, 19.5f)
+                curveTo(14.5f, 18.89f, 14.27f, 18.32f, 13.86f, 17.87f)
+                curveTo(13.5f, 17.46f, 13.28f, 16.92f, 13.28f, 16.33f)
+                curveTo(13.28f, 14.95f, 14.4f, 13.83f, 15.78f, 13.83f)
+                lineTo(17.5f, 13.83f)
+                curveTo(19.99f, 13.83f, 22f, 11.82f, 22f, 9.33f)
+                curveTo(22f, 5.28f, 17.52f, 2f, 12f, 2f)
+                close()
+                // Four cutout paint dots
+                moveTo(6.5f, 13.5f)
+                arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, -3f)
+                arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, 3f)
+                close()
+                moveTo(9.5f, 9.5f)
+                arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, -3f)
+                arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, 3f)
+                close()
+                moveTo(14.5f, 9.5f)
+                arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, -3f)
+                arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, 3f)
+                close()
+                moveTo(17.5f, 13.5f)
+                arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, -3f)
+                arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, 3f)
+                close()
+            }
+            .build()
     }
 
     val PhotoCamera: ImageVector by lazy {

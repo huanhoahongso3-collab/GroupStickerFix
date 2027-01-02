@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Peeled rounded sticker silhouette centered in the 24..84 adaptive safe zone -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M41,30 L67,30 C73.6,30 79,35.4 79,42 L79,57 C79,58.8 78.3,60.5 77,61.8 L61.8,77 C60.5,78.3 58.8,79 57,79 L41,79 C34.4,79 29,73.6 29,67 L29,42 C29,35.4 34.4,30 41,30 Z
+        M60,74 L60,64 C60,61.8 61.8,60 64,60 L74,60 L60,74 Z
+        M50,41 L52.4,47.6 L59,50 L52.4,52.4 L50,59 L47.6,52.4 L41,50 L47.6,47.6 Z" />
+</vector>
