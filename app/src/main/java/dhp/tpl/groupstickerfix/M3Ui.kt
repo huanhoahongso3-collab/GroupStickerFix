@@ -13,6 +13,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -21,6 +22,8 @@ import android.view.ViewOutlineProvider
 import android.view.Window
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.OvershootInterpolator
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -33,11 +36,22 @@ import android.widget.TextView
  * (no AndroidX Material dependency required, safe inside both module and hooked processes).
  */
 object M3Ui {
+    object Shape {
+        const val EXTRA_SMALL = 4
+        const val SMALL = 8
+        const val MEDIUM = 12
+        const val LARGE = 16
+        const val EXTRA_LARGE = 28
+        const val FULL = 999
+    }
+
     data class Palette(
         val dark: Boolean,
         val surface: Int,
+        val surfaceContainerLow: Int,
         val surfaceContainer: Int,
         val surfaceContainerHigh: Int,
+        val surfaceContainerHighest: Int,
         val onSurface: Int,
         val onSurfaceVariant: Int,
         val primary: Int,
@@ -48,11 +62,40 @@ object M3Ui {
         val onSecondaryContainer: Int,
         val tertiaryContainer: Int,
         val onTertiaryContainer: Int,
+        val error: Int,
+        val onError: Int,
         val errorContainer: Int,
         val onErrorContainer: Int,
+        val outline: Int,
         val outlineVariant: Int,
         val ripple: Int,
     )
+
+    fun isReducedMotion(ctx: Context): Boolean = runCatching {
+        Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }.getOrDefault(false)
+
+    fun dialogWidthPx(ctx: Context, maxDp: Int = 420): Int =
+        minOf((ctx.resources.displayMetrics.widthPixels * 0.90f).toInt(), px(ctx, maxDp))
+
+    fun animateDialogEntrance(view: View, ctx: Context) {
+        if (isReducedMotion(ctx)) {
+            view.alpha = 1f
+            view.scaleX = 1f
+            view.scaleY = 1f
+            return
+        }
+        view.alpha = 0f
+        view.scaleX = 0.94f
+        view.scaleY = 0.94f
+        view.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(200)
+            .setInterpolator(OvershootInterpolator(1.08f))
+            .start()
+    }
 
     fun isDark(ctx: Context, overrideMode: String? = null): Boolean {
         val mode = overrideMode ?: try {
@@ -81,8 +124,10 @@ object M3Ui {
             Palette(
                 dark = true,
                 surface = monetColor(ctx, android.R.color.system_neutral1_900) ?: 0xFF111217.toInt(),
+                surfaceContainerLow = monetColor(ctx, android.R.color.system_neutral1_800) ?: 0xFF181A21.toInt(),
                 surfaceContainer = monetColor(ctx, android.R.color.system_neutral1_800) ?: 0xFF1C1E26.toInt(),
                 surfaceContainerHigh = monetColor(ctx, android.R.color.system_neutral1_700) ?: 0xFF272A35.toInt(),
+                surfaceContainerHighest = monetColor(ctx, android.R.color.system_neutral1_600) ?: 0xFF323643.toInt(),
                 onSurface = monetColor(ctx, android.R.color.system_neutral1_50) ?: 0xFFE6E6F0.toInt(),
                 onSurfaceVariant = monetColor(ctx, android.R.color.system_neutral2_200) ?: 0xFFA6A9BA.toInt(),
                 primary = monetColor(ctx, android.R.color.system_accent1_200) ?: 0xFFBAC3FF.toInt(),
@@ -93,8 +138,11 @@ object M3Ui {
                 onSecondaryContainer = monetColor(ctx, android.R.color.system_accent2_100) ?: 0xFFD9DFF5.toInt(),
                 tertiaryContainer = monetColor(ctx, android.R.color.system_accent3_700) ?: 0xFF1E3A2F.toInt(),
                 onTertiaryContainer = monetColor(ctx, android.R.color.system_accent3_100) ?: 0xFFA6F0C6.toInt(),
+                error = 0xFFFFB4AB.toInt(),
+                onError = 0xFF690005.toInt(),
                 errorContainer = 0xFF531D23.toInt(),
                 onErrorContainer = 0xFFFFB4AB.toInt(),
+                outline = monetColor(ctx, android.R.color.system_neutral2_400) ?: 0xFF8E909F.toInt(),
                 outlineVariant = monetColor(ctx, android.R.color.system_neutral2_700) ?: 0xFF3D404F.toInt(),
                 ripple = 0x33FFFFFF,
             )
@@ -102,8 +150,10 @@ object M3Ui {
             Palette(
                 dark = false,
                 surface = monetColor(ctx, android.R.color.system_neutral1_10) ?: 0xFFFBF8FF.toInt(),
+                surfaceContainerLow = monetColor(ctx, android.R.color.system_neutral1_50) ?: 0xFFF5F2FC.toInt(),
                 surfaceContainer = monetColor(ctx, android.R.color.system_neutral1_50) ?: 0xFFF0EEF8.toInt(),
                 surfaceContainerHigh = monetColor(ctx, android.R.color.system_neutral1_100) ?: 0xFFE5E2F0.toInt(),
+                surfaceContainerHighest = monetColor(ctx, android.R.color.system_neutral1_200) ?: 0xFFDAD6E8.toInt(),
                 onSurface = monetColor(ctx, android.R.color.system_neutral1_900) ?: 0xFF1A1B23.toInt(),
                 onSurfaceVariant = monetColor(ctx, android.R.color.system_neutral2_700) ?: 0xFF5A5D6E.toInt(),
                 primary = monetColor(ctx, android.R.color.system_accent1_600) ?: 0xFF4655A8.toInt(),
@@ -114,8 +164,11 @@ object M3Ui {
                 onSecondaryContainer = monetColor(ctx, android.R.color.system_accent2_900) ?: 0xFF1D1F2D.toInt(),
                 tertiaryContainer = monetColor(ctx, android.R.color.system_accent3_100) ?: 0xFFCBEFD8.toInt(),
                 onTertiaryContainer = monetColor(ctx, android.R.color.system_accent3_900) ?: 0xFF0B3822.toInt(),
+                error = 0xFFBA1A1A.toInt(),
+                onError = Color.WHITE,
                 errorContainer = 0xFFFFDAD6.toInt(),
                 onErrorContainer = 0xFF410002.toInt(),
+                outline = monetColor(ctx, android.R.color.system_neutral2_500) ?: 0xFF747686.toInt(),
                 outlineVariant = monetColor(ctx, android.R.color.system_neutral2_200) ?: 0xFFC8C7D4.toInt(),
                 ripple = 0x22000000,
             )
@@ -202,11 +255,20 @@ object M3Ui {
             layoutParams = ViewGroup.LayoutParams(w, h)
             isClickable = true
             isFocusable = true
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = "android.widget.Switch"
+                    info.isCheckable = true
+                    info.isChecked = checked
+                }
+            }
         }
         val thumb = TextView(ctx).apply {
             gravity = Gravity.CENTER
             textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         track.addView(thumb)
 
@@ -230,7 +292,7 @@ object M3Ui {
             lp.width = targetSize
             lp.height = targetSize
             thumb.layoutParams = lp
-            if (animate) {
+            if (animate && !isReducedMotion(ctx)) {
                 thumb.animate().x(targetX).y(targetY).setDuration(200).setInterpolator(OvershootInterpolator(1.3f)).start()
             } else {
                 thumb.x = targetX
@@ -242,6 +304,7 @@ object M3Ui {
         track.setOnClickListener {
             checked = !checked
             render(animate = true)
+            track.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_CLICKED)
             onCheckedChange(checked)
         }
         return track
@@ -256,9 +319,10 @@ object M3Ui {
         }
     }
 
-    /** Expressive M3 spring-like press feedback (scale down on touch, overshoot back). */
+    /** Expressive M3 spring-like press feedback (scale down on touch, overshoot back; respects reduced motion). */
     fun applyExpressivePress(view: View) {
         view.setOnTouchListener { v, ev ->
+            if (isReducedMotion(v.context)) return@setOnTouchListener false
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
@@ -279,13 +343,17 @@ object M3Ui {
         containerColor: Int? = null,
         iconColor: Int? = null,
         strokeColor: Int? = null,
+        contentDesc: String? = null,
         onClick: () -> Unit,
     ): ImageButton {
         val pal = palette(ctx, dark = true)
         val pad = px(ctx, 10)
-        val radius = px(ctx, 16).toFloat()
+        val radius = px(ctx, Shape.LARGE).toFloat()
         return ImageButton(ctx).apply {
             if (tagName != null) tag = tagName
+            if (contentDesc != null) contentDescription = contentDesc
+            minimumWidth = px(ctx, 48)
+            minimumHeight = px(ctx, 48)
             setImageResource(iconRes)
             setColorFilter(iconColor ?: pal.onSurface)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -303,16 +371,23 @@ object M3Ui {
         }
     }
 
-    fun pillTextStyle(view: TextView, bgColor: Int, textColor: Int, strokeColor: Int = 0) {
+    fun pillTextStyle(
+        view: TextView,
+        bgColor: Int,
+        textColor: Int,
+        strokeColor: Int = 0,
+        rippleColor: Int? = null,
+    ) {
         val ctx = view.context
+        val resolvedRipple = rippleColor ?: if (Color.luminance(bgColor) > 0.5f) 0x22000000 else 0x33FFFFFF
         view.setTextColor(textColor)
         view.gravity = Gravity.CENTER
         view.background = roundedBg(
             fillColor = bgColor,
-            radiusPx = px(ctx, 999).toFloat(),
+            radiusPx = px(ctx, Shape.FULL).toFloat(),
             strokeColor = strokeColor,
             strokeWidthPx = if (strokeColor != 0) px(ctx, 1) else 0,
-            rippleColor = 0x33FFFFFF,
+            rippleColor = resolvedRipple,
         )
         applyExpressivePress(view)
     }
@@ -346,7 +421,7 @@ object M3Ui {
         } catch (_: Throwable) {}
     }
 
-    private fun maxHeightScrollView(ctx: Context, maxHeightPx: Int): ScrollView = object : ScrollView(ctx) {
+    internal fun maxHeightScrollView(ctx: Context, maxHeightPx: Int): ScrollView = object : ScrollView(ctx) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val capped = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
             super.onMeasure(widthMeasureSpec, capped)
@@ -494,8 +569,9 @@ object M3Ui {
             text = Strings.cancel(ctx)
             textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(ctx, 44)
             setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
-            pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+            pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             setOnClickListener { dialog.dismiss() }
         }
         val footer = LinearLayout(ctx).apply {
@@ -507,19 +583,16 @@ object M3Ui {
 
         dialog.setContentView(card)
         dialog.window?.setLayout(
-            (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            dialogWidthPx(ctx),
             ViewGroup.LayoutParams.WRAP_CONTENT,
         )
-        card.alpha = 0f
-        card.scaleX = 0.92f
-        card.scaleY = 0.92f
         dialog.show()
         selectedRow?.let { target ->
             scroll.post {
                 scroll.scrollTo(0, (target.top - scroll.height / 3).coerceAtLeast(0))
             }
         }
-        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(1.1f)).start()
+        animateDialogEntrance(card, ctx)
         return dialog
     }
 
@@ -546,7 +619,7 @@ object M3Ui {
 
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(pal.surfaceContainer, px(ctx, 28).toFloat(), pal.outlineVariant, 1)
+            background = roundedBg(pal.surfaceContainer, px(ctx, Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, 1)
             elevation = px(ctx, 12).toFloat()
             setPadding(px(ctx, 24), px(ctx, 24), px(ctx, 24), px(ctx, 20))
         }
@@ -564,6 +637,7 @@ object M3Ui {
                 text = message
                 textSize = 14f
                 setTextColor(pal.onSurfaceVariant)
+                setLineSpacing(px(ctx, 3).toFloat(), 1f)
                 setPadding(0, px(ctx, 10), 0, 0)
             })
         }
@@ -579,8 +653,9 @@ object M3Ui {
                 text = negativeText
                 textSize = 13.5f
                 setTypeface(typeface, Typeface.BOLD)
+                minimumHeight = px(ctx, 44)
                 setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
-                pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+                pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
                 setOnClickListener {
                     dialog.dismiss()
                     onNegative?.invoke()
@@ -598,8 +673,9 @@ object M3Ui {
                 text = positiveText
                 textSize = 13.5f
                 setTypeface(typeface, Typeface.BOLD)
+                minimumHeight = px(ctx, 44)
                 setPadding(px(ctx, 20), px(ctx, 10), px(ctx, 20), px(ctx, 10))
-                pillTextStyle(this, posBg, posFg)
+                pillTextStyle(this, posBg, posFg, rippleColor = pal.ripple)
                 setOnClickListener {
                     dialog.dismiss()
                     onPositive?.invoke()
@@ -611,19 +687,16 @@ object M3Ui {
         card.addView(btnRow)
         dialog.setContentView(card)
         dialog.window?.setLayout(
-            (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            dialogWidthPx(ctx),
             ViewGroup.LayoutParams.WRAP_CONTENT,
         )
-        card.alpha = 0f
-        card.scaleX = 0.92f
-        card.scaleY = 0.92f
         dialog.show()
-        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(1.1f)).start()
+        animateDialogEntrance(card, ctx)
         return dialog
     }
 
     /**
-     * Shows a Material 3 Expressive single-choice list dialog with rounded pill items (`16dp`)
+     * Shows a Material 3 Expressive single-choice list dialog with segmented group rows (`24dp`/`4dp`)
      * and Monet selection highlights.
      */
     fun showExpressiveChoiceDialog(
@@ -642,7 +715,7 @@ object M3Ui {
 
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(pal.surfaceContainer, px(ctx, 28).toFloat(), pal.outlineVariant, 1)
+            background = roundedBg(pal.surfaceContainer, px(ctx, Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, 1)
             elevation = px(ctx, 12).toFloat()
             setPadding(px(ctx, 20), px(ctx, 22), px(ctx, 20), px(ctx, 16))
         }
@@ -661,13 +734,17 @@ object M3Ui {
             val selected = idx == selectedIndex
             val row = TextView(ctx).apply {
                 text = if (selected) "✓  $label" else label
-                textSize = 14f
+                textSize = 14.5f
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = px(ctx, 48)
                 setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
                 setTextColor(if (selected) pal.onPrimaryContainer else pal.onSurface)
                 setPadding(px(ctx, 16), px(ctx, 12), px(ctx, 16), px(ctx, 12))
-                background = roundedBg(
+                background = segmentedItemBg(
+                    ctx = ctx,
+                    index = idx,
+                    count = items.size,
                     fillColor = if (selected) pal.primaryContainer else pal.surfaceContainerHigh,
-                    radiusPx = px(ctx, 16).toFloat(),
                     rippleColor = pal.ripple,
                 )
                 applyExpressivePress(this)
@@ -678,7 +755,7 @@ object M3Ui {
             }
             if (selected) selectedRow = row
             listCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = px(ctx, 6)
+                if (idx < items.lastIndex) bottomMargin = px(ctx, 3)
             })
         }
 
@@ -690,32 +767,30 @@ object M3Ui {
             text = Strings.cancel(ctx)
             textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(ctx, 44)
             setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
-            pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+            pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             setOnClickListener { dialog.dismiss() }
         }
         val footer = LinearLayout(ctx).apply {
             gravity = Gravity.END
-            setPadding(0, px(ctx, 10), 0, 0)
+            setPadding(0, px(ctx, 12), 0, 0)
             addView(cancelBtn)
         }
         card.addView(footer)
 
         dialog.setContentView(card)
         dialog.window?.setLayout(
-            (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            dialogWidthPx(ctx),
             ViewGroup.LayoutParams.WRAP_CONTENT,
         )
-        card.alpha = 0f
-        card.scaleX = 0.92f
-        card.scaleY = 0.92f
         dialog.show()
         selectedRow?.let { target ->
             scroll.post {
                 scroll.scrollTo(0, (target.top - scroll.height / 3).coerceAtLeast(0))
             }
         }
-        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(1.1f)).start()
+        animateDialogEntrance(card, ctx)
         return dialog
     }
 }

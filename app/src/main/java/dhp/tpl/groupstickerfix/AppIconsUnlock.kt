@@ -1013,7 +1013,7 @@ object AppIconsUnlock {
         igDialogShownAt = now
 
         val vi = Strings.isVietnamese(act)
-        val dark = M3Ui.isDark(act, "system")
+        val dark = M3Ui.isDark(act)
         val pal = M3Ui.palette(act, dark)
         fun px(v: Int) = M3Ui.px(act, v)
 
@@ -1026,7 +1026,8 @@ object AppIconsUnlock {
 
         val card = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(28).toFloat())
+            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
+            elevation = px(12).toFloat()
             setPadding(px(18), px(20), px(18), px(14))
         }
 
@@ -1046,14 +1047,16 @@ object AppIconsUnlock {
             val row = LinearLayout(act).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = px(56)
                 setPadding(px(12), px(10), px(14), px(10))
                 background = M3Ui.segmentedItemBg(
                     act,
                     idx,
                     choices.size,
-                    if (isSelected) pal.primaryContainer else pal.surfaceContainer,
+                    if (isSelected) pal.primaryContainer else pal.surfaceContainerHigh,
                     pal.ripple,
                 )
+                M3Ui.applyExpressivePress(this)
                 setOnClickListener {
                     dialog.dismiss()
                     applyIgIcon(act, alias)
@@ -1100,32 +1103,36 @@ object AppIconsUnlock {
             })
         }
 
-        card.addView(ScrollView(act).apply {
-            isVerticalScrollBarEnabled = false
+        val maxH = (act.resources.displayMetrics.heightPixels * 0.56f).toInt()
+        card.addView(M3Ui.maxHeightScrollView(act, maxH).apply {
             addView(listCol)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                (act.resources.displayMetrics.heightPixels * 0.55f).toInt(),
-            )
-        })
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
 
-        card.addView(TextView(act).apply {
+        val closeBtn = TextView(act).apply {
             text = Strings.close(vi)
-            textSize = 14f
+            textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(pal.primary)
-            setPadding(px(16), px(12), px(16), px(6))
-            gravity = Gravity.END
+            minimumHeight = px(44)
+            setPadding(px(18), px(10), px(18), px(10))
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             setOnClickListener { dialog.dismiss() }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        card.addView(LinearLayout(act).apply {
+            gravity = Gravity.END
+            setPadding(0, px(12), 0, 0)
+            addView(closeBtn)
         })
 
         dialog.setContentView(card)
-        dialog.show()
         dialog.window?.setLayout(
-            (act.resources.displayMetrics.widthPixels * 0.9f).toInt(),
+            M3Ui.dialogWidthPx(act),
             ViewGroup.LayoutParams.WRAP_CONTENT,
         )
+        dialog.show()
+        M3Ui.animateDialogEntrance(card, act)
     }
 
     private fun hookReturnTrueForIcon(method: Method, prefKey: String, matchArg: Boolean) {

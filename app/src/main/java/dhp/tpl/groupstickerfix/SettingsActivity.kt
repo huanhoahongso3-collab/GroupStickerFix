@@ -6,9 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -60,44 +63,47 @@ class SettingsActivity : Activity() {
         val pal = M3Ui.palette(this, dark)
         fun px(v: Int) = M3Ui.px(this, v)
 
+        val maxContentWidth = minOf(resources.displayMetrics.widthPixels, px(600))
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.surface)
             setPadding(px(16), px(20), px(16), px(28))
         }
 
-        // Expressive Hero Header
+        // Expressive Hero Status Card (single calm top region, no nested card soup)
         val headerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(4), px(8), px(4), px(12))
+            background = M3Ui.roundedBg(pal.surfaceContainerLow, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
+            setPadding(px(20), px(20), px(20), px(18))
         }
         headerCard.addView(TextView(this).apply {
             text = Strings.APP_NAME
-            textSize = 26f
+            textSize = 28f
             setTextColor(pal.onSurface)
             setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = -0.01f
+            letterSpacing = -0.02f
         })
         headerCard.addView(TextView(this).apply {
-            text = if (shared) {
+            val statusText = if (shared) {
                 Strings.statusLsposedActive(vi)
             } else {
                 Strings.statusLsposedInactive(vi)
             }
-            textSize = 12f
+            text = "●  $statusText"
+            textSize = 12.5f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(if (shared) pal.onTertiaryContainer else pal.onErrorContainer)
             setPadding(px(12), px(6), px(12), px(6))
             background = M3Ui.roundedBg(
                 fillColor = if (shared) pal.tertiaryContainer else pal.errorContainer,
-                radiusPx = px(999).toFloat(),
+                radiusPx = px(M3Ui.Shape.FULL).toFloat(),
             )
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = px(8)
+                topMargin = px(10)
             }
         })
 
-        // Expressive Monet Chips for Theme & Language (summon M3 Expressive choice dialogs)
+        // Calm peer utility chips for Theme & Language (same tonal role)
         val themeModes = listOf("system", "light", "dark")
         val themeLabels = listOf(
             Strings.system(vi),
@@ -117,14 +123,15 @@ class SettingsActivity : Activity() {
         val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, px(12), 0, 0)
+            setPadding(0, px(14), 0, 0)
         }
         val themeChip = TextView(this).apply {
             text = "${Strings.themeLabel(vi)}: $currentThemeLabel ▾"
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer)
+            minimumHeight = px(44)
+            setPadding(px(16), px(8), px(16), px(8))
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             setOnClickListener {
                 val idx = themeModes.indexOf(themeMode).coerceAtLeast(0)
                 M3Ui.showExpressiveChoiceDialog(
@@ -145,8 +152,9 @@ class SettingsActivity : Activity() {
             text = "${Strings.languageLabel(vi)}: $currentLangLabel ▾"
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
+            minimumHeight = px(44)
+            setPadding(px(16), px(8), px(16), px(8))
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             setOnClickListener {
                 val idx = langModes.indexOf(langMode).coerceAtLeast(0)
                 M3Ui.showExpressiveChoiceDialog(
@@ -171,31 +179,53 @@ class SettingsActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             addView(chipRow)
         })
-        root.addView(headerCard)
+        root.addView(headerCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = px(6)
+        })
 
         // Grouped M3 Expressive Segmented Cards per Target App (24dp outer, 4dp inner, 3dp gap)
         val groups = Prefs.TWEAKS.groupBy { it.targetPkg }
         for ((pkg, tweaks) in groups) {
             val appName = Prefs.TARGET_APPS[pkg] ?: pkg
-            root.addView(TextView(this).apply {
+            val sectionHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(10), px(16), px(10), px(8))
+            }
+            sectionHeader.addView(TextView(this).apply {
                 text = appName
                 textSize = 14f
                 setTextColor(pal.primary)
                 setTypeface(typeface, Typeface.BOLD)
                 letterSpacing = 0.02f
-                setPadding(px(10), px(14), px(10), px(8))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
+            val countPill = TextView(this).apply {
+                val activeCount = tweaks.count { prefs.getBoolean(it.key, Prefs.defaultValue(it.key)) }
+                text = "$activeCount/${tweaks.size}"
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(pal.onSurfaceVariant)
+                setPadding(px(10), px(3), px(10), px(3))
+                background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
+            }
+            sectionHeader.addView(countPill)
+            root.addView(sectionHeader)
 
             val groupCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
             }
 
             tweaks.forEachIndexed { idx, t ->
+                val titleStr = Strings.tweakTitle(t.key, vi)
+                val summaryStr = Strings.tweakSummary(t.key, vi)
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = px(64)
                     background = M3Ui.segmentedItemBg(this@SettingsActivity, idx, tweaks.size, pal.surfaceContainer, pal.ripple)
                     setPadding(px(18), px(14), px(16), px(14))
+                    contentDescription = "$titleStr. $summaryStr"
                 }
                 val texts = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
@@ -204,15 +234,16 @@ class SettingsActivity : Activity() {
                     }
                 }
                 texts.addView(TextView(this).apply {
-                    text = Strings.tweakTitle(t.key, vi)
+                    text = titleStr
                     textSize = 15.5f
                     setTextColor(pal.onSurface)
                     setTypeface(typeface, Typeface.BOLD)
                 })
                 texts.addView(TextView(this).apply {
-                    text = Strings.tweakSummary(t.key, vi)
+                    text = summaryStr
                     textSize = 12.5f
                     setTextColor(pal.onSurfaceVariant)
+                    setLineSpacing(px(2).toFloat(), 1f)
                     setPadding(0, px(3), 0, 0)
                 })
                 val sw = M3Ui.createExpressiveSwitch(
@@ -222,6 +253,8 @@ class SettingsActivity : Activity() {
                 ) { on ->
                     prefs.edit().putBoolean(t.key, on).commit()
                     syncPrefsToTargets(prefs)
+                    val activeCount = tweaks.count { prefs.getBoolean(it.key, Prefs.defaultValue(it.key)) }
+                    countPill.text = "$activeCount/${tweaks.size}"
                     if (t.key == Prefs.MESSENGER_ANTI_RECALL && on) {
                         M3Ui.showExpressiveDialog(
                             ctx = this@SettingsActivity,
@@ -233,6 +266,7 @@ class SettingsActivity : Activity() {
                         )
                     }
                 }
+                sw.contentDescription = titleStr
                 row.setOnClickListener { sw.performClick() }
                 row.addView(texts)
                 row.addView(sw)
@@ -245,10 +279,29 @@ class SettingsActivity : Activity() {
             })
         }
 
-        setContentView(ScrollView(this).apply {
+        val centeredWrapper = FrameLayout(this).apply {
             setBackgroundColor(pal.surface)
-            addView(root)
-        })
+            addView(
+                root,
+                FrameLayout.LayoutParams(maxContentWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL),
+            )
+        }
+        val scrollView = ScrollView(this).apply {
+            setBackgroundColor(pal.surface)
+            addView(centeredWrapper, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        scrollView.setOnApplyWindowInsetsListener { _, insets ->
+            val (topInset, botInset) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sb = insets.getInsets(WindowInsets.Type.systemBars())
+                sb.top to sb.bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetTop to insets.systemWindowInsetBottom
+            }
+            root.setPadding(px(16), px(20) + topInset, px(16), px(28) + botInset)
+            insets
+        }
+        setContentView(scrollView)
         M3Ui.applySystemBars(window, pal.surface, dark)
     }
 }

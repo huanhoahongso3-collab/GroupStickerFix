@@ -119,7 +119,7 @@ object InstantsVaultDialog {
         val selectedIds = LinkedHashSet<String>()
 
         val frameRoot = FrameLayout(ctx).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(pal.surface)
         }
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -162,11 +162,26 @@ object InstantsVaultDialog {
 
         val emptyTv = TextView(ctx).apply {
             text = Strings.vaultEmpty(vi)
-            textSize = 14f
-            setTextColor(0xFFA6A9BA.toInt())
-            setBackgroundColor(Color.BLACK)
+            textSize = 14.5f
+            setTextColor(pal.onSurfaceVariant)
+            setLineSpacing(px(3).toFloat(), 1f)
             gravity = Gravity.CENTER
-            setPadding(px(32), px(64), px(32), px(64))
+            setPadding(px(28), px(14), px(28), px(0))
+        }
+        val emptyGlyph = TextView(ctx).apply {
+            text = "✦"
+            textSize = 24f
+            setTextColor(pal.onSurfaceVariant)
+            gravity = Gravity.CENTER
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(28).toFloat(), pal.outlineVariant, px(1))
+        }
+        val emptyState = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(pal.surface)
+            setPadding(px(24), px(48), px(24), px(48))
+            addView(emptyGlyph, LinearLayout.LayoutParams(px(56), px(56)))
+            addView(emptyTv)
             visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
         }
 
@@ -243,7 +258,7 @@ object InstantsVaultDialog {
             } else {
                 Strings.vaultFilterEmpty(vi)
             }
-            emptyTv.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+            emptyState.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
         }
 
         fun applyFilter(sender: String?) {
@@ -256,13 +271,13 @@ object InstantsVaultDialog {
             }
             filterBtn.text = when (sender) {
                 null -> Strings.vaultFilterAll(vi)
-                "" -> Strings.vaultFilterUnknown(vi)
-                else -> "${Strings.vaultFilterLabel(vi)}: $sender ▾"
+                "" -> "✓ ${Strings.vaultFilterUnknown(vi)}"
+                else -> "✓ ${Strings.vaultFilterLabel(vi)}: $sender ▾"
             }
             if (sender == null) {
-                M3Ui.pillTextStyle(filterBtn, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+                M3Ui.pillTextStyle(filterBtn, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             } else {
-                M3Ui.pillTextStyle(filterBtn, pal.secondaryContainer, pal.onSecondaryContainer)
+                M3Ui.pillTextStyle(filterBtn, pal.secondaryContainer, pal.onSecondaryContainer, rippleColor = pal.ripple)
             }
             updateSubtitle()
             updateEmptyState()
@@ -274,8 +289,9 @@ object InstantsVaultDialog {
             text = Strings.selectAll(vi)
             textSize = 12.5f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(40)
             setPadding(px(12), px(7), px(12), px(7))
-            M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer)
+            M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer, rippleColor = pal.ripple)
             visibility = View.GONE
             setOnClickListener {
                 val allVisibleSelected = entries.isNotEmpty() && entries.all { it.id in selectedIds }
@@ -363,6 +379,7 @@ object InstantsVaultDialog {
             containerColor = pal.surfaceContainerHigh,
             iconColor = pal.onSurface,
             strokeColor = pal.outlineVariant,
+            contentDesc = Strings.close(vi),
         ) {
             if (selectionMode) exitSelectionMode() else dialog.dismiss()
         }
@@ -374,7 +391,7 @@ object InstantsVaultDialog {
         header.addView(clearBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })
-        header.addView(closeBtn, LinearLayout.LayoutParams(px(40), px(40)))
+        header.addView(closeBtn, LinearLayout.LayoutParams(px(48), px(48)))
         root.addView(header)
 
         // Expressive Filter + Export Action Strip
@@ -388,8 +405,9 @@ object InstantsVaultDialog {
             text = Strings.vaultFilterAll(vi)
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(40)
             setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             setOnClickListener {
                 val counts = LinkedHashMap<String, Int>()
                 var unknownCount = 0
@@ -445,8 +463,9 @@ object InstantsVaultDialog {
         exportFilteredBtn = TextView(ctx).apply {
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(40)
             setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.tertiaryContainer, pal.onTertiaryContainer)
+            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer, rippleColor = pal.ripple)
             visibility = View.GONE
             setOnClickListener {
                 if (entries.isEmpty()) {
@@ -470,8 +489,9 @@ object InstantsVaultDialog {
             text = "${Strings.exportAll(vi)} (${allEntries.size})"
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(40)
             setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
+            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer, rippleColor = pal.ripple)
             setOnClickListener {
                 if (allEntries.isEmpty()) {
                     Toast.makeText(ctx, Strings.vaultNothingToExport(vi), Toast.LENGTH_SHORT).show()
@@ -493,8 +513,9 @@ object InstantsVaultDialog {
             text = Strings.select(vi)
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(40)
             setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer)
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             setOnClickListener {
                 if (entries.isEmpty()) {
                     Toast.makeText(ctx, Strings.vaultNothingToSelect(vi), Toast.LENGTH_SHORT).show()
@@ -516,8 +537,9 @@ object InstantsVaultDialog {
             text = Strings.vaultBackupZip(vi)
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(40)
             setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer)
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             setOnClickListener {
                 val target = if (selectedSender == null) allEntries else entries
                 if (target.isEmpty()) {
@@ -540,8 +562,9 @@ object InstantsVaultDialog {
             text = Strings.vaultRestoreZip(vi)
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(40)
             setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
             setOnClickListener {
                 val act = findActivity(ctx)
                 if (act == null) {
@@ -585,8 +608,11 @@ object InstantsVaultDialog {
         root.addView(actionScroll)
 
         val dateFmt = SimpleDateFormat("MMM d", Locale.getDefault())
-        val cellSize = (ctx.resources.displayMetrics.widthPixels - px(24)) / 3
-        val cardRadius = px(18).toFloat()
+        val widthDp = (ctx.resources.displayMetrics.widthPixels / ctx.resources.displayMetrics.density).toInt()
+        val numCols = (widthDp / 120).coerceIn(3, 6)
+        val gridSpacing = px(6)
+        val cellSize = (ctx.resources.displayMetrics.widthPixels - gridSpacing * (numCols + 1)) / numCols
+        val cardRadius = px(M3Ui.Shape.LARGE).toFloat()
 
         adapter = object : BaseAdapter() {
             override fun getCount(): Int = entries.size
@@ -621,9 +647,9 @@ object InstantsVaultDialog {
                     val badgeView = TextView(ctx).apply {
                         text = "▶"
                         textSize = 11f
-                        setTextColor(pal.onPrimaryContainer)
+                        setTextColor(Color.WHITE)
                         setPadding(px(7), px(3), px(7), px(3))
-                        background = M3Ui.roundedBg(0xCC1C1E26.toInt(), px(999).toFloat(), 0x44FFFFFF, 1)
+                        background = M3Ui.roundedBg(0xCC111217.toInt(), px(M3Ui.Shape.FULL).toFloat(), 0x44FFFFFF, 1)
                     }
                     addView(
                         badgeView,
@@ -652,7 +678,7 @@ object InstantsVaultDialog {
                     })
                     val dateView = TextView(ctx).apply {
                         textSize = 10f
-                        setTextColor(pal.onSurface)
+                        setTextColor(Color.WHITE)
                         setTypeface(typeface, Typeface.BOLD)
                     }
                     bottomChip.addView(dateView)
@@ -762,11 +788,11 @@ object InstantsVaultDialog {
         }
 
         val grid = GridView(ctx).apply {
-            numColumns = 3
-            horizontalSpacing = px(6)
-            verticalSpacing = px(6)
-            setPadding(px(6), px(6), px(6), px(20))
-            setBackgroundColor(Color.BLACK)
+            numColumns = numCols
+            horizontalSpacing = gridSpacing
+            verticalSpacing = gridSpacing
+            setPadding(gridSpacing, gridSpacing, gridSpacing, px(24))
+            setBackgroundColor(pal.surface)
             clipToPadding = false
             this.adapter = adapter
             setOnItemClickListener { _, _, pos, _ ->
@@ -812,8 +838,9 @@ object InstantsVaultDialog {
         selExportBtn = TextView(ctx).apply {
             textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(44)
             setPadding(px(16), px(10), px(16), px(10))
-            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
+            M3Ui.pillTextStyle(this, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
             setOnClickListener {
                 val chosen = entries.filter { it.id in selectedIds }
                 if (chosen.isEmpty()) return@setOnClickListener
@@ -834,8 +861,9 @@ object InstantsVaultDialog {
         selDeleteBtn = TextView(ctx).apply {
             textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(44)
             setPadding(px(16), px(10), px(16), px(10))
-            M3Ui.pillTextStyle(this, pal.errorContainer, pal.onErrorContainer)
+            M3Ui.pillTextStyle(this, pal.errorContainer, pal.onErrorContainer, rippleColor = pal.ripple)
             setOnClickListener {
                 val count = selectedIds.size
                 if (count == 0) return@setOnClickListener
@@ -872,7 +900,7 @@ object InstantsVaultDialog {
         })
         selectionDock.addView(selDeleteBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        root.addView(emptyTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(emptyState, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         frameRoot.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         frameRoot.addView(

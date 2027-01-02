@@ -325,7 +325,8 @@ object ZaloCustomReaction {
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(28).toFloat())
+            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
+            elevation = px(12).toFloat()
             setPadding(px(16), px(18), px(16), px(14))
         }
 
@@ -348,8 +349,10 @@ object ZaloCustomReaction {
                 text = Strings.close(vi)
                 textSize = 13f
                 setTypeface(typeface, Typeface.BOLD)
-                setTextColor(pal.primary)
-                background = M3Ui.roundedBg(pal.surfaceContainer, px(999).toFloat(), rippleColor = pal.ripple)
+                setTextColor(pal.onSurface)
+                minimumHeight = px(40)
+                gravity = Gravity.CENTER
+                background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat(), pal.outlineVariant, px(1), rippleColor = pal.ripple)
                 setPadding(px(14), px(6), px(14), px(6))
                 M3Ui.applyExpressivePress(this)
                 setOnClickListener { dlg.dismiss() }
@@ -371,8 +374,8 @@ object ZaloCustomReaction {
                     gravity = Gravity.CENTER
                     textSize = 24f
                     setTextColor(pal.onSurface)
-                    background = M3Ui.roundedBg(0, px(12).toFloat(), rippleColor = pal.ripple)
-                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(44))
+                    background = M3Ui.roundedBg(0, px(M3Ui.Shape.MEDIUM).toFloat(), rippleColor = pal.ripple)
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(48))
                 }
                 cell.text = currentEmojis[position]
                 return cell
@@ -382,10 +385,11 @@ object ZaloCustomReaction {
         fun updateChips() {
             chipViews.forEachIndexed { idx, tv ->
                 val sel = idx == selectedCategory
+                tv.isSelected = sel
                 tv.setTextColor(if (sel) pal.onSecondaryContainer else pal.onSurfaceVariant)
                 tv.background = M3Ui.roundedBg(
-                    if (sel) pal.secondaryContainer else pal.surfaceContainer,
-                    px(999).toFloat(),
+                    if (sel) pal.secondaryContainer else pal.surfaceContainerHigh,
+                    px(M3Ui.Shape.FULL).toFloat(),
                     rippleColor = pal.ripple,
                 )
             }
@@ -452,11 +456,7 @@ object ZaloCustomReaction {
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(px(16), 0, px(16), 0)
-            background = GradientDrawable().apply {
-                setColor(Color.TRANSPARENT)
-                setStroke(px(1), pal.outlineVariant)
-                cornerRadius = px(24).toFloat()
-            }
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(24).toFloat(), pal.outlineVariant, px(1))
             setOnFocusChangeListener { _, focused ->
                 val lp = grid.layoutParams
                 lp.height = if (focused) px(96) else gridHeight
@@ -488,10 +488,10 @@ object ZaloCustomReaction {
         val customRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(input, LinearLayout.LayoutParams(0, px(44), 1f))
+            addView(input, LinearLayout.LayoutParams(0, px(48), 1f))
             addView(
                 sendBtn,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(44)).apply {
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(48)).apply {
                     marginStart = px(8)
                 },
             )
@@ -506,11 +506,11 @@ object ZaloCustomReaction {
         dlg.setContentView(root)
         dlg.show()
         dlg.window?.apply {
-            val w = (ctx.resources.displayMetrics.widthPixels * 0.92f).toInt().coerceAtMost(px(440))
-            setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLayout(M3Ui.dialogWidthPx(ctx, 440), ViewGroup.LayoutParams.WRAP_CONTENT)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            M3Ui.applySystemBars(this, pal.surfaceContainerHigh, dark)
+            M3Ui.applySystemBars(this, pal.surface, dark)
         }
+        M3Ui.animateDialogEntrance(root, ctx)
     }
 
     private fun sendEmoji(picker: ViewGroup, listener: Any, emoji: String, detachedAllowed: Boolean) {

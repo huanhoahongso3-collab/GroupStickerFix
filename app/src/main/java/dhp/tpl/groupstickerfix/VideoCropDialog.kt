@@ -229,7 +229,7 @@ object VideoCropDialog {
         )
 
         val progressText = TextView(ctx).apply {
-            setTextColor(0xFFCCCCCC.toInt())
+            setTextColor(pal.onSurfaceVariant)
             textSize = 12f
             gravity = Gravity.CENTER
             visibility = View.GONE
@@ -248,28 +248,30 @@ object VideoCropDialog {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, px(14), 0, 0)
         }
-        val rotateBtn = Button(ctx).apply {
+        val rotateBtn = TextView(ctx).apply {
             text = "↻ 90°"
-            isAllCaps = false
-            setTextColor(pal.onSecondaryContainer)
-            background = M3Ui.roundedBg(pal.secondaryContainer, px(999).toFloat(), rippleColor = pal.ripple)
+            textSize = 13.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            minimumHeight = px(48)
             setPadding(px(16), px(10), px(16), px(10))
+            M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer, rippleColor = pal.ripple)
         }
         val spacer = View(ctx)
-        val cancelBtn = Button(ctx).apply {
+        val cancelBtn = TextView(ctx).apply {
             text = Strings.cancel(vi)
-            isAllCaps = false
-            setTextColor(pal.onSurface)
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(999).toFloat(), pal.outlineVariant, 1, rippleColor = pal.ripple)
-            setPadding(px(16), px(10), px(16), px(10))
-        }
-        val cropBtn = Button(ctx).apply {
-            text = Strings.cropAndUse(vi)
-            isAllCaps = false
-            setTextColor(pal.onPrimary)
+            textSize = 13.5f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            background = M3Ui.roundedBg(pal.primary, px(999).toFloat(), rippleColor = pal.ripple)
+            minimumHeight = px(48)
+            setPadding(px(16), px(10), px(16), px(10))
+            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+        }
+        val cropBtn = TextView(ctx).apply {
+            text = Strings.cropAndUse(vi)
+            textSize = 13.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            minimumHeight = px(48)
             setPadding(px(20), px(10), px(20), px(10))
+            M3Ui.pillTextStyle(this, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
         }
 
         rotateBtn.setOnClickListener {
@@ -330,12 +332,12 @@ object VideoCropDialog {
             }.start()
         }
 
-        btnRow.addView(rotateBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(40)))
+        btnRow.addView(rotateBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         btnRow.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
-        btnRow.addView(cancelBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(40)).apply {
+        btnRow.addView(cancelBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })
-        btnRow.addView(cropBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(40)))
+        btnRow.addView(cropBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(btnRow)
 
         dialog.setOnDismissListener {
@@ -346,7 +348,12 @@ object VideoCropDialog {
 
         dialog.setContentView(root)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setLayout(
+            M3Ui.dialogWidthPx(ctx, 440),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
         dialog.show()
+        M3Ui.animateDialogEntrance(root, ctx)
     }
 
     private data class VideoInfo(
