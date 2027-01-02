@@ -2108,9 +2108,15 @@ object MessengerInstants {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val btn = M3Ui.expressiveOverlayIconButton(
+        val btn = M3Ui.createIconButton(
             ctx = ctx,
-            iconRes = android.R.drawable.stat_sys_download,
+            kind = M3Ui.IconKind.DOWNLOAD,
+            containerColor = 0xCC1C1E26.toInt(),
+            iconColor = Color.WHITE,
+            sizeDp = 48,
+            iconDp = 22,
+            cornerRadiusDp = M3Ui.Shape.LARGE,
+            elevationDp = 6,
             tagName = viewTag,
         ) {
             val url = try {
@@ -2122,7 +2128,7 @@ object MessengerInstants {
             val bmp = if (url == null) bitmapProvider() else null
             if (url == null && bmp == null) {
                 Toast.makeText(ctx, Strings.noMediaFoundYet(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
-                return@expressiveOverlayIconButton
+                return@createIconButton
             }
             Toast.makeText(ctx, Strings.downloading(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
             if (url != null) {
@@ -2132,7 +2138,7 @@ object MessengerInstants {
             }
         }
 
-        val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.END).apply {
+        val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.END).apply {
             bottomMargin = px(40)
             marginEnd = px(16)
         }
@@ -2144,9 +2150,15 @@ object MessengerInstants {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val btn = M3Ui.expressiveOverlayIconButton(
+        val btn = M3Ui.createIconButton(
             ctx = ctx,
-            iconRes = android.R.drawable.ic_menu_recent_history,
+            kind = M3Ui.IconKind.PHOTO_LIBRARY,
+            containerColor = 0xCC1C1E26.toInt(),
+            iconColor = Color.WHITE,
+            sizeDp = 48,
+            iconDp = 22,
+            cornerRadiusDp = M3Ui.Shape.LARGE,
+            elevationDp = 6,
             tagName = VAULT_BTN_TAG,
         ) {
             try {
@@ -2158,9 +2170,9 @@ object MessengerInstants {
             }
         }
 
-        val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.END).apply {
+        val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.END).apply {
             bottomMargin = px(40)
-            marginEnd = if (nextToDownload) px(68) else px(16)
+            marginEnd = if (nextToDownload) px(72) else px(16)
         }
         root.addView(btn, lp)
     }
@@ -2240,9 +2252,15 @@ object MessengerInstants {
         val dp = ctx.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
-        val btn = M3Ui.expressiveOverlayIconButton(
+        val btn = M3Ui.createIconButton(
             ctx = ctx,
-            iconRes = android.R.drawable.ic_menu_gallery,
+            kind = M3Ui.IconKind.UPLOAD,
+            containerColor = 0xCC1C1E26.toInt(),
+            iconColor = Color.WHITE,
+            sizeDp = 48,
+            iconDp = 22,
+            cornerRadiusDp = M3Ui.Shape.LARGE,
+            elevationDp = 6,
             tagName = UPLOAD_BTN_TAG,
         ) {
             try {
@@ -2271,7 +2289,7 @@ object MessengerInstants {
             }
         }
 
-        val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.START).apply {
+        val lp = FrameLayout.LayoutParams(px(48), px(48), Gravity.BOTTOM or Gravity.START).apply {
             bottomMargin = px(40)
             marginStart = px(16)
         }

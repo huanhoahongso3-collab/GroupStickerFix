@@ -6,10 +6,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
@@ -63,7 +65,7 @@ object InstantsVaultDialog {
 
     private class CellHolder(
         val iv: ImageView,
-        val badge: TextView,
+        val badge: View,
         val checkTv: TextView,
         val avIv: ImageView,
         val dateTv: TextView,
@@ -140,13 +142,14 @@ object InstantsVaultDialog {
         }
         val titleTv = TextView(ctx).apply {
             text = Strings.vaultTitle(vi)
-            textSize = 21f
+            textSize = 24f
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = -0.01f
+            typeface = M3Ui.fontBold
+            letterSpacing = -0.02f
         }
         val subTv = TextView(ctx).apply {
-            textSize = 12.5f
+            textSize = 13f
+            typeface = M3Ui.fontMedium
             setTextColor(pal.onSurfaceVariant)
             setPadding(0, px(2), 0, 0)
         }
@@ -162,39 +165,46 @@ object InstantsVaultDialog {
 
         val emptyTv = TextView(ctx).apply {
             text = Strings.vaultEmpty(vi)
-            textSize = 14.5f
+            textSize = 15f
+            typeface = M3Ui.fontMedium
             setTextColor(pal.onSurfaceVariant)
-            setLineSpacing(px(3).toFloat(), 1f)
+            setLineSpacing(px(4).toFloat(), 1f)
             gravity = Gravity.CENTER
-            setPadding(px(28), px(14), px(28), px(0))
+            setPadding(px(28), px(16), px(28), px(0))
         }
-        val emptyGlyph = TextView(ctx).apply {
-            text = "✦"
-            textSize = 24f
-            setTextColor(pal.onSurfaceVariant)
-            gravity = Gravity.CENTER
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(28).toFloat(), pal.outlineVariant, px(1))
+        val emptyIconBadge = FrameLayout(ctx).apply {
+            background = M3Ui.roundedBg(pal.primaryContainer, px(36).toFloat())
+            addView(
+                ImageView(ctx).apply {
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    setImageDrawable(
+                        M3Ui.createIconDrawable(ctx, M3Ui.IconKind.PHOTO_LIBRARY, pal.onPrimaryContainer, 34),
+                    )
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                FrameLayout.LayoutParams(px(34), px(34), Gravity.CENTER),
+            )
         }
         val emptyState = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(pal.surface)
             setPadding(px(24), px(48), px(24), px(48))
-            addView(emptyGlyph, LinearLayout.LayoutParams(px(56), px(56)))
+            addView(emptyIconBadge, LinearLayout.LayoutParams(px(72), px(72)))
             addView(emptyTv)
             visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
         }
 
         lateinit var adapter: BaseAdapter
-        lateinit var filterBtn: TextView
-        lateinit var selectBtn: TextView
-        lateinit var selectAllBtn: TextView
-        lateinit var clearBtn: TextView
-        lateinit var exportAllBtn: TextView
-        lateinit var exportFilteredBtn: TextView
+        lateinit var filterBtn: M3Ui.TonalChipHandle
+        lateinit var selectBtn: M3Ui.TonalChipHandle
+        lateinit var selectAllBtn: M3Ui.TonalChipHandle
+        lateinit var clearBtn: ImageButton
+        lateinit var exportAllBtn: M3Ui.TonalChipHandle
+        lateinit var exportFilteredBtn: M3Ui.TonalChipHandle
         lateinit var selectionDock: LinearLayout
-        lateinit var selExportBtn: TextView
-        lateinit var selDeleteBtn: TextView
+        lateinit var selExportBtn: M3Ui.TonalChipHandle
+        lateinit var selDeleteBtn: M3Ui.TonalChipHandle
         lateinit var actionScroll: HorizontalScrollView
 
         fun updateSelectionUi() {
@@ -203,23 +213,28 @@ object InstantsVaultDialog {
                 titleTv.text = Strings.vaultSelectedCount(vi, cnt)
                 subTv.text = Strings.vaultSelectedHint(vi, entries.size)
                 clearBtn.visibility = View.GONE
-                selectAllBtn.visibility = View.VISIBLE
+                selectAllBtn.view.visibility = View.VISIBLE
                 val allVisibleSelected = entries.isNotEmpty() && entries.all { it.id in selectedIds }
-                selectAllBtn.text = if (allVisibleSelected) Strings.deselectAll(vi) else Strings.selectAll(vi)
+                selectAllBtn.update(
+                    if (allVisibleSelected) Strings.deselectAll(vi) else Strings.selectAll(vi),
+                    null,
+                    null,
+                    null,
+                )
                 actionScroll.visibility = View.GONE
                 selectionDock.visibility = View.VISIBLE
-                selExportBtn.text = "${Strings.export(vi)} ($cnt)"
-                selDeleteBtn.text = "${Strings.delete(vi)} ($cnt)"
+                selExportBtn.update("${Strings.export(vi)} ($cnt)", null, null, null)
+                selDeleteBtn.update("${Strings.delete(vi)} ($cnt)", null, null, null)
                 val hasAny = cnt > 0
-                selExportBtn.alpha = if (hasAny) 1f else 0.45f
-                selDeleteBtn.alpha = if (hasAny) 1f else 0.45f
-                selExportBtn.isEnabled = hasAny
-                selDeleteBtn.isEnabled = hasAny
+                selExportBtn.view.alpha = if (hasAny) 1f else 0.45f
+                selDeleteBtn.view.alpha = if (hasAny) 1f else 0.45f
+                selExportBtn.view.isEnabled = hasAny
+                selDeleteBtn.view.isEnabled = hasAny
             } else {
                 titleTv.text = Strings.vaultTitle(vi)
                 updateSubtitle()
                 clearBtn.visibility = View.VISIBLE
-                selectAllBtn.visibility = View.GONE
+                selectAllBtn.view.visibility = View.GONE
                 actionScroll.visibility = View.VISIBLE
                 selectionDock.visibility = View.GONE
             }
@@ -242,13 +257,13 @@ object InstantsVaultDialog {
         }
 
         fun updateExportLabels() {
-            exportAllBtn.text = "${Strings.exportAll(vi)} (${allEntries.size})"
+            exportAllBtn.update("${Strings.exportAll(vi)} (${allEntries.size})", null, null, null)
             if (selectedSender == null) {
-                exportFilteredBtn.visibility = View.GONE
+                exportFilteredBtn.view.visibility = View.GONE
             } else {
                 val label = if (selectedSender == "") Strings.unknown(vi) else selectedSender
-                exportFilteredBtn.text = "${Strings.export(vi)} $label (${entries.size})"
-                exportFilteredBtn.visibility = View.VISIBLE
+                exportFilteredBtn.update("${Strings.export(vi)} $label (${entries.size})", null, null, null)
+                exportFilteredBtn.view.visibility = View.VISIBLE
             }
         }
 
@@ -269,15 +284,15 @@ object InstantsVaultDialog {
                 "" -> entries.addAll(allEntries.filter { it.sender.isBlank() })
                 else -> entries.addAll(allEntries.filter { it.sender == sender })
             }
-            filterBtn.text = when (sender) {
+            val filterLabel = when (sender) {
                 null -> Strings.vaultFilterAll(vi)
-                "" -> "✓ ${Strings.vaultFilterUnknown(vi)}"
-                else -> "✓ ${Strings.vaultFilterLabel(vi)}: $sender ▾"
+                "" -> Strings.vaultFilterUnknown(vi)
+                else -> "${Strings.vaultFilterLabel(vi)}: $sender"
             }
             if (sender == null) {
-                M3Ui.pillTextStyle(filterBtn, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+                filterBtn.update(filterLabel, pal.surfaceContainerHigh, pal.onSurface, M3Ui.IconKind.FILTER)
             } else {
-                M3Ui.pillTextStyle(filterBtn, pal.secondaryContainer, pal.onSecondaryContainer, rippleColor = pal.ripple)
+                filterBtn.update(filterLabel, pal.secondaryContainer, pal.onSecondaryContainer, M3Ui.IconKind.CHECK_CIRCLE)
             }
             updateSubtitle()
             updateEmptyState()
@@ -285,110 +300,106 @@ object InstantsVaultDialog {
             adapter.notifyDataSetChanged()
         }
 
-        selectAllBtn = TextView(ctx).apply {
-            text = Strings.selectAll(vi)
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(40)
-            setPadding(px(12), px(7), px(12), px(7))
-            M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer, rippleColor = pal.ripple)
-            visibility = View.GONE
-            setOnClickListener {
-                val allVisibleSelected = entries.isNotEmpty() && entries.all { it.id in selectedIds }
-                if (allVisibleSelected) {
-                    entries.forEach { selectedIds.remove(it.id) }
-                } else {
-                    entries.forEach { selectedIds.add(it.id) }
-                }
-                updateSelectionUi()
-                adapter.notifyDataSetChanged()
-            }
-        }
-
-        clearBtn = TextView(ctx).apply {
-            text = Strings.clear(vi)
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(px(12), px(7), px(12), px(7))
-            M3Ui.pillTextStyle(this, pal.errorContainer, pal.onErrorContainer)
-            setOnClickListener {
-                if (allEntries.isEmpty()) return@setOnClickListener
-                val doClearAll = {
-                    M3Ui.showExpressiveDialog(
-                        ctx = ctx,
-                        title = Strings.vaultClearTitle(vi),
-                        message = Strings.vaultClearMessage(vi, allEntries.size),
-                        positiveText = Strings.clearAll(vi),
-                        destructive = true,
-                        onPositive = {
-                            InstantsVault.clearAll(ctx)
-                            allEntries.clear()
-                            entries.clear()
-                            selectedSender = null
-                            thumbCache.evictAll()
-                            applyFilter(null)
-                            Toast.makeText(ctx, Strings.vaultCleared(vi), Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                }
-                val sender = selectedSender
-                if (sender == null) {
-                    doClearAll()
-                } else {
-                    val personLabel = if (sender.isEmpty()) Strings.unknown(vi) else sender
-                    val personCount = entries.size
-                    M3Ui.showExpressiveChoiceDialog(
-                        ctx = ctx,
-                        title = Strings.vaultClearChoiceTitle(vi),
-                        items = listOf(
-                            Strings.vaultClearPersonOption(vi, personLabel, personCount),
-                            Strings.vaultClearAllOption(vi, allEntries.size),
-                        ),
-                        selectedIndex = -1,
-                        onSelect = { which ->
-                            if (which == 0) {
-                                M3Ui.showExpressiveDialog(
-                                    ctx = ctx,
-                                    title = Strings.vaultClearPersonTitle(vi, personLabel),
-                                    message = Strings.vaultClearPersonMessage(vi, personLabel, personCount),
-                                    positiveText = Strings.delete(vi),
-                                    destructive = true,
-                                    onPositive = {
-                                        val ids = entries.map { it.id }
-                                        InstantsVault.deleteEntries(ctx, ids)
-                                        ids.forEach { thumbCache.remove(it) }
-                                        val idSet = ids.toHashSet()
-                                        allEntries.removeAll { it.id in idSet }
-                                        entries.clear()
-                                        applyFilter(null)
-                                        Toast.makeText(ctx, Strings.vaultDeletedCount(vi, personCount), Toast.LENGTH_SHORT).show()
-                                    },
-                                )
-                            } else {
-                                doClearAll()
-                            }
-                        },
-                    )
-                }
-            }
-        }
-
-        val closeBtn = M3Ui.expressiveOverlayIconButton(
+        selectAllBtn = M3Ui.createTonalChip(
             ctx = ctx,
-            iconRes = android.R.drawable.ic_menu_close_clear_cancel,
+            pal = pal,
+            text = Strings.selectAll(vi),
+            iconKind = M3Ui.IconKind.SELECT_ALL,
+            bgColor = pal.secondaryContainer,
+            fgColor = pal.onSecondaryContainer,
+        ) {
+            val allVisibleSelected = entries.isNotEmpty() && entries.all { it.id in selectedIds }
+            if (allVisibleSelected) {
+                entries.forEach { selectedIds.remove(it.id) }
+            } else {
+                entries.forEach { selectedIds.add(it.id) }
+            }
+            updateSelectionUi()
+            adapter.notifyDataSetChanged()
+        }.also { it.view.visibility = View.GONE }
+
+        clearBtn = M3Ui.createIconButton(
+            ctx = ctx,
+            kind = M3Ui.IconKind.DELETE,
+            containerColor = pal.errorContainer,
+            iconColor = pal.onErrorContainer,
+            contentDesc = Strings.clear(vi),
+        ) {
+            if (allEntries.isEmpty()) return@createIconButton
+            val doClearAll = {
+                M3Ui.showExpressiveDialog(
+                    ctx = ctx,
+                    title = Strings.vaultClearTitle(vi),
+                    message = Strings.vaultClearMessage(vi, allEntries.size),
+                    positiveText = Strings.clearAll(vi),
+                    destructive = true,
+                    onPositive = {
+                        InstantsVault.clearAll(ctx)
+                        allEntries.clear()
+                        entries.clear()
+                        selectedSender = null
+                        thumbCache.evictAll()
+                        applyFilter(null)
+                        Toast.makeText(ctx, Strings.vaultCleared(vi), Toast.LENGTH_SHORT).show()
+                    },
+                )
+            }
+            val sender = selectedSender
+            if (sender == null) {
+                doClearAll()
+            } else {
+                val personLabel = if (sender.isEmpty()) Strings.unknown(vi) else sender
+                val personCount = entries.size
+                M3Ui.showExpressiveChoiceDialog(
+                    ctx = ctx,
+                    title = Strings.vaultClearChoiceTitle(vi),
+                    items = listOf(
+                        Strings.vaultClearPersonOption(vi, personLabel, personCount),
+                        Strings.vaultClearAllOption(vi, allEntries.size),
+                    ),
+                    selectedIndex = -1,
+                    onSelect = { which ->
+                        if (which == 0) {
+                            M3Ui.showExpressiveDialog(
+                                ctx = ctx,
+                                title = Strings.vaultClearPersonTitle(vi, personLabel),
+                                message = Strings.vaultClearPersonMessage(vi, personLabel, personCount),
+                                positiveText = Strings.delete(vi),
+                                destructive = true,
+                                onPositive = {
+                                    val ids = entries.map { it.id }
+                                    InstantsVault.deleteEntries(ctx, ids)
+                                    ids.forEach { thumbCache.remove(it) }
+                                    val idSet = ids.toHashSet()
+                                    allEntries.removeAll { it.id in idSet }
+                                    entries.clear()
+                                    applyFilter(null)
+                                    Toast.makeText(ctx, Strings.vaultDeletedCount(vi, personCount), Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        } else {
+                            doClearAll()
+                        }
+                    },
+                )
+            }
+        }
+
+        val closeBtn = M3Ui.createIconButton(
+            ctx = ctx,
+            kind = M3Ui.IconKind.CLOSE,
             containerColor = pal.surfaceContainerHigh,
             iconColor = pal.onSurface,
-            strokeColor = pal.outlineVariant,
             contentDesc = Strings.close(vi),
         ) {
             if (selectionMode) exitSelectionMode() else dialog.dismiss()
         }
 
         header.addView(titleCol)
-        header.addView(selectAllBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        header.addView(selectAllBtn.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })
-        header.addView(clearBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        header.addView(clearBtn, LinearLayout.LayoutParams(px(48), px(48)).apply {
             marginEnd = px(8)
         })
         header.addView(closeBtn, LinearLayout.LayoutParams(px(48), px(48)))
@@ -401,205 +412,199 @@ object InstantsVaultDialog {
             setPadding(px(16), px(4), px(16), px(12))
             setBackgroundColor(pal.surface)
         }
-        filterBtn = TextView(ctx).apply {
-            text = Strings.vaultFilterAll(vi)
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(40)
-            setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
-            setOnClickListener {
-                val counts = LinkedHashMap<String, Int>()
-                var unknownCount = 0
-                for (e in allEntries) {
-                    val s = e.sender.trim()
-                    if (s.isEmpty()) unknownCount++ else counts[s] = (counts[s] ?: 0) + 1
-                }
-                val sortedSenders = counts.entries
-                    .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
-                val items = ArrayList<M3Ui.AvatarChoiceItem>()
-                val values = ArrayList<String?>()
+        filterBtn = M3Ui.createTonalChip(
+            ctx = ctx,
+            pal = pal,
+            text = Strings.vaultFilterAll(vi),
+            iconKind = M3Ui.IconKind.FILTER,
+            bgColor = pal.surfaceContainerHigh,
+            fgColor = pal.onSurface,
+        ) {
+            val counts = LinkedHashMap<String, Int>()
+            var unknownCount = 0
+            for (e in allEntries) {
+                val s = e.sender.trim()
+                if (s.isEmpty()) unknownCount++ else counts[s] = (counts[s] ?: 0) + 1
+            }
+            val sortedSenders = counts.entries
+                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            val items = ArrayList<M3Ui.AvatarChoiceItem>()
+            val values = ArrayList<String?>()
+            items.add(
+                M3Ui.AvatarChoiceItem(
+                    title = Strings.all(vi),
+                    subtitle = Strings.vaultSavedCount(vi, allEntries.size),
+                    fallbackGlyph = "✦",
+                    avatar = null,
+                )
+            )
+            values.add(null)
+            for ((name, cnt) in sortedSenders) {
                 items.add(
                     M3Ui.AvatarChoiceItem(
-                        title = Strings.all(vi),
-                        subtitle = Strings.vaultSavedCount(vi, allEntries.size),
-                        fallbackGlyph = "✦",
+                        title = name,
+                        subtitle = Strings.vaultSavedCount(vi, cnt),
+                        fallbackGlyph = name,
+                        avatar = loadAvatarBitmap(ctx, name),
+                    )
+                )
+                values.add(name)
+            }
+            if (unknownCount > 0) {
+                items.add(
+                    M3Ui.AvatarChoiceItem(
+                        title = Strings.unknown(vi),
+                        subtitle = Strings.vaultSavedCount(vi, unknownCount),
+                        fallbackGlyph = "?",
                         avatar = null,
                     )
                 )
-                values.add(null)
-                for ((name, cnt) in sortedSenders) {
-                    items.add(
-                        M3Ui.AvatarChoiceItem(
-                            title = name,
-                            subtitle = Strings.vaultSavedCount(vi, cnt),
-                            fallbackGlyph = name,
-                            avatar = loadAvatarBitmap(ctx, name),
-                        )
+                values.add("")
+            }
+            val checkedIdx = values.indexOf(selectedSender).coerceAtLeast(0)
+            M3Ui.showExpressiveAvatarChoiceDialog(
+                ctx = ctx,
+                title = Strings.vaultFilterByPerson(vi),
+                items = items,
+                selectedIndex = checkedIdx,
+                onSelect = { which -> applyFilter(values[which]) },
+            )
+        }
+        exportFilteredBtn = M3Ui.createTonalChip(
+            ctx = ctx,
+            pal = pal,
+            text = "",
+            iconKind = M3Ui.IconKind.DOWNLOAD,
+            bgColor = pal.primaryContainer,
+            fgColor = pal.onPrimaryContainer,
+        ) {
+            if (entries.isEmpty()) {
+                Toast.makeText(ctx, Strings.vaultNothingToExport(vi), Toast.LENGTH_SHORT).show()
+                return@createTonalChip
+            }
+            val filterDesc = selectedSender?.let { Strings.vaultFromSuffix(vi, it) } ?: ""
+            M3Ui.showExpressiveDialog(
+                ctx = ctx,
+                title = Strings.vaultExportTitle(vi),
+                message = Strings.vaultExportMessage(vi, entries.size, filterDesc),
+                positiveText = Strings.export(vi),
+                onPositive = {
+                    Toast.makeText(ctx, Strings.vaultExporting(vi, entries.size), Toast.LENGTH_SHORT).show()
+                    InstantsVault.exportAllToGallery(ctx.applicationContext, entries)
+                },
+            )
+        }.also { it.view.visibility = View.GONE }
+        exportAllBtn = M3Ui.createTonalChip(
+            ctx = ctx,
+            pal = pal,
+            text = "${Strings.exportAll(vi)} (${allEntries.size})",
+            iconKind = M3Ui.IconKind.DOWNLOAD,
+            bgColor = pal.primaryContainer,
+            fgColor = pal.onPrimaryContainer,
+        ) {
+            if (allEntries.isEmpty()) {
+                Toast.makeText(ctx, Strings.vaultNothingToExport(vi), Toast.LENGTH_SHORT).show()
+                return@createTonalChip
+            }
+            M3Ui.showExpressiveDialog(
+                ctx = ctx,
+                title = Strings.vaultExportAllTitle(vi),
+                message = Strings.vaultExportAllMessage(vi, allEntries.size),
+                positiveText = Strings.export(vi),
+                onPositive = {
+                    Toast.makeText(ctx, Strings.vaultExporting(vi, allEntries.size), Toast.LENGTH_SHORT).show()
+                    InstantsVault.exportAllToGallery(ctx.applicationContext, allEntries)
+                },
+            )
+        }
+        selectBtn = M3Ui.createTonalChip(
+            ctx = ctx,
+            pal = pal,
+            text = Strings.select(vi),
+            iconKind = M3Ui.IconKind.SELECT_ALL,
+            bgColor = pal.surfaceContainerHigh,
+            fgColor = pal.onSurface,
+        ) {
+            if (entries.isEmpty()) {
+                Toast.makeText(ctx, Strings.vaultNothingToSelect(vi), Toast.LENGTH_SHORT).show()
+                return@createTonalChip
+            }
+            enterSelectionMode()
+        }
+        actionBar.addView(filterBtn.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
+        actionBar.addView(selectBtn.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
+        actionBar.addView(exportFilteredBtn.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
+        val backupZipBtn = M3Ui.createTonalChip(
+            ctx = ctx,
+            pal = pal,
+            text = Strings.vaultBackupZip(vi),
+            iconKind = M3Ui.IconKind.BACKUP,
+            bgColor = pal.surfaceContainerHigh,
+            fgColor = pal.onSurface,
+        ) {
+            val target = if (selectedSender == null) allEntries else entries
+            if (target.isEmpty()) {
+                Toast.makeText(ctx, Strings.vaultNothingToBackup(vi), Toast.LENGTH_SHORT).show()
+                return@createTonalChip
+            }
+            M3Ui.showExpressiveDialog(
+                ctx = ctx,
+                title = Strings.vaultBackupTitle(vi),
+                message = Strings.vaultBackupMessage(vi, target.size),
+                positiveText = Strings.vaultBackupZip(vi),
+                onPositive = {
+                    Toast.makeText(ctx, Strings.vaultCreatingBackup(vi), Toast.LENGTH_SHORT).show()
+                    InstantsVault.exportBackupZip(ctx.applicationContext, target)
+                },
+            )
+        }
+        val restoreZipBtn = M3Ui.createTonalChip(
+            ctx = ctx,
+            pal = pal,
+            text = Strings.vaultRestoreZip(vi),
+            iconKind = M3Ui.IconKind.RESTORE,
+            bgColor = pal.surfaceContainerHigh,
+            fgColor = pal.onSurface,
+        ) {
+            val act = findActivity(ctx)
+            if (act == null) {
+                Toast.makeText(ctx, Strings.vaultCannotOpenPicker(vi), Toast.LENGTH_SHORT).show()
+                return@createTonalChip
+            }
+            pendingRestoreOnDone = { _ ->
+                missingAvatars.clear()
+                allEntries.clear()
+                allEntries.addAll(InstantsVault.listEntries(appCtx))
+                applyFilter(selectedSender)
+            }
+            try {
+                val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                    type = "application/zip"
+                    putExtra(
+                        android.content.Intent.EXTRA_MIME_TYPES,
+                        arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
                     )
-                    values.add(name)
                 }
-                if (unknownCount > 0) {
-                    items.add(
-                        M3Ui.AvatarChoiceItem(
-                            title = Strings.unknown(vi),
-                            subtitle = Strings.vaultSavedCount(vi, unknownCount),
-                            fallbackGlyph = "?",
-                            avatar = null,
-                        )
-                    )
-                    values.add("")
-                }
-                val checkedIdx = values.indexOf(selectedSender).coerceAtLeast(0)
-                M3Ui.showExpressiveAvatarChoiceDialog(
-                    ctx = ctx,
-                    title = Strings.vaultFilterByPerson(vi),
-                    items = items,
-                    selectedIndex = checkedIdx,
-                    onSelect = { which -> applyFilter(values[which]) },
-                )
+                act.startActivityForResult(intent, InstantsVault.REQ_RESTORE_VAULT_ZIP)
+            } catch (t: Throwable) {
+                pendingRestoreOnDone = null
+                Toast.makeText(ctx, Strings.vaultFailedOpenPicker(vi, t.message), Toast.LENGTH_SHORT).show()
             }
         }
-        exportFilteredBtn = TextView(ctx).apply {
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(40)
-            setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer, rippleColor = pal.ripple)
-            visibility = View.GONE
-            setOnClickListener {
-                if (entries.isEmpty()) {
-                    Toast.makeText(ctx, Strings.vaultNothingToExport(vi), Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                val filterDesc = selectedSender?.let { Strings.vaultFromSuffix(vi, it) } ?: ""
-                M3Ui.showExpressiveDialog(
-                    ctx = ctx,
-                    title = Strings.vaultExportTitle(vi),
-                    message = Strings.vaultExportMessage(vi, entries.size, filterDesc),
-                    positiveText = Strings.export(vi),
-                    onPositive = {
-                        Toast.makeText(ctx, Strings.vaultExporting(vi, entries.size), Toast.LENGTH_SHORT).show()
-                        InstantsVault.exportAllToGallery(ctx.applicationContext, entries)
-                    },
-                )
-            }
-        }
-        exportAllBtn = TextView(ctx).apply {
-            text = "${Strings.exportAll(vi)} (${allEntries.size})"
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(40)
-            setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer, rippleColor = pal.ripple)
-            setOnClickListener {
-                if (allEntries.isEmpty()) {
-                    Toast.makeText(ctx, Strings.vaultNothingToExport(vi), Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                M3Ui.showExpressiveDialog(
-                    ctx = ctx,
-                    title = Strings.vaultExportAllTitle(vi),
-                    message = Strings.vaultExportAllMessage(vi, allEntries.size),
-                    positiveText = Strings.export(vi),
-                    onPositive = {
-                        Toast.makeText(ctx, Strings.vaultExporting(vi, allEntries.size), Toast.LENGTH_SHORT).show()
-                        InstantsVault.exportAllToGallery(ctx.applicationContext, allEntries)
-                    },
-                )
-            }
-        }
-        selectBtn = TextView(ctx).apply {
-            text = Strings.select(vi)
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(40)
-            setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
-            setOnClickListener {
-                if (entries.isEmpty()) {
-                    Toast.makeText(ctx, Strings.vaultNothingToSelect(vi), Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                enterSelectionMode()
-            }
-        }
-        actionBar.addView(filterBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        actionBar.addView(exportAllBtn.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })
-        actionBar.addView(selectBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        actionBar.addView(backupZipBtn.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })
-        actionBar.addView(exportFilteredBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = px(8)
-        })
-        val backupZipBtn = TextView(ctx).apply {
-            text = Strings.vaultBackupZip(vi)
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(40)
-            setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
-            setOnClickListener {
-                val target = if (selectedSender == null) allEntries else entries
-                if (target.isEmpty()) {
-                    Toast.makeText(ctx, Strings.vaultNothingToBackup(vi), Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                M3Ui.showExpressiveDialog(
-                    ctx = ctx,
-                    title = Strings.vaultBackupTitle(vi),
-                    message = Strings.vaultBackupMessage(vi, target.size),
-                    positiveText = Strings.vaultBackupZip(vi),
-                    onPositive = {
-                        Toast.makeText(ctx, Strings.vaultCreatingBackup(vi), Toast.LENGTH_SHORT).show()
-                        InstantsVault.exportBackupZip(ctx.applicationContext, target)
-                    },
-                )
-            }
-        }
-        val restoreZipBtn = TextView(ctx).apply {
-            text = Strings.vaultRestoreZip(vi)
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(40)
-            setPadding(px(14), px(8), px(14), px(8))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
-            setOnClickListener {
-                val act = findActivity(ctx)
-                if (act == null) {
-                    Toast.makeText(ctx, Strings.vaultCannotOpenPicker(vi), Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                pendingRestoreOnDone = { _ ->
-                    missingAvatars.clear()
-                    allEntries.clear()
-                    allEntries.addAll(InstantsVault.listEntries(appCtx))
-                    applyFilter(selectedSender)
-                }
-                try {
-                    val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(android.content.Intent.CATEGORY_OPENABLE)
-                        type = "application/zip"
-                        putExtra(
-                            android.content.Intent.EXTRA_MIME_TYPES,
-                            arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
-                        )
-                    }
-                    act.startActivityForResult(intent, InstantsVault.REQ_RESTORE_VAULT_ZIP)
-                } catch (t: Throwable) {
-                    pendingRestoreOnDone = null
-                    Toast.makeText(ctx, Strings.vaultFailedOpenPicker(vi, t.message), Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        actionBar.addView(exportAllBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = px(8)
-        })
-        actionBar.addView(backupZipBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = px(8)
-        })
-        actionBar.addView(restoreZipBtn)
+        actionBar.addView(restoreZipBtn.view)
         actionScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
             setBackgroundColor(pal.surface)
@@ -612,7 +617,7 @@ object InstantsVaultDialog {
         val numCols = (widthDp / 120).coerceIn(3, 6)
         val gridSpacing = px(6)
         val cellSize = (ctx.resources.displayMetrics.widthPixels - gridSpacing * (numCols + 1)) / numCols
-        val cardRadius = px(M3Ui.Shape.LARGE).toFloat()
+        val cardRadius = px(20).toFloat()
 
         adapter = object : BaseAdapter() {
             override fun getCount(): Int = entries.size
@@ -623,7 +628,7 @@ object InstantsVaultDialog {
                 val entry = entries[position]
                 val cell = (convertView as? FrameLayout) ?: FrameLayout(ctx).apply {
                     layoutParams = ViewGroup.LayoutParams(cellSize, cellSize)
-                    background = M3Ui.roundedBg(pal.surfaceContainer, cardRadius, pal.outlineVariant, 1)
+                    background = M3Ui.roundedBg(pal.surfaceContainer, cardRadius)
                     M3Ui.clipRounded(this, cardRadius)
                     val imgView = ImageView(ctx).apply {
                         scaleType = ImageView.ScaleType.CENTER_CROP
@@ -633,31 +638,31 @@ object InstantsVaultDialog {
                         FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
                     )
                     val checkView = TextView(ctx).apply {
-                        textSize = 12f
-                        setTypeface(typeface, Typeface.BOLD)
+                        textSize = 12.5f
+                        typeface = M3Ui.fontBold
                         gravity = Gravity.CENTER
                     }
                     addView(
                         checkView,
-                        FrameLayout.LayoutParams(px(22), px(22), Gravity.TOP or Gravity.START).apply {
+                        FrameLayout.LayoutParams(px(24), px(24), Gravity.TOP or Gravity.START).apply {
                             topMargin = px(8)
                             marginStart = px(8)
                         },
                     )
-                    val badgeView = TextView(ctx).apply {
-                        text = "▶"
-                        textSize = 11f
-                        setTextColor(Color.WHITE)
-                        setPadding(px(7), px(3), px(7), px(3))
-                        background = M3Ui.roundedBg(0xCC111217.toInt(), px(M3Ui.Shape.FULL).toFloat(), 0x44FFFFFF, 1)
+                    val badgeView = FrameLayout(ctx).apply {
+                        background = M3Ui.roundedBg(0xCC111217.toInt(), px(13).toFloat())
+                        addView(
+                            ImageView(ctx).apply {
+                                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                                setImageDrawable(M3Ui.createIconDrawable(ctx, M3Ui.IconKind.PLAY, Color.WHITE, 12))
+                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            },
+                            FrameLayout.LayoutParams(px(12), px(12), Gravity.CENTER),
+                        )
                     }
                     addView(
                         badgeView,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            Gravity.TOP or Gravity.END,
-                        ).apply {
+                        FrameLayout.LayoutParams(px(26), px(26), Gravity.TOP or Gravity.END).apply {
                             topMargin = px(8)
                             marginEnd = px(8)
                         },
@@ -679,7 +684,9 @@ object InstantsVaultDialog {
                     val dateView = TextView(ctx).apply {
                         textSize = 10f
                         setTextColor(Color.WHITE)
-                        setTypeface(typeface, Typeface.BOLD)
+                        typeface = M3Ui.fontMedium
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
                     }
                     bottomChip.addView(dateView)
                     addView(
@@ -710,13 +717,13 @@ object InstantsVaultDialog {
                     if (isSelected) {
                         checkTv.text = "✓"
                         checkTv.setTextColor(pal.onPrimary)
-                        checkTv.background = M3Ui.roundedBg(pal.primary, px(11).toFloat())
+                        checkTv.background = M3Ui.roundedBg(pal.primary, px(12).toFloat())
                         cell.foreground = M3Ui.roundedBg(0, cardRadius, pal.primary, px(3))
-                        cell.scaleX = 0.94f
-                        cell.scaleY = 0.94f
+                        cell.scaleX = 0.92f
+                        cell.scaleY = 0.92f
                     } else {
                         checkTv.text = ""
-                        checkTv.background = M3Ui.roundedBg(0x66111217.toInt(), px(11).toFloat(), 0xCCFFFFFF.toInt(), px(2))
+                        checkTv.background = M3Ui.roundedBg(0x66111217.toInt(), px(12).toFloat(), 0xCCFFFFFF.toInt(), px(2))
                         cell.foreground = null
                         cell.scaleX = 1f
                         cell.scaleY = 1f
@@ -830,75 +837,77 @@ object InstantsVaultDialog {
         selectionDock = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(28).toFloat(), pal.outlineVariant, 1)
-            elevation = px(10).toFloat()
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(28).toFloat())
+            elevation = px(12).toFloat()
             setPadding(px(12), px(10), px(12), px(10))
             visibility = View.GONE
         }
-        selExportBtn = TextView(ctx).apply {
-            textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(44)
-            setPadding(px(16), px(10), px(16), px(10))
-            M3Ui.pillTextStyle(this, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
-            setOnClickListener {
-                val chosen = entries.filter { it.id in selectedIds }
-                if (chosen.isEmpty()) return@setOnClickListener
-                M3Ui.showExpressiveDialog(
-                    ctx = ctx,
-                    title = Strings.vaultExportSelectedTitle(vi),
-                    message = Strings.vaultExportSelectedMessage(vi, chosen.size),
-                    positiveText = Strings.export(vi),
-                    onPositive = {
-                        Toast.makeText(ctx, Strings.vaultExporting(vi, chosen.size), Toast.LENGTH_SHORT).show()
-                        InstantsVault.exportAllToGallery(ctx.applicationContext, chosen)
-                        exitSelectionMode()
-                    },
-                    dark = dark,
-                )
-            }
-        }
-        selDeleteBtn = TextView(ctx).apply {
-            textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
-            minimumHeight = px(44)
-            setPadding(px(16), px(10), px(16), px(10))
-            M3Ui.pillTextStyle(this, pal.errorContainer, pal.onErrorContainer, rippleColor = pal.ripple)
-            setOnClickListener {
-                val count = selectedIds.size
-                if (count == 0) return@setOnClickListener
-                M3Ui.showExpressiveDialog(
-                    ctx = ctx,
-                    title = Strings.vaultDeleteSelectedTitle(vi),
-                    message = Strings.vaultDeleteSelectedMessage(vi, count),
-                    positiveText = Strings.delete(vi),
-                    destructive = true,
-                    onPositive = {
-                        val ids = selectedIds.toList()
-                        InstantsVault.deleteEntries(ctx, ids)
-                        ids.forEach { thumbCache.remove(it) }
-                        val idSet = ids.toHashSet()
-                        allEntries.removeAll { it.id in idSet }
-                        entries.removeAll { it.id in idSet }
-                        exitSelectionMode()
-                        if (selectedSender != null && entries.isEmpty()) {
-                            applyFilter(null)
-                        } else {
-                            updateSubtitle()
-                            updateEmptyState()
-                            updateExportLabels()
-                            adapter.notifyDataSetChanged()
-                        }
-                        Toast.makeText(ctx, Strings.vaultDeletedCount(vi, count), Toast.LENGTH_SHORT).show()
-                    },
-                    dark = dark,
-                )
-            }
-        }
-        selectionDock.addView(selExportBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        selExportBtn = M3Ui.createTonalChip(
+            ctx = ctx,
+            pal = pal,
+            text = "",
+            iconKind = M3Ui.IconKind.DOWNLOAD,
+            bgColor = pal.primary,
+            fgColor = pal.onPrimary,
+            minHeightDp = 44,
+        ) {
+            val chosen = entries.filter { it.id in selectedIds }
+            if (chosen.isEmpty()) return@createTonalChip
+            M3Ui.showExpressiveDialog(
+                ctx = ctx,
+                title = Strings.vaultExportSelectedTitle(vi),
+                message = Strings.vaultExportSelectedMessage(vi, chosen.size),
+                positiveText = Strings.export(vi),
+                onPositive = {
+                    Toast.makeText(ctx, Strings.vaultExporting(vi, chosen.size), Toast.LENGTH_SHORT).show()
+                    InstantsVault.exportAllToGallery(ctx.applicationContext, chosen)
+                    exitSelectionMode()
+                },
+                dark = dark,
+            )
+        }.also { it.view.gravity = Gravity.CENTER }
+        selDeleteBtn = M3Ui.createTonalChip(
+            ctx = ctx,
+            pal = pal,
+            text = "",
+            iconKind = M3Ui.IconKind.DELETE,
+            bgColor = pal.errorContainer,
+            fgColor = pal.onErrorContainer,
+            minHeightDp = 44,
+        ) {
+            val count = selectedIds.size
+            if (count == 0) return@createTonalChip
+            M3Ui.showExpressiveDialog(
+                ctx = ctx,
+                title = Strings.vaultDeleteSelectedTitle(vi),
+                message = Strings.vaultDeleteSelectedMessage(vi, count),
+                positiveText = Strings.delete(vi),
+                destructive = true,
+                onPositive = {
+                    val ids = selectedIds.toList()
+                    InstantsVault.deleteEntries(ctx, ids)
+                    ids.forEach { thumbCache.remove(it) }
+                    val idSet = ids.toHashSet()
+                    allEntries.removeAll { it.id in idSet }
+                    entries.removeAll { it.id in idSet }
+                    exitSelectionMode()
+                    if (selectedSender != null && entries.isEmpty()) {
+                        applyFilter(null)
+                    } else {
+                        updateSubtitle()
+                        updateEmptyState()
+                        updateExportLabels()
+                        adapter.notifyDataSetChanged()
+                    }
+                    Toast.makeText(ctx, Strings.vaultDeletedCount(vi, count), Toast.LENGTH_SHORT).show()
+                },
+                dark = dark,
+            )
+        }.also { it.view.gravity = Gravity.CENTER }
+        selectionDock.addView(selExportBtn.view, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = px(10)
         })
-        selectionDock.addView(selDeleteBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        selectionDock.addView(selDeleteBtn.view, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         root.addView(emptyState, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -985,31 +994,36 @@ object InstantsVaultDialog {
         val topBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(14), px(14), px(14), px(12))
-            setBackgroundColor(0x99000000.toInt())
+            setPadding(px(14), px(14), px(14), px(20))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xCC000000.toInt(), 0x00000000),
+            )
         }
-        val backBtn = M3Ui.expressiveOverlayIconButton(
+        val backBtn = M3Ui.createIconButton(
             ctx = ctx,
-            iconRes = android.R.drawable.ic_menu_close_clear_cancel,
-            containerColor = pal.surfaceContainerHigh,
-            iconColor = pal.onSurface,
-            strokeColor = pal.outlineVariant,
+            kind = M3Ui.IconKind.ARROW_BACK,
+            containerColor = 0xCC1C1E26.toInt(),
+            iconColor = Color.WHITE,
+            contentDesc = Strings.close(vi),
         ) {
             try { videoView.stopPlayback() } catch (_: Throwable) {}
             viewer.dismiss()
         }
         val infoTv = TextView(ctx).apply {
-            textSize = 13.5f
-            setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            typeface = M3Ui.fontBold
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
             setPadding(px(12), 0, px(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val viewerAvatarHolder = FrameLayout(ctx).apply {
             visibility = View.GONE
         }
-        topBar.addView(backBtn, LinearLayout.LayoutParams(px(40), px(40)))
-        topBar.addView(viewerAvatarHolder, LinearLayout.LayoutParams(px(34), px(34)).apply {
+        topBar.addView(backBtn, LinearLayout.LayoutParams(px(48), px(48)))
+        topBar.addView(viewerAvatarHolder, LinearLayout.LayoutParams(px(36), px(36)).apply {
             marginStart = px(10)
         })
         topBar.addView(infoTv)
@@ -1022,31 +1036,29 @@ object InstantsVaultDialog {
         val dock = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = M3Ui.roundedBg(0xDD1C1E26.toInt(), px(28).toFloat(), pal.outlineVariant, 1)
-            elevation = px(8).toFloat()
+            background = M3Ui.roundedBg(0xE61C1E26.toInt(), px(28).toFloat())
+            elevation = px(10).toFloat()
             setPadding(px(10), px(8), px(10), px(8))
         }
 
         lateinit var renderCurrent: () -> Unit
 
-        val prevBtn = M3Ui.expressiveOverlayIconButton(
+        val prevBtn = M3Ui.createIconButton(
             ctx = ctx,
-            iconRes = android.R.drawable.ic_media_previous,
+            kind = M3Ui.IconKind.CHEVRON_LEFT,
             containerColor = pal.surfaceContainerHigh,
             iconColor = pal.onSurface,
-            strokeColor = 0,
         ) {
             if (idx > 0) {
                 idx--
                 renderCurrent()
             }
         }
-        val nextBtn = M3Ui.expressiveOverlayIconButton(
+        val nextBtn = M3Ui.createIconButton(
             ctx = ctx,
-            iconRes = android.R.drawable.ic_media_next,
+            kind = M3Ui.IconKind.CHEVRON_RIGHT,
             containerColor = pal.surfaceContainerHigh,
             iconColor = pal.onSurface,
-            strokeColor = 0,
         ) {
             if (idx < entries.size - 1) {
                 idx++
@@ -1056,30 +1068,28 @@ object InstantsVaultDialog {
         val spacer = View(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
-        val saveBtn = M3Ui.expressiveOverlayIconButton(
+        val saveBtn = M3Ui.createIconButton(
             ctx = ctx,
-            iconRes = android.R.drawable.stat_sys_download,
+            kind = M3Ui.IconKind.DOWNLOAD,
             containerColor = pal.primaryContainer,
             iconColor = pal.onPrimaryContainer,
-            strokeColor = 0,
         ) {
-            val e = entries.getOrNull(idx) ?: return@expressiveOverlayIconButton
+            val e = entries.getOrNull(idx) ?: return@createIconButton
             val file = InstantsVault.fileFor(ctx, e)
             if (!file.exists()) {
                 Toast.makeText(ctx, Strings.vaultFileMissing(vi), Toast.LENGTH_SHORT).show()
-                return@expressiveOverlayIconButton
+                return@createIconButton
             }
             Toast.makeText(ctx, Strings.vaultSavingToGallery(vi), Toast.LENGTH_SHORT).show()
             InstantsVault.saveLocalFileToGallery(ctx.applicationContext, file, e.isVideo)
         }
-        val delBtn = M3Ui.expressiveOverlayIconButton(
+        val delBtn = M3Ui.createIconButton(
             ctx = ctx,
-            iconRes = android.R.drawable.ic_menu_delete,
+            kind = M3Ui.IconKind.DELETE,
             containerColor = pal.errorContainer,
             iconColor = pal.onErrorContainer,
-            strokeColor = 0,
         ) {
-            val e = entries.getOrNull(idx) ?: return@expressiveOverlayIconButton
+            val e = entries.getOrNull(idx) ?: return@createIconButton
             M3Ui.showExpressiveDialog(
                 ctx = ctx,
                 title = Strings.vaultDeleteOneTitle(vi),
@@ -1103,7 +1113,7 @@ object InstantsVaultDialog {
             )
         }
 
-        val btnSize = px(44)
+        val btnSize = px(48)
         dock.addView(prevBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = px(8) })
         dock.addView(nextBtn, LinearLayout.LayoutParams(btnSize, btnSize))
         dock.addView(spacer)
@@ -1127,11 +1137,13 @@ object InstantsVaultDialog {
             val sender = e.sender.trim()
             if (sender.isNotEmpty()) {
                 viewerAvatarHolder.removeAllViews()
-                viewerAvatarHolder.addView(M3Ui.createAvatarView(ctx, pal, 34, sender, loadAvatarBitmap(ctx, sender)))
+                viewerAvatarHolder.addView(M3Ui.createAvatarView(ctx, pal, 36, sender, loadAvatarBitmap(ctx, sender)))
                 viewerAvatarHolder.visibility = View.VISIBLE
             } else {
                 viewerAvatarHolder.visibility = View.GONE
             }
+            prevBtn.isEnabled = idx > 0
+            nextBtn.isEnabled = idx < entries.size - 1
             prevBtn.alpha = if (idx > 0) 1f else 0.35f
             nextBtn.alpha = if (idx < entries.size - 1) 1f else 0.35f
 

@@ -510,7 +510,7 @@ object M3Ui {
             text = title
             textSize = 20f
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = fontBold
             setPadding(px(ctx, 4), 0, px(ctx, 4), px(ctx, 14))
         })
 
@@ -526,7 +526,7 @@ object M3Ui {
                     ctx = ctx,
                     index = idx,
                     count = items.size,
-                    fillColor = if (selected) pal.primaryContainer else pal.surfaceContainerHigh,
+                    fillColor = if (selected) pal.primaryContainer else pal.surfaceContainer,
                     rippleColor = pal.ripple,
                 )
                 applyExpressivePress(this)
@@ -547,12 +547,13 @@ object M3Ui {
             textCol.addView(TextView(ctx).apply {
                 text = item.title
                 textSize = 15f
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = fontBold
                 setTextColor(if (selected) pal.onPrimaryContainer else pal.onSurface)
             })
             textCol.addView(TextView(ctx).apply {
                 text = item.subtitle
                 textSize = 12f
+                typeface = fontMedium
                 setTextColor(if (selected) pal.onPrimaryContainer else pal.onSurfaceVariant)
             })
             row.addView(textCol)
@@ -560,7 +561,7 @@ object M3Ui {
                 row.addView(TextView(ctx).apply {
                     text = "✓"
                     textSize = 15f
-                    setTypeface(typeface, Typeface.BOLD)
+                    typeface = fontBold
                     setTextColor(pal.onPrimaryContainer)
                     setPadding(px(ctx, 8), 0, 0, 0)
                 })
@@ -577,10 +578,10 @@ object M3Ui {
         val cancelBtn = TextView(ctx).apply {
             text = Strings.cancel(ctx)
             textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = fontBold
             minimumHeight = px(ctx, 44)
             setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
-            pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+            pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
             setOnClickListener { dialog.dismiss() }
         }
         val footer = LinearLayout(ctx).apply {
@@ -637,7 +638,7 @@ object M3Ui {
             text = title
             textSize = 20f
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = fontBold
             letterSpacing = -0.01f
         })
 
@@ -645,6 +646,7 @@ object M3Ui {
             card.addView(TextView(ctx).apply {
                 text = message
                 textSize = 14f
+                typeface = fontMedium
                 setTextColor(pal.onSurfaceVariant)
                 setLineSpacing(px(ctx, 3).toFloat(), 1f)
                 setPadding(0, px(ctx, 10), 0, 0)
@@ -661,10 +663,10 @@ object M3Ui {
             val negBtn = TextView(ctx).apply {
                 text = negativeText
                 textSize = 13.5f
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = fontBold
                 minimumHeight = px(ctx, 44)
                 setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
-                pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+                pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
                 setOnClickListener {
                     dialog.dismiss()
                     onNegative?.invoke()
@@ -733,7 +735,7 @@ object M3Ui {
             text = title
             textSize = 20f
             setTextColor(pal.onSurface)
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = fontBold
             setPadding(px(ctx, 4), 0, px(ctx, 4), px(ctx, 12))
         })
 
@@ -746,14 +748,14 @@ object M3Ui {
                 textSize = 14.5f
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = px(ctx, 48)
-                setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                typeface = if (selected) fontBold else fontMedium
                 setTextColor(if (selected) pal.onPrimaryContainer else pal.onSurface)
                 setPadding(px(ctx, 16), px(ctx, 12), px(ctx, 16), px(ctx, 12))
                 background = segmentedItemBg(
                     ctx = ctx,
                     index = idx,
                     count = items.size,
-                    fillColor = if (selected) pal.primaryContainer else pal.surfaceContainerHigh,
+                    fillColor = if (selected) pal.primaryContainer else pal.surfaceContainer,
                     rippleColor = pal.ripple,
                 )
                 applyExpressivePress(this)
@@ -775,10 +777,10 @@ object M3Ui {
         val cancelBtn = TextView(ctx).apply {
             text = Strings.cancel(ctx)
             textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = fontBold
             minimumHeight = px(ctx, 44)
             setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
-            pillTextStyle(this, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant, pal.ripple)
+            pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
             setOnClickListener { dialog.dismiss() }
         }
         val footer = LinearLayout(ctx).apply {
@@ -815,11 +817,22 @@ object M3Ui {
         BOOK,
         OPEN_EXTERNAL,
         CHEVRON_RIGHT,
+        CHEVRON_LEFT,
         PALETTE,
         LANGUAGE,
         RELEASE_TAG,
         CHECK_CIRCLE,
         ARROW_BACK,
+        CLOSE,
+        FILTER,
+        DOWNLOAD,
+        UPLOAD,
+        DELETE,
+        BACKUP,
+        RESTORE,
+        SELECT_ALL,
+        PHOTO_LIBRARY,
+        PLAY,
     }
 
     /**
@@ -962,6 +975,113 @@ object M3Ui {
                         canvas.drawLine(u(19f), u(12f), u(5f), u(12f), p)
                         canvas.drawLine(u(11f), u(6f), u(5f), u(12f), p)
                         canvas.drawLine(u(11f), u(18f), u(5f), u(12f), p)
+                    }
+                    IconKind.CHEVRON_LEFT -> {
+                        canvas.drawLine(u(14.5f), u(6.5f), u(9f), u(12f), p)
+                        canvas.drawLine(u(9f), u(12f), u(14.5f), u(17.5f), p)
+                    }
+                    IconKind.CLOSE -> {
+                        canvas.drawLine(u(6.5f), u(6.5f), u(17.5f), u(17.5f), p)
+                        canvas.drawLine(u(17.5f), u(6.5f), u(6.5f), u(17.5f), p)
+                    }
+                    IconKind.FILTER -> {
+                        val path = Path().apply {
+                            moveTo(u(4f), u(5.5f))
+                            lineTo(u(20f), u(5.5f))
+                            lineTo(u(14f), u(12.2f))
+                            lineTo(u(14f), u(18.5f))
+                            lineTo(u(10f), u(16.5f))
+                            lineTo(u(10f), u(12.2f))
+                            close()
+                        }
+                        canvas.drawPath(path, p)
+                    }
+                    IconKind.DOWNLOAD -> {
+                        canvas.drawLine(u(12f), u(4.5f), u(12f), u(14.5f), p)
+                        canvas.drawLine(u(8f), u(10.8f), u(12f), u(14.8f), p)
+                        canvas.drawLine(u(16f), u(10.8f), u(12f), u(14.8f), p)
+                        val tray = Path().apply {
+                            moveTo(u(5f), u(15.5f))
+                            lineTo(u(5f), u(18.5f))
+                            lineTo(u(19f), u(18.5f))
+                            lineTo(u(19f), u(15.5f))
+                        }
+                        canvas.drawPath(tray, p)
+                    }
+                    IconKind.UPLOAD -> {
+                        canvas.drawLine(u(12f), u(14.8f), u(12f), u(4.8f), p)
+                        canvas.drawLine(u(8f), u(8.5f), u(12f), u(4.5f), p)
+                        canvas.drawLine(u(16f), u(8.5f), u(12f), u(4.5f), p)
+                        val tray = Path().apply {
+                            moveTo(u(5f), u(15.5f))
+                            lineTo(u(5f), u(18.5f))
+                            lineTo(u(19f), u(18.5f))
+                            lineTo(u(19f), u(15.5f))
+                        }
+                        canvas.drawPath(tray, p)
+                    }
+                    IconKind.DELETE -> {
+                        canvas.drawLine(u(5f), u(7f), u(19f), u(7f), p)
+                        canvas.drawLine(u(9.5f), u(4.5f), u(14.5f), u(4.5f), p)
+                        val bin = Path().apply {
+                            moveTo(u(7f), u(7f))
+                            lineTo(u(7.8f), u(19f))
+                            lineTo(u(16.2f), u(19f))
+                            lineTo(u(17f), u(7f))
+                        }
+                        canvas.drawPath(bin, p)
+                        canvas.drawLine(u(10.3f), u(10.5f), u(10.3f), u(15.8f), p)
+                        canvas.drawLine(u(13.7f), u(10.5f), u(13.7f), u(15.8f), p)
+                    }
+                    IconKind.BACKUP -> {
+                        canvas.drawRoundRect(RectF(u(4f), u(5f), u(20f), u(9f)), u(1.2f), u(1.2f), p)
+                        val box = Path().apply {
+                            moveTo(u(5.5f), u(9f))
+                            lineTo(u(5.5f), u(19f))
+                            lineTo(u(18.5f), u(19f))
+                            lineTo(u(18.5f), u(9f))
+                        }
+                        canvas.drawPath(box, p)
+                        canvas.drawLine(u(12f), u(11.5f), u(12f), u(16.2f), p)
+                        canvas.drawLine(u(9.6f), u(14f), u(12f), u(16.4f), p)
+                        canvas.drawLine(u(14.4f), u(14f), u(12f), u(16.4f), p)
+                    }
+                    IconKind.RESTORE -> {
+                        canvas.drawArc(RectF(u(5f), u(5f), u(19f), u(19f)), -60f, 290f, false, p)
+                        canvas.drawLine(u(5f), u(7f), u(5f), u(11.5f), p)
+                        canvas.drawLine(u(5f), u(11.5f), u(9.5f), u(11.5f), p)
+                    }
+                    IconKind.SELECT_ALL -> {
+                        canvas.drawRoundRect(RectF(u(4.5f), u(4.5f), u(19.5f), u(19.5f)), u(3f), u(3f), p)
+                        canvas.drawLine(u(8.2f), u(12.2f), u(11f), u(15f), p)
+                        canvas.drawLine(u(11f), u(15f), u(16f), u(9.5f), p)
+                    }
+                    IconKind.PHOTO_LIBRARY -> {
+                        canvas.drawRoundRect(RectF(u(6.5f), u(4.5f), u(19.5f), u(17f)), u(2.2f), u(2.2f), p)
+                        val back = Path().apply {
+                            moveTo(u(4.5f), u(8f))
+                            lineTo(u(4.5f), u(19.5f))
+                            lineTo(u(16f), u(19.5f))
+                        }
+                        canvas.drawPath(back, p)
+                        canvas.drawCircle(u(10.5f), u(8.8f), u(1.2f), fillP)
+                        val mtn = Path().apply {
+                            moveTo(u(7.8f), u(14.8f))
+                            lineTo(u(11.2f), u(11.2f))
+                            lineTo(u(13.8f), u(13.8f))
+                            lineTo(u(15.6f), u(12f))
+                            lineTo(u(18.2f), u(14.8f))
+                        }
+                        canvas.drawPath(mtn, p)
+                    }
+                    IconKind.PLAY -> {
+                        val tri = Path().apply {
+                            moveTo(u(8f), u(5.5f))
+                            lineTo(u(18.5f), u(12f))
+                            lineTo(u(8f), u(18.5f))
+                            close()
+                        }
+                        canvas.drawPath(tri, fillP)
                     }
                 }
                 canvas.restore()
@@ -1287,4 +1407,140 @@ object M3Ui {
 
     fun createExpressiveProgressBar(ctx: Context, pal: Palette): ExpressiveProgressBar =
         ExpressiveProgressBar(ctx, pal)
+
+    /**
+     * Borderless Material 3 Expressive tonal icon button rendered with crisp Canvas Material Symbol
+     * icons (zero legacy `android.R.drawable` assets, zero Compose dependency).
+     */
+    fun createIconButton(
+        ctx: Context,
+        kind: IconKind,
+        containerColor: Int,
+        iconColor: Int,
+        contentDesc: String? = null,
+        sizeDp: Int = 48,
+        iconDp: Int = 22,
+        cornerRadiusDp: Int = Shape.FULL,
+        elevationDp: Int = 0,
+        tagName: String? = null,
+        onClick: () -> Unit,
+    ): ImageButton {
+        val sizePx = px(ctx, sizeDp)
+        val rippleColor = if (Color.luminance(containerColor) > 0.5f) 0x22000000 else 0x33FFFFFF
+        return ImageButton(ctx).apply {
+            if (tagName != null) tag = tagName
+            if (contentDesc != null) contentDescription = contentDesc
+            minimumWidth = sizePx
+            minimumHeight = sizePx
+            setImageDrawable(createIconDrawable(ctx, kind, iconColor, iconDp))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = roundedBg(
+                fillColor = containerColor,
+                radiusPx = px(ctx, cornerRadiusDp).toFloat(),
+                rippleColor = rippleColor,
+            )
+            if (elevationDp > 0) elevation = px(ctx, elevationDp).toFloat()
+            val pad = ((sizePx - px(ctx, iconDp)) / 2).coerceAtLeast(0)
+            setPadding(pad, pad, pad, pad)
+            applyExpressivePress(this)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    class TonalChipHandle(
+        val view: LinearLayout,
+        val labelTv: TextView,
+        val iconIv: ImageView,
+        val update: (text: String?, bgColor: Int?, fgColor: Int?, iconKind: IconKind?) -> Unit,
+    )
+
+    /**
+     * Borderless Material 3 Expressive tonal pill chip with an optional leading Canvas Material
+     * Symbol icon, luminance-aware ripple, and spring press feedback.
+     */
+    fun createTonalChip(
+        ctx: Context,
+        pal: Palette,
+        text: String,
+        iconKind: IconKind? = null,
+        bgColor: Int = pal.surfaceContainerHigh,
+        fgColor: Int = pal.onSurface,
+        minHeightDp: Int = 40,
+        onClick: () -> Unit,
+    ): TonalChipHandle {
+        var curBg = bgColor
+        var curFg = fgColor
+        var curIcon = iconKind
+
+        val iconIv = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            if (iconKind != null) {
+                setImageDrawable(createIconDrawable(ctx, iconKind, fgColor, 16))
+                visibility = View.VISIBLE
+            } else {
+                visibility = View.GONE
+            }
+        }
+        val labelTv = TextView(ctx).apply {
+            this.text = text
+            textSize = 13f
+            typeface = fontMedium
+            setTextColor(fgColor)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = px(ctx, minHeightDp)
+            setPadding(px(ctx, 14), px(ctx, 8), px(ctx, 14), px(ctx, 8))
+            isClickable = true
+            isFocusable = true
+            val rippleColor = if (Color.luminance(bgColor) > 0.5f) 0x22000000 else 0x33FFFFFF
+            background = roundedBg(
+                fillColor = bgColor,
+                radiusPx = px(ctx, Shape.FULL).toFloat(),
+                rippleColor = rippleColor,
+            )
+            addView(
+                iconIv,
+                LinearLayout.LayoutParams(px(ctx, 16), px(ctx, 16)).apply {
+                    marginEnd = px(ctx, 6)
+                },
+            )
+            addView(labelTv)
+            applyExpressivePress(this)
+            setOnClickListener { onClick() }
+        }
+        return TonalChipHandle(
+            view = container,
+            labelTv = labelTv,
+            iconIv = iconIv,
+            update = { newText, newBg, newFg, newIcon ->
+                if (newText != null) labelTv.text = newText
+                if (newBg != null) {
+                    curBg = newBg
+                    val ripple = if (Color.luminance(curBg) > 0.5f) 0x22000000 else 0x33FFFFFF
+                    container.background = roundedBg(
+                        fillColor = curBg,
+                        radiusPx = px(ctx, Shape.FULL).toFloat(),
+                        rippleColor = ripple,
+                    )
+                }
+                if (newFg != null) {
+                    curFg = newFg
+                    labelTv.setTextColor(curFg)
+                }
+                if (newIcon != null || newFg != null) {
+                    if (newIcon != null) curIcon = newIcon
+                    val k = curIcon
+                    if (k != null) {
+                        iconIv.setImageDrawable(createIconDrawable(ctx, k, curFg, 16))
+                        iconIv.visibility = View.VISIBLE
+                    }
+                }
+            },
+        )
+    }
 }
