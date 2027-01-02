@@ -18,6 +18,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -78,6 +81,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,6 +93,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -99,7 +105,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1611,22 +1616,40 @@ private fun AboutTabContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    var iconPressed by remember { mutableStateOf(false) }
+                    var iconTapCount by remember { mutableIntStateOf(0) }
+                    var lastIconTapMs by remember { mutableLongStateOf(0L) }
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (iconPressed) 0.86f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "hero_icon_scale",
+                    )
                     if (appIcon != null) {
                         Image(
                             bitmap = appIcon,
                             contentDescription = Strings.APP_NAME,
                             modifier = Modifier
                                 .size(76.dp)
+                                .graphicsLayer(scaleX = iconScale, scaleY = iconScale)
                                 .clip(RoundedCornerShape(22.dp))
                                 .pointerInput(Unit) {
                                     awaitEachGesture {
                                         awaitFirstDown(requireUnconsumed = false)
-                                        val up = withTimeoutOrNull(3000L) {
-                                            waitForUpOrCancellation()
-                                        }
-                                        if (up == null) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onToggleAltIcon()
+                                        iconPressed = true
+                                        val up = waitForUpOrCancellation()
+                                        iconPressed = false
+                                        if (up != null) {
+                                            val now = System.currentTimeMillis()
+                                            iconTapCount = if (now - lastIconTapMs <= 1200L) iconTapCount + 1 else 1
+                                            lastIconTapMs = now
+                                            if (iconTapCount >= 5) {
+                                                iconTapCount = 0
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onToggleAltIcon()
+                                            }
                                         }
                                     }
                                 },
