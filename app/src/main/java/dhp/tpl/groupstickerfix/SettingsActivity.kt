@@ -76,13 +76,28 @@ class SettingsActivity : Activity() {
             background = M3Ui.roundedBg(pal.surfaceContainerLow, px(M3Ui.Shape.EXTRA_LARGE).toFloat(), pal.outlineVariant, px(1))
             setPadding(px(20), px(20), px(20), px(18))
         }
-        headerCard.addView(TextView(this).apply {
+        val (installedVer, installedCode) = AppUpdater.installedVersionInfo(this)
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(TextView(this).apply {
             text = Strings.APP_NAME
             textSize = 28f
             setTextColor(pal.onSurface)
             setTypeface(typeface, Typeface.BOLD)
             letterSpacing = -0.02f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
+        titleRow.addView(TextView(this).apply {
+            text = "v$installedVer ($installedCode)"
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(px(10), px(4), px(10), px(4))
+            background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
+        })
+        headerCard.addView(titleRow)
         headerCard.addView(TextView(this).apply {
             val statusText = if (shared) {
                 Strings.statusLsposedActive(vi)
@@ -171,6 +186,20 @@ class SettingsActivity : Activity() {
                 )
             }
         }
+        val updateChip = TextView(this).apply {
+            text = Strings.checkUpdate(vi)
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            minimumHeight = px(44)
+            setPadding(px(16), px(8), px(16), px(8))
+            M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer, rippleColor = pal.ripple)
+            setOnClickListener {
+                AppUpdater.showUpdateDialog(this@SettingsActivity, dark, vi)
+            }
+        }
+        chipRow.addView(updateChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = px(8)
+        })
         chipRow.addView(themeChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = px(8)
         })

@@ -59,8 +59,59 @@ object Strings {
 
     fun statusLsposedActive(vi: Boolean) = pick(
         vi,
-        "Active in LSPosed · Live-reloaded by hooked apps",
-        "Đã kích hoạt trong LSPosed · Tự đồng bộ",
+        "Active in LSPosed · Live-synced",
+        "Đã kích hoạt LSPosed · Tự đồng bộ",
+    )
+    fun checkUpdate(vi: Boolean) = pick(vi, "Check updates", "Cập nhật")
+    fun retry(vi: Boolean) = pick(vi, "Retry", "Thử lại")
+    fun updateTitle(vi: Boolean) = pick(vi, "App Updates", "Cập nhật ứng dụng")
+    fun updateChecking(vi: Boolean) = pick(
+        vi,
+        "Checking GitHub releases…",
+        "Đang kiểm tra bản phát hành GitHub…",
+    )
+    fun updateAvailable(vi: Boolean, tag: String) = pick(
+        vi,
+        "New release available: $tag",
+        "Có bản phát hành mới: $tag",
+    )
+    fun updateUpToDate(vi: Boolean, current: String) = pick(
+        vi,
+        "You're on v$current (or newer than latest release).",
+        "Bạn đang dùng v$current (mới nhất hoặc bản dev).",
+    )
+    fun updateInstalledVersion(vi: Boolean, ver: String, code: Long) = pick(
+        vi,
+        "Installed: v$ver ($code)",
+        "Đã cài: v$ver ($code)",
+    )
+    fun updateLatestVersion(vi: Boolean, tag: String) = pick(
+        vi,
+        "Latest: $tag",
+        "Mới nhất: $tag",
+    )
+    fun updatePreReleaseBadge(vi: Boolean) = pick(vi, "Pre-release", "Thử nghiệm")
+    fun updateDownloadInstall(vi: Boolean) = pick(vi, "Install", "Cài đặt")
+    fun updateDownloading(vi: Boolean, pct: Int, dlMb: String, totalMb: String) = pick(
+        vi,
+        "Downloading… $pct% ($dlMb / $totalMb MB)",
+        "Đang tải… $pct% ($dlMb / $totalMb MB)",
+    )
+    fun updateDownloadFailed(vi: Boolean, err: String?) = pick(
+        vi,
+        "Update error: ${err ?: "unknown"}",
+        "Lỗi cập nhật: ${err ?: "không rõ"}",
+    )
+    fun updateInstallPermissionNeeded(vi: Boolean) = pick(
+        vi,
+        "Allow \"Install unknown apps\" for Group Sticker Fix, then tap Install again.",
+        "Hãy bật quyền \"Cài đặt ứng dụng không rõ nguồn gốc\" cho Group Sticker Fix rồi nhấn Cài đặt lại.",
+    )
+    fun updateOpenGithub(vi: Boolean) = pick(vi, "GitHub", "GitHub")
+    fun updateNoReleases(vi: Boolean) = pick(
+        vi,
+        "No releases found on GitHub.",
+        "Không tìm thấy bản phát hành nào trên GitHub.",
     )
 
     fun statusLsposedInactive(vi: Boolean) = pick(
