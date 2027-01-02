@@ -2,12 +2,17 @@ package dhp.tpl.groupstickerfix
 
 import android.app.Activity
 import android.app.Dialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -22,6 +27,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileInputStream
@@ -39,8 +45,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * with HTTP `Range` resume.
  */
 object AppUpdater {
-    private const val REPO = "huanhoahongso3-collab/GroupStickerFix"
-    private const val ATOM_URL = "https://github.com/$REPO/releases.atom"
+    const val REPO = "huanhoahongso3-collab/GroupStickerFix"
+    const val REPO_URL = "https://github.com/$REPO"
+    const val README_URL = "$REPO_URL#readme"
+    const val TUTORIAL_URL = "$REPO_URL/blob/main/TUTORIAL.md"
+    const val RELEASES_URL = "$REPO_URL/releases"
+    private const val ATOM_URL = "$REPO_URL/releases.atom"
+    private const val LATEST_REDIRECT_URL = "$REPO_URL/releases/latest"
     private const val APK_NAME = "GroupStickerFix.apk"
     private const val USER_AGENT = "GroupStickerFix-Updater"
     private const val MIN_VALID_APK_BYTES = 100L * 1024L
@@ -48,7 +59,15 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 25_000
 
+    private const val AUTO_CHECK_META_FILE = "gsf_auto_update_meta.json"
+    private const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
+    private const val AUTO_NOTIFY_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private const val UPDATE_NOTIF_CHANNEL_ID = "gsf_app_updates"
+    private const val UPDATE_NOTIF_TAG = "gsf_app_update"
+    private const val UPDATE_NOTIF_ID = 9940
+
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val hookedCheckStarted = AtomicBoolean(false)
 
     data class ReleaseInfo(
         val tag: String,
@@ -71,6 +90,154 @@ object AppUpdater {
         }
         ver to code
     }.getOrDefault("0.0.0" to 0L)
+
+    fun installedModuleVersion(ctx: Context): String {
+        val pkgVer = runCatching {
+            ctx.packageManager.getPackageInfo(Prefs.MODULE_PKG, 0).versionName
+        }.getOrNull()
+        if (!pkgVer.isNullOrEmpty()) return pkgVer
+        return runCatching {
+            HookPrefs.string(Prefs.KEY_MODULE_VERSION, Prefs.FALLBACK_MODULE_VERSION, ctx)
+        }.getOrDefault(Prefs.FALLBACK_MODULE_VERSION)
+    }
+
+    private fun fetchLatestStableTagByRedirect(): String? {
+        val conn = (URL(LATEST_REDIRECT_URL).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            requestMethod = "HEAD"
+            setRequestProperty("User-Agent", USER_AGENT)
+        }
+        return try {
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location").orEmpty()
+                loc.substringAfter("/releases/tag/", "").substringBefore('?').takeIf { it.isNotEmpty() }
+            } else null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Fetches releases filtered by [channel] (`"release"` default, or `"beta"`).
+     * Never hits `api.github.com` (zero rate limit).
+     */
+    fun fetchReleasesForChannel(channel: String): List<ReleaseInfo> {
+        val all = fetchReleases()
+        if (channel == Prefs.UPDATE_CHANNEL_BETA) {
+            return all
+        }
+        val stable = all.filter { !it.isPreRelease }
+        if (stable.isNotEmpty()) return stable
+        val fallbackTag = runCatching { fetchLatestStableTagByRedirect() }.getOrNull() ?: return emptyList()
+        return listOf(
+            ReleaseInfo(
+                tag = fallbackTag,
+                title = fallbackTag,
+                updated = "",
+                notesHtml = "",
+                apkUrl = "https://github.com/$REPO/releases/download/$fallbackTag/$APK_NAME",
+                pageUrl = "$REPO_URL/releases/tag/$fallbackTag",
+                isPreRelease = false,
+            ),
+        )
+    }
+
+    /**
+     * Schedules a throttled, rate-limit-free update check `4s` after a hooked app starts.
+     * Posts a notification (falling back to Toast) opening `SettingsActivity`'s Updates tab.
+     */
+    fun scheduleHookedAppAutoCheck(ctx: Context) {
+        if (!hookedCheckStarted.compareAndSet(false, true)) return
+        val appCtx = ctx.applicationContext ?: ctx
+        mainHandler.postDelayed({
+            if (!HookPrefs.enabled(Prefs.UPDATE_AUTO_CHECK)) return@postDelayed
+            Thread({
+                runCatching {
+                    val channel = HookPrefs.string(Prefs.UPDATE_CHANNEL, Prefs.UPDATE_CHANNEL_RELEASE, appCtx)
+                    val metaFile = File(appCtx.cacheDir, AUTO_CHECK_META_FILE)
+                    val now = System.currentTimeMillis()
+                    val meta = runCatching {
+                        if (metaFile.isFile) JSONObject(metaFile.readText(Charsets.UTF_8)) else JSONObject()
+                    }.getOrDefault(JSONObject())
+                    val lastCheck = meta.optLong("lastCheckMs", 0L)
+                    val lastChannel = meta.optString("channel", "")
+                    if (lastChannel == channel && now - lastCheck < AUTO_CHECK_INTERVAL_MS) {
+                        return@runCatching
+                    }
+                    val releases = fetchReleasesForChannel(channel)
+                    val latest = releases.firstOrNull()
+                    meta.put("lastCheckMs", now)
+                    meta.put("channel", channel)
+                    if (latest != null) {
+                        val installedVer = installedModuleVersion(appCtx)
+                        if (compareVersions(latest.tag, installedVer) > 0) {
+                            val lastTag = meta.optString("notifiedTag", "")
+                            val lastNotif = meta.optLong("notifiedMs", 0L)
+                            if (lastTag != latest.tag || now - lastNotif >= AUTO_NOTIFY_INTERVAL_MS) {
+                                meta.put("notifiedTag", latest.tag)
+                                meta.put("notifiedMs", now)
+                                postUpdateNotification(appCtx, installedVer, latest.tag)
+                            }
+                        }
+                    }
+                    runCatching { metaFile.writeText(meta.toString(), Charsets.UTF_8) }
+                }
+            }, "gsf-auto-update").apply {
+                isDaemon = true
+                priority = Thread.MIN_PRIORITY
+            }.start()
+        }, 4_000L)
+    }
+
+    private fun postUpdateNotification(ctx: Context, currentVer: String, latestTag: String) {
+        val vi = Strings.isVietnamese(ctx)
+        val title = Strings.updateNotifTitle(vi, latestTag)
+        val body = Strings.updateNotifBody(vi, currentVer, latestTag)
+        val posted = runCatching {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return@runCatching false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        UPDATE_NOTIF_CHANNEL_ID,
+                        Strings.updateNotifChannelName(vi),
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    ),
+                )
+            }
+            val openIntent = Intent().apply {
+                setClassName(Prefs.MODULE_PKG, "${Prefs.MODULE_PKG}.SettingsActivity")
+                putExtra(SettingsActivity.EXTRA_OPEN_TAB, SettingsActivity.TAB_UPDATES)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val pi = PendingIntent.getActivity(
+                ctx,
+                UPDATE_NOTIF_ID,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(ctx, UPDATE_NOTIF_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(ctx)
+            }
+            b.setSmallIcon(ctx.applicationInfo.icon)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+            nm.notify(UPDATE_NOTIF_TAG, UPDATE_NOTIF_ID, b.build())
+            true
+        }.getOrDefault(false)
+        if (!posted) {
+            mainHandler.post {
+                runCatching { Toast.makeText(ctx, "$title — $body", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
 
     /**
      * Fetches releases from GitHub's Atom feed (no `api.github.com` rate limit).

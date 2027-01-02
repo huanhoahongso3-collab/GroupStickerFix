@@ -5,8 +5,14 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -793,4 +799,489 @@ object M3Ui {
         animateDialogEntrance(card, ctx)
         return dialog
     }
+
+    // =========================================================================
+    // Material 3 Expressive Icons, Navigation Bar, Segmented Buttons & Progress
+    // =========================================================================
+
+    enum class IconKind {
+        TUNE,
+        UPDATE,
+        INFO,
+        CODE,
+        BOOK,
+        OPEN_EXTERNAL,
+        CHEVRON_RIGHT,
+        PALETTE,
+        LANGUAGE,
+        RELEASE_TAG,
+        CHECK_CIRCLE,
+    }
+
+    /**
+     * Pure-Android Canvas vector-style Material Symbol drawable (`2dp` rounded-cap stroke,
+     * zero XML resource IDs — safe inside both module and hooked processes).
+     */
+    fun createIconDrawable(ctx: Context, kind: IconKind, color: Int, sizeDp: Int = 24): Drawable {
+        val sizePx = px(ctx, sizeDp)
+        return object : Drawable() {
+            private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                style = Paint.Style.FILL
+            }
+
+            override fun getIntrinsicWidth(): Int = sizePx
+            override fun getIntrinsicHeight(): Int = sizePx
+
+            override fun draw(canvas: Canvas) {
+                val b = bounds
+                val w = b.width().toFloat()
+                val h = b.height().toFloat()
+                if (w <= 0f || h <= 0f) return
+                val s = minOf(w, h)
+                val ox = b.left + (w - s) / 2f
+                val oy = b.top + (h - s) / 2f
+                fun u(v: Float) = v * (s / 24f)
+                p.strokeWidth = u(1.9f)
+                canvas.save()
+                canvas.translate(ox, oy)
+                when (kind) {
+                    IconKind.TUNE -> {
+                        canvas.drawLine(u(4f), u(7f), u(8f), u(7f), p)
+                        canvas.drawCircle(u(10.5f), u(7f), u(2.2f), p)
+                        canvas.drawLine(u(13f), u(7f), u(20f), u(7f), p)
+
+                        canvas.drawLine(u(4f), u(12f), u(13f), u(12f), p)
+                        canvas.drawCircle(u(15.5f), u(12f), u(2.2f), p)
+                        canvas.drawLine(u(18f), u(12f), u(20f), u(12f), p)
+
+                        canvas.drawLine(u(4f), u(17f), u(6f), u(17f), p)
+                        canvas.drawCircle(u(8.5f), u(17f), u(2.2f), p)
+                        canvas.drawLine(u(11f), u(17f), u(20f), u(17f), p)
+                    }
+                    IconKind.UPDATE -> {
+                        canvas.drawCircle(u(12f), u(12f), u(8.5f), p)
+                        canvas.drawLine(u(12f), u(7.5f), u(12f), u(15f), p)
+                        canvas.drawLine(u(8.8f), u(12.2f), u(12f), u(15.4f), p)
+                        canvas.drawLine(u(15.2f), u(12.2f), u(12f), u(15.4f), p)
+                    }
+                    IconKind.INFO -> {
+                        canvas.drawCircle(u(12f), u(12f), u(8.5f), p)
+                        canvas.drawCircle(u(12f), u(8.1f), u(0.95f), fillP)
+                        canvas.drawLine(u(12f), u(11.3f), u(12f), u(16.2f), p)
+                    }
+                    IconKind.CODE -> {
+                        val path = Path().apply {
+                            moveTo(u(8.2f), u(8f))
+                            lineTo(u(4f), u(12f))
+                            lineTo(u(8.2f), u(16f))
+                            moveTo(u(15.8f), u(8f))
+                            lineTo(u(20f), u(12f))
+                            lineTo(u(15.8f), u(16f))
+                            moveTo(u(13.2f), u(6f))
+                            lineTo(u(10.8f), u(18f))
+                        }
+                        canvas.drawPath(path, p)
+                    }
+                    IconKind.BOOK -> {
+                        val left = Path().apply {
+                            moveTo(u(12f), u(6.5f))
+                            cubicTo(u(9.5f), u(5f), u(6.5f), u(5f), u(4f), u(6.2f))
+                            lineTo(u(4f), u(17.8f))
+                            cubicTo(u(6.5f), u(16.6f), u(9.5f), u(16.6f), u(12f), u(18.2f))
+                        }
+                        val right = Path().apply {
+                            moveTo(u(12f), u(6.5f))
+                            cubicTo(u(14.5f), u(5f), u(17.5f), u(5f), u(20f), u(6.2f))
+                            lineTo(u(20f), u(17.8f))
+                            cubicTo(u(17.5f), u(16.6f), u(14.5f), u(16.6f), u(12f), u(18.2f))
+                        }
+                        canvas.drawPath(left, p)
+                        canvas.drawPath(right, p)
+                        canvas.drawLine(u(12f), u(6.5f), u(12f), u(18.2f), p)
+                    }
+                    IconKind.OPEN_EXTERNAL -> {
+                        val box = Path().apply {
+                            moveTo(u(10f), u(6.5f))
+                            lineTo(u(6.5f), u(6.5f))
+                            lineTo(u(6.5f), u(17.5f))
+                            lineTo(u(17.5f), u(17.5f))
+                            lineTo(u(17.5f), u(14f))
+                        }
+                        canvas.drawPath(box, p)
+                        canvas.drawLine(u(11.5f), u(12.5f), u(18.5f), u(5.5f), p)
+                        canvas.drawLine(u(13.5f), u(5.5f), u(18.5f), u(5.5f), p)
+                        canvas.drawLine(u(18.5f), u(5.5f), u(18.5f), u(10.5f), p)
+                    }
+                    IconKind.CHEVRON_RIGHT -> {
+                        canvas.drawLine(u(9.5f), u(6.5f), u(15f), u(12f), p)
+                        canvas.drawLine(u(15f), u(12f), u(9.5f), u(17.5f), p)
+                    }
+                    IconKind.PALETTE -> {
+                        canvas.drawCircle(u(12f), u(12f), u(8.5f), p)
+                        canvas.drawCircle(u(9f), u(10.5f), u(1.1f), fillP)
+                        canvas.drawCircle(u(12.5f), u(8.2f), u(1.1f), fillP)
+                        canvas.drawCircle(u(15.6f), u(11f), u(1.1f), fillP)
+                        canvas.drawCircle(u(11f), u(15f), u(1.1f), fillP)
+                    }
+                    IconKind.LANGUAGE -> {
+                        canvas.drawCircle(u(12f), u(12f), u(8.5f), p)
+                        canvas.drawOval(RectF(u(8.2f), u(3.5f), u(15.8f), u(20.5f)), p)
+                        canvas.drawLine(u(3.8f), u(12f), u(20.2f), u(12f), p)
+                        canvas.drawLine(u(5.2f), u(8f), u(18.8f), u(8f), p)
+                        canvas.drawLine(u(5.2f), u(16f), u(18.8f), u(16f), p)
+                    }
+                    IconKind.RELEASE_TAG -> {
+                        val path = Path().apply {
+                            moveTo(u(4.5f), u(11.5f))
+                            lineTo(u(11.5f), u(4.5f))
+                            lineTo(u(18.5f), u(4.5f))
+                            lineTo(u(18.5f), u(11.5f))
+                            lineTo(u(11.5f), u(18.5f))
+                            close()
+                        }
+                        canvas.drawPath(path, p)
+                        canvas.drawCircle(u(15f), u(8f), u(1.2f), fillP)
+                    }
+                    IconKind.CHECK_CIRCLE -> {
+                        canvas.drawCircle(u(12f), u(12f), u(8.5f), p)
+                        canvas.drawLine(u(8.4f), u(12.2f), u(11f), u(14.8f), p)
+                        canvas.drawLine(u(11f), u(14.8f), u(16f), u(9.6f), p)
+                    }
+                }
+                canvas.restore()
+            }
+
+            override fun setAlpha(alpha: Int) {
+                p.alpha = alpha
+                fillP.alpha = alpha
+            }
+
+            override fun setColorFilter(colorFilter: ColorFilter?) {
+                p.colorFilter = colorFilter
+                fillP.colorFilter = colorFilter
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        }
+    }
+
+    data class NavTab(val id: String, val label: String, val icon: IconKind)
+
+    class NavBarHandle(
+        val view: View,
+        val setSelected: (index: Int) -> Unit,
+        val setBadge: (index: Int, visible: Boolean) -> Unit,
+    )
+
+    /**
+     * Genuine Material 3 Expressive Navigation Bar (`surfaceContainer`, active `64x32dp` pill
+     * indicator in `secondaryContainer`, optional `8dp` error badge dot, `12sp` label).
+     */
+    fun createNavigationBar(
+        ctx: Context,
+        pal: Palette,
+        tabs: List<NavTab>,
+        initialIndex: Int = 0,
+        onSelect: (index: Int) -> Unit,
+    ): NavBarHandle {
+        val outer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.surfaceContainer)
+        }
+        // Subtle 1dp top hairline
+        outer.addView(View(ctx).apply {
+            setBackgroundColor(withAlpha(pal.outlineVariant, 0x88))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(ctx, 1).coerceAtLeast(1)))
+
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = px(ctx, 76)
+            setPadding(px(ctx, 8), px(ctx, 8), px(ctx, 8), px(ctx, 8))
+        }
+        outer.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val pillViews = ArrayList<android.widget.FrameLayout>()
+        val iconViews = ArrayList<ImageView>()
+        val labelViews = ArrayList<TextView>()
+        val badgeViews = ArrayList<View>()
+        val tabContainers = ArrayList<LinearLayout>()
+        var currentIdx = initialIndex.coerceIn(0, tabs.lastIndex)
+
+        fun renderTab(idx: Int, animate: Boolean) {
+            val active = idx == currentIdx
+            val pill = pillViews[idx]
+            val icon = iconViews[idx]
+            val label = labelViews[idx]
+            val container = tabContainers[idx]
+            container.isSelected = active
+            pill.background = if (active) {
+                roundedBg(pal.secondaryContainer, px(ctx, Shape.FULL).toFloat())
+            } else {
+                null
+            }
+            if (active && animate && !isReducedMotion(ctx)) {
+                pill.scaleX = 0.78f
+                pill.animate().scaleX(1f).setDuration(200).setInterpolator(OvershootInterpolator(1.2f)).start()
+            } else {
+                pill.scaleX = 1f
+            }
+            icon.setImageDrawable(
+                createIconDrawable(
+                    ctx,
+                    tabs[idx].icon,
+                    if (active) pal.onSecondaryContainer else pal.onSurfaceVariant,
+                    22,
+                ),
+            )
+            label.setTextColor(if (active) pal.onSurface else pal.onSurfaceVariant)
+            label.setTypeface(label.typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+        }
+
+        tabs.forEachIndexed { idx, tab ->
+            val tabCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                minimumHeight = px(ctx, 60)
+                isClickable = true
+                isFocusable = true
+                contentDescription = tab.label
+                background = roundedBg(Color.TRANSPARENT, px(ctx, Shape.LARGE).toFloat(), rippleColor = pal.ripple)
+                applyExpressivePress(this)
+                accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.isSelected = idx == currentIdx
+                    }
+                }
+                setOnClickListener {
+                    if (idx == currentIdx) return@setOnClickListener
+                    val prev = currentIdx
+                    currentIdx = idx
+                    renderTab(prev, animate = false)
+                    renderTab(idx, animate = true)
+                    onSelect(idx)
+                }
+            }
+
+            val indicatorFrame = android.widget.FrameLayout(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(px(ctx, 64), px(ctx, 32))
+            }
+            val pillBg = android.widget.FrameLayout(ctx)
+            indicatorFrame.addView(
+                pillBg,
+                android.widget.FrameLayout.LayoutParams(px(ctx, 64), px(ctx, 32), Gravity.CENTER),
+            )
+            val iconIv = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            indicatorFrame.addView(
+                iconIv,
+                android.widget.FrameLayout.LayoutParams(px(ctx, 22), px(ctx, 22), Gravity.CENTER),
+            )
+            val badgeDot = View(ctx).apply {
+                background = roundedBg(pal.error, px(ctx, Shape.FULL).toFloat())
+                visibility = View.GONE
+            }
+            indicatorFrame.addView(
+                badgeDot,
+                android.widget.FrameLayout.LayoutParams(px(ctx, 8), px(ctx, 8), Gravity.TOP or Gravity.END).apply {
+                    topMargin = px(ctx, 4)
+                    marginEnd = px(ctx, 14)
+                },
+            )
+            tabCol.addView(indicatorFrame)
+
+            val labelTv = TextView(ctx).apply {
+                text = tab.label
+                textSize = 12f
+                maxLines = 1
+                gravity = Gravity.CENTER
+                setPadding(0, px(ctx, 4), 0, 0)
+            }
+            tabCol.addView(labelTv)
+
+            pillViews.add(pillBg)
+            iconViews.add(iconIv)
+            labelViews.add(labelTv)
+            badgeViews.add(badgeDot)
+            tabContainers.add(tabCol)
+            row.addView(tabCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            renderTab(idx, animate = false)
+        }
+
+        return NavBarHandle(
+            view = outer,
+            setSelected = { idx ->
+                val target = idx.coerceIn(0, tabs.lastIndex)
+                if (target != currentIdx) {
+                    val prev = currentIdx
+                    currentIdx = target
+                    renderTab(prev, animate = false)
+                    renderTab(target, animate = true)
+                }
+            },
+            setBadge = { idx, visible ->
+                badgeViews.getOrNull(idx)?.visibility = if (visible) View.VISIBLE else View.GONE
+            },
+        )
+    }
+
+    /**
+     * Material 3 Expressive connected segmented button group (`48dp`, outer `24dp` / inner `4dp`,
+     * `3dp` gap, `secondaryContainer` + checkmark when selected).
+     */
+    fun createSegmentedButtons(
+        ctx: Context,
+        pal: Palette,
+        options: List<String>,
+        selectedIndex: Int,
+        onSelect: (index: Int) -> Unit,
+    ): LinearLayout {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val btns = ArrayList<TextView>(options.size)
+        var current = selectedIndex.coerceIn(0, options.lastIndex)
+
+        fun render() {
+            val outer = px(ctx, 24).toFloat()
+            val inner = px(ctx, Shape.EXTRA_SMALL).toFloat()
+            btns.forEachIndexed { idx, tv ->
+                val sel = idx == current
+                val leftR = if (idx == 0) outer else inner
+                val rightR = if (idx == btns.lastIndex) outer else inner
+                val radii = floatArrayOf(leftR, leftR, rightR, rightR, rightR, rightR, leftR, leftR)
+                val shape = GradientDrawable().apply {
+                    setColor(if (sel) pal.secondaryContainer else pal.surfaceContainerHigh)
+                    cornerRadii = radii
+                    if (!sel) setStroke(px(ctx, 1).coerceAtLeast(1), pal.outlineVariant)
+                }
+                val mask = GradientDrawable().apply {
+                    setColor(Color.WHITE)
+                    cornerRadii = radii
+                }
+                tv.text = if (sel) "✓ ${options[idx]}" else options[idx]
+                tv.isSelected = sel
+                tv.setTextColor(if (sel) pal.onSecondaryContainer else pal.onSurface)
+                tv.setTypeface(tv.typeface, if (sel) Typeface.BOLD else Typeface.NORMAL)
+                tv.background = RippleDrawable(ColorStateList.valueOf(pal.ripple), shape, mask)
+            }
+        }
+
+        options.forEachIndexed { idx, label ->
+            val tv = TextView(ctx).apply {
+                text = label
+                textSize = 13f
+                maxLines = 1
+                gravity = Gravity.CENTER
+                minimumHeight = px(ctx, 44)
+                setPadding(px(ctx, 10), px(ctx, 8), px(ctx, 10), px(ctx, 8))
+                applyExpressivePress(this)
+                setOnClickListener {
+                    if (idx == current) return@setOnClickListener
+                    current = idx
+                    render()
+                    onSelect(idx)
+                }
+            }
+            btns.add(tv)
+            row.addView(tv, LinearLayout.LayoutParams(0, px(ctx, 44), 1f).apply {
+                if (idx < options.lastIndex) marginEnd = px(ctx, 3)
+            })
+        }
+        render()
+        return row
+    }
+
+    /** Custom Material 3 Expressive `6dp` pill linear progress indicator. */
+    class ExpressiveProgressBar(ctx: Context, pal: Palette) : View(ctx) {
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = pal.surfaceContainerHighest
+            style = Paint.Style.FILL
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = pal.primary
+            style = Paint.Style.FILL
+        }
+        private val rect = RectF()
+        private var progressPct = 0
+        private var indeterminate = false
+        private var phase = 0f
+
+        private val ticker = object : Runnable {
+            override fun run() {
+                if (!indeterminate || !isAttachedToWindow) return
+                phase = (phase + 0.025f) % 1f
+                invalidate()
+                postOnAnimation(this)
+            }
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val h = px(context, 6)
+            setMeasuredDimension(getDefaultSize(suggestedMinimumWidth, widthMeasureSpec), h)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val r = h / 2f
+            rect.set(0f, 0f, w, h)
+            canvas.drawRoundRect(rect, r, r, trackPaint)
+            if (indeterminate) {
+                if (isReducedMotion(context)) {
+                    rect.set(w * 0.25f, 0f, w * 0.75f, h)
+                } else {
+                    val segW = w * 0.34f
+                    val startX = (w + segW) * phase - segW
+                    rect.set(startX.coerceAtLeast(0f), 0f, (startX + segW).coerceAtMost(w), h)
+                }
+                if (rect.width() > 0f) canvas.drawRoundRect(rect, r, r, fillPaint)
+            } else if (progressPct > 0) {
+                val fillW = (w * (progressPct.coerceIn(0, 100) / 100f)).coerceAtLeast(h)
+                rect.set(0f, 0f, fillW.coerceAtMost(w), h)
+                canvas.drawRoundRect(rect, r, r, fillPaint)
+            }
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (indeterminate && !isReducedMotion(context)) postOnAnimation(ticker)
+        }
+
+        override fun onDetachedFromWindow() {
+            removeCallbacks(ticker)
+            super.onDetachedFromWindow()
+        }
+
+        fun setProgress(pct: Int) {
+            progressPct = pct.coerceIn(0, 100)
+            invalidate()
+        }
+
+        fun setIndeterminate(value: Boolean) {
+            if (indeterminate == value) return
+            indeterminate = value
+            removeCallbacks(ticker)
+            if (value && isAttachedToWindow && !isReducedMotion(context)) {
+                postOnAnimation(ticker)
+            }
+            invalidate()
+        }
+    }
+
+    fun createExpressiveProgressBar(ctx: Context, pal: Palette): ExpressiveProgressBar =
+        ExpressiveProgressBar(ctx, pal)
 }

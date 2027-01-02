@@ -43,6 +43,14 @@ object Prefs {
     const val ZALO_PICKER_ORIGINAL = "zalo_picker_original"
     const val ZALO_CUSTOM_REACTION = "zalo_custom_reaction"
 
+    // App updater configuration
+    const val UPDATE_CHANNEL = "update_channel"
+    const val UPDATE_CHANNEL_RELEASE = "release"
+    const val UPDATE_CHANNEL_BETA = "beta"
+    const val UPDATE_AUTO_CHECK = "update_auto_check"
+    const val KEY_MODULE_VERSION = "module_version_name"
+    const val FALLBACK_MODULE_VERSION = "2.6.3"
+
     const val PKG_FACEBOOK = "com.facebook.katana"
     const val PKG_MESSENGER = "com.facebook.orca"
     const val PKG_INSTAGRAM = "com.instagram.android"

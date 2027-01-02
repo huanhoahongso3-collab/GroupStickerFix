@@ -36,6 +36,10 @@ class PrefsProvider : ContentProvider() {
                 else -> Unit
             }
         }
+        runCatching {
+            val ver = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+            if (!ver.isNullOrEmpty()) out.putString(Prefs.KEY_MODULE_VERSION, ver)
+        }
         return out
     }
 

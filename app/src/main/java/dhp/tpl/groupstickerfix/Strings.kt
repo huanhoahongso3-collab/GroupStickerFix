@@ -113,6 +113,94 @@ object Strings {
         "No releases found on GitHub.",
         "Không tìm thấy bản phát hành nào trên GitHub.",
     )
+    fun updateNoStableReleases(vi: Boolean) = pick(
+        vi,
+        "No stable releases found yet. Switch to Beta to view pre-releases.",
+        "Chưa có bản ổn định nào. Chuyển sang Thử nghiệm để xem bản beta/rc.",
+    )
+
+    // Navigation bar tabs
+    fun navTweaks(vi: Boolean) = pick(vi, "Tweaks", "Tinh chỉnh")
+    fun navUpdates(vi: Boolean) = pick(vi, "Updates", "Cập nhật")
+    fun navAbout(vi: Boolean) = pick(vi, "About", "Thông tin")
+
+    // Updates tab
+    fun updateChannelTitle(vi: Boolean) = pick(vi, "Update channel", "Kênh cập nhật")
+    fun updateChannelSummary(vi: Boolean) = pick(
+        vi,
+        "Choose stable releases (default) or include beta/RC pre-releases",
+        "Chọn bản ổn định (mặc định) hoặc nhận cả bản thử nghiệm (beta/rc)",
+    )
+    fun updateChannelRelease(vi: Boolean) = pick(vi, "Release", "Ổn định")
+    fun updateChannelBeta(vi: Boolean) = pick(vi, "Beta", "Beta")
+    fun updateAutoCheckTitle(vi: Boolean) = pick(
+        vi,
+        "Auto-check on startup",
+        "Tự kiểm tra khi mở app",
+    )
+    fun updateAutoCheckSummary(vi: Boolean) = pick(
+        vi,
+        "Check GitHub silently when Settings or a hooked app starts (no rate limit)",
+        "Tự kiểm tra bản mới khi mở Cài đặt hoặc ứng dụng đã hook (không giới hạn API)",
+    )
+    fun updateBannerAction(vi: Boolean) = pick(vi, "View", "Xem")
+    fun updateChangelogTitle(vi: Boolean) = pick(vi, "Changelog", "Nhật ký thay đổi")
+    fun updateRecentReleases(vi: Boolean) = pick(vi, "Recent releases", "Các bản phát hành gần đây")
+    fun updateCheckNow(vi: Boolean) = pick(vi, "Check for updates", "Kiểm tra cập nhật")
+    fun updatePrefsSection(vi: Boolean) = pick(vi, "Preferences", "Tùy chọn cập nhật")
+    fun updateDownloadInstallFull(vi: Boolean) = pick(vi, "Download & Install", "Tải & Cài đặt")
+
+    // Hooked-app update notification
+    fun updateNotifChannelName(vi: Boolean) = pick(vi, "App Updates", "Cập nhật ứng dụng")
+    fun updateNotifTitle(vi: Boolean, tag: String) = pick(
+        vi,
+        "Group Sticker Fix $tag available",
+        "Có bản mới Group Sticker Fix $tag",
+    )
+    fun updateNotifBody(vi: Boolean, current: String, latest: String) = pick(
+        vi,
+        "Installed v$current → tap to review & update to $latest",
+        "Đang dùng v$current → nhấn để xem & cập nhật lên $latest",
+    )
+
+    // About tab
+    fun aboutTagline(vi: Boolean) = pick(
+        vi,
+        "Pure Kotlin + DexKit Xposed module for Facebook, Messenger, Instagram & Zalo.",
+        "Module Xposed thuần Kotlin + DexKit cho Facebook, Messenger, Instagram & Zalo.",
+    )
+    fun aboutAppearance(vi: Boolean) = pick(vi, "Appearance", "Giao diện")
+    fun aboutLinksSection(vi: Boolean) = pick(vi, "Project & Documentation", "Dự án & Tài liệu")
+    fun aboutGithubRepo(vi: Boolean) = pick(vi, "GitHub Repository", "Kho mã nguồn GitHub")
+    fun aboutGithubRepoSub(vi: Boolean) = pick(
+        vi,
+        "github.com/${AppUpdater.REPO}",
+        "github.com/${AppUpdater.REPO}",
+    )
+    fun aboutReadme(vi: Boolean) = pick(vi, "README & Features", "README & Tính năng")
+    fun aboutReadmeSub(vi: Boolean) = pick(
+        vi,
+        "Full overview, supported apps & DexKit architecture",
+        "Tổng quan tính năng, ứng dụng hỗ trợ & kiến trúc DexKit",
+    )
+    fun aboutTutorial(vi: Boolean) = pick(vi, "Usage Tutorial", "Hướng dẫn sử dụng")
+    fun aboutTutorialSub(vi: Boolean) = pick(
+        vi,
+        "Step-by-step setup guide for every tweak",
+        "Hướng dẫn từng bước cho mọi tinh chỉnh",
+    )
+    fun aboutReleases(vi: Boolean) = pick(vi, "Releases", "Bản phát hành")
+    fun aboutReleasesSub(vi: Boolean) = pick(
+        vi,
+        "Browse release & beta builds on GitHub",
+        "Xem tất cả bản ổn định & thử nghiệm trên GitHub",
+    )
+    fun aboutCreditsSection(vi: Boolean) = pick(vi, "Architecture & Credits", "Kiến trúc & Ghi công")
+    fun aboutCreditsBody(vi: Boolean) = pick(
+        vi,
+        "100% pure Kotlin + DexKit (zero hardcoded obfuscated names, zero AndroidX dependencies). Works on both root LSPosed and non-root LSPatch.\n\nCredits: ElectroHeavenVN/ZaloXposed (AGPL-3.0) for Zalo original quality, zalo-patch for custom emoji reactions, and Nguyen for sponsoring the project.",
+        "100% thuần Kotlin + DexKit (không hardcode tên bị làm rối, không phụ thuộc AndroidX). Hoạt động trên cả LSPosed (root) và LSPatch (không root).\n\nGhi công: ElectroHeavenVN/ZaloXposed (AGPL-3.0) cho chất lượng ảnh gốc Zalo, zalo-patch cho thả cảm xúc tùy chỉnh, và cảm ơn Nguyen đã tài trợ dự án.",
+    )
 
     fun statusLsposedInactive(vi: Boolean) = pick(
         vi,
