@@ -38,6 +38,8 @@ import java.util.concurrent.Executors
  * and a full-screen viewer with floating tonal controls.
  */
 object InstantsVaultDialog {
+    private const val TAG_THUMB_ID = 0x47530002
+    private const val TAG_AVATAR_KEY = 0x47530003
     private val thumbExec = Executors.newFixedThreadPool(3)
     private val thumbCache = LruCache<String, Bitmap>(128)
     private val avatarCache = LruCache<String, Bitmap>(128)
@@ -191,6 +193,7 @@ object InstantsVaultDialog {
         }
 
         lateinit var adapter: BaseAdapter
+        lateinit var grid: GridView
         lateinit var filterBtn: M3Ui.TonalChipHandle
         lateinit var selectBtn: M3Ui.TonalChipHandle
         lateinit var selectAllBtn: M3Ui.TonalChipHandle
@@ -744,8 +747,9 @@ object InstantsVaultDialog {
                 val dStr = dateFmt.format(Date(entry.savedAt))
                 dateTv.text = if (entry.sender.isNotBlank()) "${entry.sender} · $dStr" else dStr
 
-                // Async avatar loading (zero disk I/O on UI thread)
+                // Async avatar loading (zero disk I/O on UI thread; bind to all live visible cells)
                 val avKey = entry.sender.trim().lowercase()
+                avIv.setTag(TAG_AVATAR_KEY, avKey)
                 if (avKey.isNotEmpty()) {
                     val cachedAv = avatarCache.get(avKey)
                     if (cachedAv != null) {
@@ -758,7 +762,15 @@ object InstantsVaultDialog {
                                 try {
                                     val bmp = loadAvatarBitmap(appCtx, entry.sender)
                                     if (bmp != null) {
-                                        mainHandler.post { adapter.notifyDataSetChanged() }
+                                        mainHandler.post {
+                                            for (i in 0 until grid.childCount) {
+                                                val h = grid.getChildAt(i)?.tag as? CellHolder ?: continue
+                                                if (h.avIv.getTag(TAG_AVATAR_KEY) == avKey) {
+                                                    h.avIv.setImageBitmap(bmp)
+                                                    h.avIv.visibility = View.VISIBLE
+                                                }
+                                            }
+                                        }
                                     }
                                 } finally {
                                     inFlightAvatars.remove(avKey)
@@ -771,12 +783,15 @@ object InstantsVaultDialog {
                 }
 
                 val file = File(vaultBaseDir, entry.fileName)
-                iv.setTag(0x47530002, entry.id)
                 val cached = thumbCache.get(entry.id)
+                val sameId = iv.getTag(TAG_THUMB_ID) == entry.id
+                iv.setTag(TAG_THUMB_ID, entry.id)
                 if (cached != null) {
                     iv.setImageBitmap(cached)
                 } else {
-                    iv.setImageBitmap(null)
+                    if (!sameId || iv.drawable == null) {
+                        iv.setImageBitmap(null)
+                    }
                     if (inFlightThumbs.add(entry.id)) {
                         thumbExec.execute {
                             try {
@@ -784,8 +799,11 @@ object InstantsVaultDialog {
                                 if (bmp != null) {
                                     thumbCache.put(entry.id, bmp)
                                     mainHandler.post {
-                                        if (iv.getTag(0x47530002) == entry.id) {
-                                            iv.setImageBitmap(bmp)
+                                        for (i in 0 until grid.childCount) {
+                                            val h = grid.getChildAt(i)?.tag as? CellHolder ?: continue
+                                            if (h.iv.getTag(TAG_THUMB_ID) == entry.id) {
+                                                h.iv.setImageBitmap(bmp)
+                                            }
                                         }
                                     }
                                 }
@@ -799,7 +817,7 @@ object InstantsVaultDialog {
             }
         }
 
-        val grid = GridView(ctx).apply {
+        grid = GridView(ctx).apply {
             numColumns = numCols
             horizontalSpacing = gridSpacing
             verticalSpacing = gridSpacing
@@ -1204,20 +1222,38 @@ object InstantsVaultDialog {
     private fun decodeThumb(file: File, isVideo: Boolean, size: Int): Bitmap? {
         return try {
             if (!file.exists()) return null
+            val target = size.coerceAtLeast(128)
             if (isVideo) {
                 val mmr = MediaMetadataRetriever()
                 try {
                     mmr.setDataSource(file.absolutePath)
-                    mmr.getFrameAtTime(0)
+                    val raw = mmr.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: mmr.getFrameAtTime(-1L)
+                        ?: return null
+                    val maxSide = maxOf(raw.width, raw.height)
+                    if (maxSide > target * 2) {
+                        val scale = (target * 2).toFloat() / maxSide.toFloat()
+                        val w = (raw.width * scale).toInt().coerceAtLeast(1)
+                        val h = (raw.height * scale).toInt().coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(raw, w, h, true).also {
+                            if (it !== raw) raw.recycle()
+                        }
+                    } else {
+                        raw
+                    }
                 } finally {
                     mmr.release()
                 }
             } else {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, opts)
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+                    return BitmapFactory.decodeFile(file.absolutePath)
+                }
                 var sample = 1
-                while (opts.outWidth / (sample * 2) >= size && opts.outHeight / (sample * 2) >= size) sample *= 2
+                while (opts.outWidth / (sample * 2) >= target && opts.outHeight / (sample * 2) >= target) sample *= 2
                 BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                    ?: BitmapFactory.decodeFile(file.absolutePath)
             }
         } catch (_: Throwable) {
             null
