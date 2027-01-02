@@ -150,6 +150,8 @@ We **do not** hook camera capture. Instead, we let Messenger capture normally an
     - Reports failure via `PatchMonitor.reportFailure("Messenger View-Once Infinite", Prefs.MESSENGER_VIEW_ONCE_INFINITE)` if `hookedCount == 0 || binderHooks == 0`.
   - **View-Once Recall Metadata Key (`msgr_ar_vo_meta_key_v1`, `v3.0.7`):**
     - Resolved via `Resolver.resolveClass()` from the method using `"click_seen_view_once_media"` and `"click_unseen_view_once_media"`, matching the self-typed non-enum singleton class implementing `MessageMetadataKey` (`unsentMetaKey`'s interface).
+  - **Cold-Start View-Once Metadata Extractor (`msgr_ar_vo_meta_extractor_v1`, `v3.0.7`):**
+    - Resolved from the `<init>(ThreadKey)` constructor referencing `viewOnceMetaKey`, selecting its 8-arg method with `param[7] == int`. Reports failure via `PatchMonitor.reportFailure("Messenger Anti-Recall (View-Once extractor)", Prefs.MESSENGER_ANTI_RECALL)` if missing.
 - **Smali search if viewer fragment is renamed:**
   ```bash
   grep -rn "EphemeralMediaData\|MediaMessageItem" smali_out/
