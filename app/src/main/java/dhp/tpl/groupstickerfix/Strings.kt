@@ -156,6 +156,11 @@ object Strings {
         "Đang dùng v$ver trên kênh $channel",
     )
     fun updateCheckAgain(vi: Boolean) = pick(vi, "Check again", "Kiểm tra lại")
+    fun updateCheckFailedTitle(vi: Boolean) = pick(
+        vi,
+        "Couldn't check for updates",
+        "Không thể kiểm tra cập nhật",
+    )
     fun updateAllReleases(vi: Boolean) = pick(vi, "All releases & changelogs", "Tất cả phiên bản & thay đổi")
     fun updateInstalledBadge(vi: Boolean) = pick(vi, "Installed", "Đang cài")
     fun updateLatestBadge(vi: Boolean) = pick(vi, "Latest", "Mới nhất")

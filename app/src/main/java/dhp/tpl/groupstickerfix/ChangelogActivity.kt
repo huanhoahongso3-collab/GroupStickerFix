@@ -317,7 +317,10 @@ class ChangelogActivity : ComponentActivity() {
                                     tv.setTextColor(onSurfaceInt)
                                     tv.setLinkTextColor(primaryInt)
                                     tv.text = if (notesHtml.isNotEmpty()) {
-                                        Html.fromHtml(notesHtml, Html.FROM_HTML_MODE_COMPACT)
+                                        val sp = Html.fromHtml(notesHtml, Html.FROM_HTML_MODE_COMPACT)
+                                        var end = sp.length
+                                        while (end > 0 && sp[end - 1].isWhitespace()) end--
+                                        if (end < sp.length) sp.subSequence(0, end) else sp
                                     } else {
                                         Strings.updateNoChangelog(vi)
                                     }

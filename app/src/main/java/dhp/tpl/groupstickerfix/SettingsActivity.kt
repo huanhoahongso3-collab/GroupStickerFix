@@ -313,6 +313,10 @@ class SettingsActivity : ComponentActivity() {
                 val cs = MaterialTheme.colorScheme
                 val useRail = LocalConfiguration.current.screenWidthDp >= 600
                 val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+                LaunchedEffect(currentTab) {
+                    scrollBehavior.state.heightOffset = 0f
+                    scrollBehavior.state.contentOffset = 0f
+                }
 
                 if (showAntiRecallDialog) {
                     AlertDialog(
@@ -372,7 +376,14 @@ class SettingsActivity : ComponentActivity() {
                                             Icon(tabIcon(tab, selected), tabLabel(tab))
                                         }
                                     },
-                                    label = { Text(tabLabel(tab), maxLines = 1) },
+                                    label = {
+                                        Text(
+                                            tabLabel(tab),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -427,7 +438,14 @@ class SettingsActivity : ComponentActivity() {
                                                     Icon(tabIcon(tab, selected), tabLabel(tab))
                                                 }
                                             },
-                                            label = { Text(tabLabel(tab), maxLines = 1) },
+                                            label = {
+                                                Text(
+                                                    tabLabel(tab),
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
                                         )
                                     }
                                 }
@@ -760,7 +778,7 @@ private fun UpdatesTabContent(
                                 Text(
                                     text = when {
                                         isChecking -> Strings.updateChecking(vi)
-                                        checkError != null -> Strings.updateDownloadFailed(vi, checkError)
+                                        checkError != null -> Strings.updateCheckFailedTitle(vi)
                                         isNewer -> Strings.updateAvailable(vi, newest!!.tag)
                                         else -> Strings.updateUpToDateHeadline(vi)
                                     },
@@ -801,13 +819,14 @@ private fun UpdatesTabContent(
                             }
                         }
 
-                        if (dlError != null) {
+                        val bannerErr = dlError ?: checkError
+                        if (bannerErr != null) {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = cs.errorContainer,
                             ) {
                                 Text(
-                                    Strings.updateDownloadFailed(vi, dlError),
+                                    Strings.updateDownloadFailed(vi, bannerErr),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onErrorContainer,
                                     modifier = Modifier
@@ -825,11 +844,16 @@ private fun UpdatesTabContent(
                                     shape = CircleShape,
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text(Strings.updateDownloadInstallFull(vi))
+                                    Text(
+                                        Strings.updateDownloadInstallFull(vi),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 if (isDownloading) {
                                     OutlinedButton(onClick = onCancelDownload, shape = CircleShape) {
-                                        Text(Strings.cancel(vi))
+                                        Text(Strings.cancel(vi), maxLines = 1, softWrap = false)
                                     }
                                 }
                             } else {
@@ -840,7 +864,12 @@ private fun UpdatesTabContent(
                                 ) {
                                     Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text(Strings.updateCheckAgain(vi))
+                                    Text(
+                                        Strings.updateCheckAgain(vi),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
@@ -872,7 +901,12 @@ private fun UpdatesTabContent(
                                     onClick = { onChannelChange(ch) },
                                     shape = SegmentedButtonDefaults.itemShape(idx, channels.size),
                                 ) {
-                                    Text(label, maxLines = 1)
+                                    Text(
+                                        label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
@@ -1097,7 +1131,14 @@ private fun AboutTabContent(
                             selected = themeMode == mode,
                             onClick = { onThemeChange(mode) },
                             shape = SegmentedButtonDefaults.itemShape(idx, themes.size),
-                        ) { Text(label, maxLines = 1) }
+                        ) {
+                            Text(
+                                label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(2.dp))
@@ -1123,7 +1164,14 @@ private fun AboutTabContent(
                             selected = langMode == mode,
                             onClick = { onLangChange(mode) },
                             shape = SegmentedButtonDefaults.itemShape(idx, langs.size),
-                        ) { Text(label, maxLines = 1) }
+                        ) {
+                            Text(
+                                label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
