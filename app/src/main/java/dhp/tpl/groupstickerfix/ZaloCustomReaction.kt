@@ -507,6 +507,7 @@ object ZaloCustomReaction {
         dlg.show()
         dlg.window?.apply {
             setLayout(M3Ui.dialogWidthPx(ctx, 440), ViewGroup.LayoutParams.WRAP_CONTENT)
+            @Suppress("DEPRECATION")
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             M3Ui.applySystemBars(this, pal.surface, dark)
         }

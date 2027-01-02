@@ -488,7 +488,7 @@ object MessengerMedia {
                 f.isAccessible = true
                 when {
                     f.type.name == SEND_SOURCE -> f.set(event, source)
-                    f.type.isEnum -> f.set(event, f.type.enumConstants.first { (it as Enum<*>).name == "NONE" })
+                    f.type.isEnum -> f.type.enumConstants?.firstOrNull { (it as Enum<*>).name == "NONE" }?.let { f.set(event, it) }
                     f.type.name == GUAVA_LIST -> f.set(event, list)
                     f.type == String::class.java -> f.set(event, if (f == lastStrField) "SendGalleryItemsEvent" else "unspecified")
                     f.type == java.lang.Boolean.TYPE -> f.setBoolean(event, false)

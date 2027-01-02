@@ -510,7 +510,7 @@ internal fun MessengerAntiRecall.installBorderHooks(
                     }?.apply { runCatching { isAccessible = true } }
                 }
                 val keyMethod = decoratorBwRMethod
-                if (keyMethod != null && oneArgCtor != null && fNdIface.isInterface) {
+                if (keyMethod != null && fNdIface.isInterface) {
                     roundedCornersKey = runCatching {
                         val dummy = Proxy.newProxyInstance(cl, arrayOf(fNdIface)) { _, _, _ -> null }
                         val inst = oneArgCtor.newInstance(dummy)

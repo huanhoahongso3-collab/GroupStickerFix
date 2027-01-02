@@ -1678,6 +1678,7 @@ object MessengerInstants {
             args.classLoader = frag.javaClass.classLoader
             for (k in args.keySet()) {
                 val low = k.lowercase()
+                @Suppress("DEPRECATION")
                 val v = runCatching { args.get(k) }.getOrNull() ?: continue
                 if (low.contains("view_once") || low.contains("viewonce") || low.contains("ephemeral")) {
                     val truthy = when (v) {

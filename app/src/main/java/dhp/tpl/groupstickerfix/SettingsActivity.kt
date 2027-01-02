@@ -812,9 +812,9 @@ private fun UpdatesTabContent(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (isNewer && newest != null) {
+                            if (isNewer) {
                                 Button(
-                                    onClick = { onDownloadLatest(newest) },
+                                    onClick = { onDownloadLatest(newest!!) },
                                     enabled = !isDownloading,
                                     shape = CircleShape,
                                     modifier = Modifier.weight(1f),

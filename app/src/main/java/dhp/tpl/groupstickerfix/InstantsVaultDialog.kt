@@ -108,12 +108,7 @@ object InstantsVaultDialog {
         val pal = M3Ui.palette(ctx, dark)
         fun px(v: Int) = M3Ui.px(ctx, v)
 
-        val dialog = object : Dialog(ctx, android.R.style.Theme_Black_NoTitleBar) {
-            override fun onBackPressed() {
-                // handled by setOnKeyListener below or super
-                super.onBackPressed()
-            }
-        }
+        val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar)
         val allEntries = InstantsVault.listEntries(ctx).toMutableList()
         val entries = allEntries.toMutableList()
         var selectedSender: String? = null // null = All, "" = Unknown, non-empty = sender name

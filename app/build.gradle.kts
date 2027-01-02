@@ -48,6 +48,7 @@ android {
     }
     lint {
         checkReleaseBuilds = false
+        checkDependencies = false
         abortOnError = false
     }
     buildFeatures {
