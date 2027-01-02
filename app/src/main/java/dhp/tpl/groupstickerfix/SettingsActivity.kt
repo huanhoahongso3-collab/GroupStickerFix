@@ -39,6 +39,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,6 +60,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -130,6 +132,28 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
+    private fun forceStopTargets(prefs: SharedPreferences, pkgs: List<String>, singleName: String?, vi: Boolean) {
+        if (pkgs.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val editor = prefs.edit()
+        for (pkg in pkgs) {
+            editor.putLong("kill_at_$pkg", now)
+        }
+        editor.commit()
+        syncPrefsToTargets(prefs)
+        for (pkg in pkgs) {
+            runCatching {
+                sendBroadcast(Intent(HookEntry.ACTION_FORCE_STOP).setPackage(pkg))
+            }
+        }
+        val msg = if (pkgs.size == 1 && singleName != null) {
+            Strings.forceStopSentOne(vi, singleName)
+        } else {
+            Strings.forceStopSentAll(vi, pkgs.size)
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
     private fun tabFromExtra(intent: Intent?): MainTab = when (intent?.getStringExtra(EXTRA_OPEN_TAB)) {
         TAB_UPDATES -> MainTab.UPDATES
         TAB_ABOUT -> MainTab.ABOUT
@@ -172,6 +196,10 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
+        val installedTargetApps: List<Pair<String, String>> = Prefs.TARGET_APPS.entries.mapNotNull { (pkg, name) ->
+            if (runCatching { packageManager.getPackageInfo(pkg, 0) }.isSuccess) pkg to name else null
+        }
+
         setContent {
             var themeMode by remember {
                 mutableStateOf(prefs.getString("theme_mode", "system") ?: "system")
@@ -205,6 +233,7 @@ class SettingsActivity : ComponentActivity() {
             }
 
             var showAntiRecallDialog by remember { mutableStateOf(false) }
+            var showForceStopDialog by remember { mutableStateOf(false) }
 
             // Updater state
             var isChecking by remember { mutableStateOf(false) }
@@ -327,6 +356,116 @@ class SettingsActivity : ComponentActivity() {
                     )
                 }
 
+                if (showForceStopDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showForceStopDialog = false },
+                        icon = {
+                            Icon(
+                                ComposeIcons.PowerSettingsNew,
+                                contentDescription = null,
+                                tint = cs.error,
+                            )
+                        },
+                        title = { Text(Strings.forceStopDialogTitle(vi)) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    Strings.forceStopDialogDesc(vi),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    for ((pkg, name) in installedTargetApps) {
+                                        val fallbackIcon = when (pkg) {
+                                            Prefs.PKG_FACEBOOK -> ComposeIcons.Forum
+                                            Prefs.PKG_MESSENGER -> ComposeIcons.Chat
+                                            Prefs.PKG_INSTAGRAM -> ComposeIcons.PhotoCamera
+                                            else -> ComposeIcons.Extension
+                                        }
+                                        val bmp = targetAppIcons[pkg]
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = cs.surfaceContainerHigh,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    showForceStopDialog = false
+                                                    forceStopTargets(prefs, listOf(pkg), name, vi)
+                                                },
+                                        ) {
+                                            Row(
+                                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                if (bmp != null) {
+                                                    Image(
+                                                        bitmap = bmp,
+                                                        contentDescription = null,
+                                                        modifier = Modifier
+                                                            .size(32.dp)
+                                                            .clip(RoundedCornerShape(8.dp)),
+                                                    )
+                                                } else {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = cs.primaryContainer,
+                                                        modifier = Modifier.size(32.dp),
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                fallbackIcon,
+                                                                null,
+                                                                tint = cs.onPrimaryContainer,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    name,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.Medium,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Icon(
+                                                    ComposeIcons.PowerSettingsNew,
+                                                    null,
+                                                    tint = cs.error,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            if (installedTargetApps.size > 1) {
+                                Button(
+                                    onClick = {
+                                        showForceStopDialog = false
+                                        forceStopTargets(prefs, installedTargetApps.map { it.first }, null, vi)
+                                    },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = cs.errorContainer,
+                                        contentColor = cs.onErrorContainer,
+                                    ),
+                                ) {
+                                    Text(Strings.forceStopAll(vi))
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showForceStopDialog = false }) {
+                                Text(Strings.cancel(vi))
+                            }
+                        },
+                    )
+                }
+
                 val tabs = listOf(MainTab.TWEAKS, MainTab.UPDATES, MainTab.ABOUT)
                 fun tabLabel(t: MainTab) = when (t) {
                     MainTab.TWEAKS -> Strings.navTweaks(vi)
@@ -380,6 +519,17 @@ class SettingsActivity : ComponentActivity() {
                             .weight(1f)
                             .nestedScroll(scrollBehavior.nestedScrollConnection),
                         containerColor = cs.surface,
+                        floatingActionButton = {
+                            if (currentTab == MainTab.TWEAKS && installedTargetApps.isNotEmpty()) {
+                                ExtendedFloatingActionButton(
+                                    onClick = { showForceStopDialog = true },
+                                    icon = { Icon(ComposeIcons.PowerSettingsNew, null) },
+                                    text = { Text(Strings.forceStopButton(vi)) },
+                                    containerColor = cs.errorContainer,
+                                    contentColor = cs.onErrorContainer,
+                                )
+                            }
+                        },
                         topBar = {
                             LargeTopAppBar(
                                 title = {
@@ -574,7 +724,7 @@ private fun TweaksTabContent(
 
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "hero") {
@@ -1034,7 +1184,7 @@ private fun AboutTabContent(
 
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "about_hero") {

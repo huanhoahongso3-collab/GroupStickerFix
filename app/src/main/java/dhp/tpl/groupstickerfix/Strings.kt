@@ -181,6 +181,26 @@ object Strings {
         "Đã chặn hạ cấp: v$apkVer cũ hơn bản đang cài v$curVer",
     )
 
+    // Force stop hooked apps
+    fun forceStopButton(vi: Boolean) = pick(vi, "Force stop", "Buộc dừng")
+    fun forceStopDialogTitle(vi: Boolean) = pick(vi, "Force stop hooked apps", "Buộc dừng ứng dụng đã hook")
+    fun forceStopDialogDesc(vi: Boolean) = pick(
+        vi,
+        "Sends a stop signal to running hooked apps to apply changes immediately (works on root LSPosed and non-root LSPatch Local mode).",
+        "Gửi tín hiệu dừng tới ứng dụng đang chạy đã hook để áp dụng thay đổi ngay (hỗ trợ LSPosed root và LSPatch chế độ Local không root).",
+    )
+    fun forceStopAll(vi: Boolean) = pick(vi, "Force stop all", "Dừng tất cả")
+    fun forceStopSentOne(vi: Boolean, appName: String) = pick(
+        vi,
+        "Sent force stop signal to $appName",
+        "Đã gửi lệnh buộc dừng tới $appName",
+    )
+    fun forceStopSentAll(vi: Boolean, count: Int) = pick(
+        vi,
+        "Sent force stop signal to $count apps",
+        "Đã gửi lệnh buộc dừng tới $count ứng dụng",
+    )
+
     // Hooked-app update notification
     fun updateNotifChannelName(vi: Boolean) = pick(vi, "App Updates", "Cập nhật ứng dụng")
     fun updateNotifTitle(vi: Boolean, tag: String) = pick(

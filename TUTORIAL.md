@@ -18,11 +18,11 @@ A step-by-step guide to installing **Group Sticker Fix** and using every patch a
    - **Zalo** (`com.zing.zalo`)
 4. Force-stop the ticked apps, then open them.
 
-### Option B: LSPatch (Non-Root)
-1. Download `GroupStickerFix.apk` and the target app APK (Facebook / Messenger / Instagram / Zalo).
-2. In **LSPatch**, patch the target app in **Local** or **Integrated** mode and attach `GroupStickerFix.apk` as a module.
+### Option B: LSPatch (Non-Root — Local mode only)
+1. Download `GroupStickerFix.apk` and the target app APK (Facebook / Messenger / Instagram / Zalo). Keep **Group Sticker Fix** installed as a standalone app.
+2. In **LSPatch**, patch the target app in **Local mode** and select `GroupStickerFix.apk` as a module. *(**Integrated/embedded mode is NOT supported** — Local mode is required for Settings, live `PrefsProvider` sync, and cross-process Force Stop IPC.)*
 3. Install the patched APK and open it.
-4. Module preferences are automatically readable on non-root LSPatch via `PrefsProvider` (`ContentProvider` IPC), live `ACTION_SYNC_PREFS` broadcasts, and a local cold-start cache inside each target app — just keep the **Group Sticker Fix** app installed alongside your patched apps. (Force-stop the target app after changing a toggle if needed.)
+4. Module preferences and the bottom **Force stop** button work automatically on non-root LSPatch Local mode via `PrefsProvider` (`ContentProvider` IPC), live `ACTION_SYNC_PREFS` / `ACTION_FORCE_STOP` broadcasts, and a local cold-start cache inside each target app.
 
 ### Module Settings UI
 - Open **Group Sticker Fix** from your launcher (or from LSPosed's module settings button).

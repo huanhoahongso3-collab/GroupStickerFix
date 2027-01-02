@@ -32,9 +32,9 @@ Every app icon hook is resolved dynamically via DexKit (`Resolver.resolve`):
   - **Dynamic alias discovery & previews**: Discovers all `MainTabActivity.*` launcher aliases dynamically via `PackageManager.queryIntentActivities(..., MATCH_DISABLED_COMPONENTS)` (excluding smoke-test/unrelated aliases), loads each disabled alias's real icon via `getActivityInfo(..., MATCH_DISABLED_COMPONENTS).loadIcon(pm)`, disables competing aliases to prevent duplicate launcher icons, and persists the selection locally in Instagram so it survives restarts on both LSPosed and non-root LSPatch.
 
 ### Non-root (LSPatch) preference sync & centralized strings (`PrefsProvider.kt`, `Prefs.kt`, `Strings.kt`, `SettingsActivity.kt`, `HookEntry.kt`)
-On root **LSPosed**, `HookPrefs` reads preferences live via `XSharedPreferences`. On **non-root LSPatch** (where `XSharedPreferences` is unavailable), target apps seamlessly read module settings via:
+On root **LSPosed**, `HookPrefs` reads preferences live via `XSharedPreferences`. On **non-root LSPatch** (**Local mode only — Integrated/embedded mode is NOT supported**), target apps seamlessly read module settings and receive **Force Stop** signals via:
 1. Exported read-only `PrefsProvider` (`content://dhp.tpl.groupstickerfix.prefs`, method `get_all`).
-2. Explicit `ACTION_SYNC_PREFS` broadcast pushed immediately whenever a setting changes in `SettingsActivity`.
+2. Explicit `ACTION_SYNC_PREFS` and `ACTION_FORCE_STOP` broadcasts pushed immediately from `SettingsActivity` (including the bottom **Force stop** button, which stops only installed target apps via the hook without requiring root `su`).
 3. Atomic cold-start JSON cache (`filesDir/gsf_prefs_cache.json`) inside each target app so hooks have the latest toggles before `Application.onCreate` finishes.
 
 All user-facing English & Vietnamese strings — including **Settings UI**, **hooked-app overlays, dialogs, toasts, notifications, and anti-recall fallback summaries** — live exclusively in pure Kotlin [Strings.kt](app/src/main/java/dhp/tpl/groupstickerfix/Strings.kt) (zero Android `R.string` dependency), so localization works identically on both **root LSPosed** and **non-root LSPatch**.
@@ -89,8 +89,8 @@ Open the module app (or its entry in LSPosed) to switch each tweak on or off ind
 
 ## Install
 1. Download `GroupStickerFix.apk` from [Releases](../../releases) (or the Actions artifact) and install it.
-2. In **LSPosed** (root), enable the module and tick **Facebook**, **Messenger**, **Instagram**, and/or **Zalo** in its scope. (For **non-root LSPatch**, embed/load `GroupStickerFix.apk` when patching the target app.)
-3. Force-stop the app, then open it.
+2. In **LSPosed** (root), enable the module and tick **Facebook**, **Messenger**, **Instagram**, and/or **Zalo** in its scope. (For **non-root LSPatch**, use **Local mode only** — Integrated/embedded mode is **not** supported because the standalone **Group Sticker Fix** app is required for Settings, live preference sync, and Force Stop IPC.)
+3. Force-stop the app (or tap the **Force stop** button at the bottom of the Tweaks tab), then open it.
 
 ## Troubleshooting
 The module logs lines tagged `GroupStickerFix` to the LSPosed module log. In Zalo every received image logs its source, MIME, label, extras and the decision taken, which shows what tag your keyboard sets. If a patch fails to match after an app update, a `GroupStickerFix: Patch "..." failed to apply` toast is shown automatically by `PatchMonitor`.

@@ -89,6 +89,11 @@ class HookEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
                                 override fun onReceive(context: Context?, intent: Intent?) {
                                     if (intent?.action == Prefs.ACTION_SYNC_PREFS) {
                                         HookPrefs.applySyncedBundle(intent.extras)
+                                        if (HookPrefs.long("kill_at_$pkg", 0L) > procStartMs) {
+                                            XposedBridge.log("${Resolver.TAG}: force-stopping $pkg via synced kill signal")
+                                            Process.killProcess(Process.myPid())
+                                            exitProcess(0)
+                                        }
                                         return
                                     }
                                     XposedBridge.log("${Resolver.TAG}: force-stopping $pkg via hook broadcast")

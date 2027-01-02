@@ -257,4 +257,12 @@ object ComposeIcons {
             moveTo(8.5f, 12.2f); lineTo(11f, 14.8f); lineTo(15.8f, 9.5f)
         }
     }
+
+    val PowerSettingsNew: ImageVector by lazy {
+        stroked("PowerSettingsNew") {
+            moveTo(12f, 3.8f); lineTo(12f, 11.2f)
+            moveTo(16.6f, 6.2f)
+            arcToRelative(7.2f, 7.2f, 0f, true, true, -9.2f, 0f)
+        }
+    }
 }
