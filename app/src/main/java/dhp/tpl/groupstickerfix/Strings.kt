@@ -4,14 +4,19 @@ import android.content.Context
 import java.util.Locale
 
 /**
- * Bilingual localization (English & Vietnamese) for Settings, Instants Vault, and hooked dialogs.
- * Defaults to system language (`vi` -> Vietnamese, otherwise English) and respects the
- * `language_mode` preference (`system`, `en`, `vi`).
+ * Centralized bilingual strings (English & Vietnamese) for the module Settings UI
+ * and every hooked app overlay, dialog, toast, and notification.
+ *
+ * Pure Kotlin (zero Android `R.string` dependency) so it works identically on both
+ * root **LSPosed** (`XSharedPreferences`) and non-root **LSPatch** (`PrefsProvider` IPC,
+ * `ACTION_SYNC_PREFS` broadcasts, and `gsf_prefs_cache.json`).
  */
 object Strings {
+    const val APP_NAME = "Group Sticker Fix"
+
     fun isVietnamese(ctx: Context? = null, overrideMode: String? = null): Boolean {
         val mode = overrideMode ?: try {
-            HookPrefs.string("language_mode", "system")
+            HookPrefs.string("language_mode", "system", ctx)
         } catch (_: Throwable) {
             "system"
         }
@@ -28,68 +33,575 @@ object Strings {
 
     fun pick(vi: Boolean, enStr: String, viStr: String): String = if (vi) viStr else enStr
 
-    fun tweakTitle(key: String, vi: Boolean): String = if (!vi) {
-        Prefs.TWEAKS.firstOrNull { it.key == key }?.title?.substringAfter(": ")
-            ?.replaceFirstChar { it.uppercase() } ?: key
-    } else {
-        when (key) {
-            Prefs.MESSENGER_STICKER -> "Nhãn dán trong nhóm"
-            Prefs.MESSENGER_GPHOTOS_MULTI -> "Chọn nhiều ảnh Google Photos"
-            Prefs.MESSENGER_NATIVE_PICKER -> "Bộ chọn ảnh Android"
-            Prefs.MESSENGER_INSTANTS_DOWNLOAD -> "Tải xuống Instant"
-            Prefs.MESSENGER_INSTANTS_UPLOAD -> "Đăng Instant từ thư viện"
-            Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD -> "Đăng video Instant từ thư viện (Thử nghiệm)"
-            Prefs.MESSENGER_INSTANTS_FILTERS -> "Bộ lọc camera Instant"
-            Prefs.MESSENGER_INSTANTS_VAULT -> "Kho lưu trữ Instant (giữ vĩnh viễn)"
-            Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD -> "Tải media xem một lần"
-            Prefs.MESSENGER_NOTES_DOWNLOAD -> "Tải ảnh Ghi chú (Note)"
-            Prefs.MESSENGER_UNLOCK_APP_ICONS -> "Mở khóa biểu tượng ứng dụng"
-            Prefs.MESSENGER_ANTI_RECALL -> "Giữ tin nhắn đã thu hồi"
-            Prefs.MESSENGER_ANTI_RECALL_BORDER -> "Viền đánh dấu tin nhắn đã thu hồi"
-            Prefs.MESSENGER_ANTI_RECALL_BG_PUMP -> "Tải ngầm đoạn chat"
-            Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> "Tải xuống Instant"
-            Prefs.INSTAGRAM_INSTANTS_UPLOAD -> "Đăng Instant từ thư viện"
-            Prefs.INSTAGRAM_INSTANTS_VAULT -> "Kho lưu trữ Instant (giữ vĩnh viễn)"
-            Prefs.INSTAGRAM_UNLOCK_APP_ICONS -> "Mở khóa biểu tượng ứng dụng"
-            Prefs.FACEBOOK_UNLOCK_APP_ICONS -> "Mở khóa biểu tượng ứng dụng"
-            Prefs.ZALO_STICKER -> "Nhãn dán"
-            Prefs.ZALO_NATIVE_PICKER -> "Bộ chọn ảnh Android"
-            Prefs.ZALO_ORIGINAL_QUALITY -> "Gửi ảnh chất lượng gốc"
-            Prefs.ZALO_PICKER_ORIGINAL -> "Luôn gửi ảnh gốc qua bộ chọn ảnh"
-            Prefs.ZALO_CUSTOM_REACTION -> "Thả cảm xúc emoji tùy chỉnh"
-            else -> key
-        }
+    // -------------------------------------------------------------------------
+    // Common actions & labels
+    // -------------------------------------------------------------------------
+
+    fun cancel(vi: Boolean) = pick(vi, "Cancel", "Hủy")
+    fun cancel(ctx: Context) = cancel(isVietnamese(ctx))
+    fun close(vi: Boolean) = pick(vi, "Close", "Đóng")
+    fun send(vi: Boolean) = pick(vi, "Send", "Gửi")
+    fun delete(vi: Boolean) = pick(vi, "Delete", "Xóa")
+    fun clear(vi: Boolean) = pick(vi, "Clear", "Xóa")
+    fun clearAll(vi: Boolean) = pick(vi, "Clear all", "Xóa hết")
+    fun select(vi: Boolean) = pick(vi, "Select", "Chọn")
+    fun selectAll(vi: Boolean) = pick(vi, "Select all", "Chọn hết")
+    fun deselectAll(vi: Boolean) = pick(vi, "Deselect all", "Bỏ chọn")
+    fun export(vi: Boolean) = pick(vi, "Export", "Xuất")
+    fun exportAll(vi: Boolean) = pick(vi, "Export all", "Xuất tất cả")
+    fun all(vi: Boolean) = pick(vi, "All", "Tất cả")
+    fun unknown(vi: Boolean) = pick(vi, "Unknown", "Không rõ")
+    fun system(vi: Boolean) = pick(vi, "System", "Hệ thống")
+
+    // -------------------------------------------------------------------------
+    // SettingsActivity
+    // -------------------------------------------------------------------------
+
+    fun statusLsposedActive(vi: Boolean) = pick(
+        vi,
+        "Active in LSPosed · Live-reloaded by hooked apps",
+        "Đã kích hoạt trong LSPosed · Tự đồng bộ",
+    )
+
+    fun statusLsposedInactive(vi: Boolean) = pick(
+        vi,
+        "Non-root / LSPosed inactive · Prefs synced via IPC",
+        "Non-root / Chưa bật LSPosed · Đồng bộ qua IPC",
+    )
+
+    fun themeLabel(vi: Boolean) = pick(vi, "Theme", "Giao diện")
+    fun themeLight(vi: Boolean) = pick(vi, "Light", "Sáng")
+    fun themeDark(vi: Boolean) = pick(vi, "Dark", "Tối")
+    fun languageLabel(vi: Boolean) = pick(vi, "Language", "Ngôn ngữ")
+    const val LANG_ENGLISH = "English"
+    const val LANG_VIETNAMESE = "Tiếng Việt"
+
+    // -------------------------------------------------------------------------
+    // Patch tweaks (single source of truth for EN & VI)
+    // -------------------------------------------------------------------------
+
+    fun tweakTitle(key: String, vi: Boolean): String = when (key) {
+        Prefs.FACEBOOK_UNLOCK_APP_ICONS -> pick(vi, "Unlock app icons", "Mở khóa biểu tượng ứng dụng")
+        Prefs.MESSENGER_STICKER -> pick(vi, "Stickers in groups", "Nhãn dán trong nhóm")
+        Prefs.MESSENGER_GPHOTOS_MULTI -> pick(vi, "Multi-select Google Photos", "Chọn nhiều ảnh Google Photos")
+        Prefs.MESSENGER_NATIVE_PICKER -> pick(vi, "Android photo picker", "Bộ chọn ảnh Android")
+        Prefs.MESSENGER_INSTANTS_DOWNLOAD -> pick(vi, "Download Instants", "Tải xuống Instant")
+        Prefs.MESSENGER_INSTANTS_UPLOAD -> pick(vi, "Upload Instant from gallery", "Đăng Instant từ thư viện")
+        Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD -> pick(
+            vi,
+            "Video Instant gallery upload (Unstable)",
+            "Đăng video Instant từ thư viện (Thử nghiệm)",
+        )
+        Prefs.MESSENGER_INSTANTS_FILTERS -> pick(vi, "Instant camera filters", "Bộ lọc camera Instant")
+        Prefs.MESSENGER_INSTANTS_VAULT -> pick(
+            vi,
+            "Instants vault (keep forever)",
+            "Kho lưu trữ Instant (giữ vĩnh viễn)",
+        )
+        Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD -> pick(vi, "Download View-Once media", "Tải media xem một lần")
+        Prefs.MESSENGER_NOTES_DOWNLOAD -> pick(vi, "Download Note photos", "Tải ảnh Ghi chú (Note)")
+        Prefs.MESSENGER_UNLOCK_APP_ICONS -> pick(vi, "Unlock app icons", "Mở khóa biểu tượng ứng dụng")
+        Prefs.MESSENGER_ANTI_RECALL -> pick(vi, "Keep recalled messages", "Giữ tin nhắn đã thu hồi")
+        Prefs.MESSENGER_ANTI_RECALL_BORDER -> pick(
+            vi,
+            "Highlight recalled messages with border",
+            "Viền đánh dấu tin nhắn đã thu hồi",
+        )
+        Prefs.MESSENGER_ANTI_RECALL_BG_PUMP -> pick(vi, "Background chat pump", "Tải ngầm đoạn chat")
+        Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> pick(vi, "Download Instants", "Tải xuống Instant")
+        Prefs.INSTAGRAM_INSTANTS_UPLOAD -> pick(vi, "Upload Instant from gallery", "Đăng Instant từ thư viện")
+        Prefs.INSTAGRAM_INSTANTS_VAULT -> pick(
+            vi,
+            "Instants vault (keep forever)",
+            "Kho lưu trữ Instant (giữ vĩnh viễn)",
+        )
+        Prefs.INSTAGRAM_UNLOCK_APP_ICONS -> pick(vi, "Unlock app icons", "Mở khóa biểu tượng ứng dụng")
+        Prefs.ZALO_STICKER -> pick(vi, "Stickers", "Nhãn dán")
+        Prefs.ZALO_NATIVE_PICKER -> pick(vi, "Android photo picker", "Bộ chọn ảnh Android")
+        Prefs.ZALO_ORIGINAL_QUALITY -> pick(vi, "Send photos in original quality", "Gửi ảnh chất lượng gốc")
+        Prefs.ZALO_PICKER_ORIGINAL -> pick(
+            vi,
+            "Always send original photo via photo picker",
+            "Luôn gửi ảnh gốc qua bộ chọn ảnh",
+        )
+        Prefs.ZALO_CUSTOM_REACTION -> pick(vi, "Custom emoji reactions", "Thả cảm xúc emoji tùy chỉnh")
+        else -> key
     }
 
-    fun tweakSummary(key: String, vi: Boolean): String = if (!vi) {
-        Prefs.TWEAKS.firstOrNull { it.key == key }?.summary ?: ""
-    } else {
-        when (key) {
-            Prefs.MESSENGER_STICKER -> "Gửi nhãn dán từ bàn phím / dán vào đoạn chat nhóm như nhãn dán thật"
-            Prefs.MESSENGER_GPHOTOS_MULTI -> "Chọn nhiều ảnh trong Google Photos và gửi cùng lúc, bỏ qua màn hình chỉnh sửa"
-            Prefs.MESSENGER_NATIVE_PICKER -> "Nút chọn ảnh mở bộ chọn ảnh hệ thống Android (ảnh & video, một hoặc nhiều) và gửi trực tiếp"
-            Prefs.MESSENGER_INSTANTS_DOWNLOAD -> "Thêm nút tải xuống khi đang xem Instant của người khác"
-            Prefs.MESSENGER_INSTANTS_UPLOAD -> "Thêm nút thư viện trong camera Instant để chọn và đăng ảnh"
-            Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD -> "Mở khóa giao diện video Instant và cắt/đăng từ thư viện (thử nghiệm: có thể lỗi lưu sau ~10 phút và thiếu chú thích)"
-            Prefs.MESSENGER_INSTANTS_FILTERS -> "Mở khóa các bộ lọc vuốt trên camera QuickSnap (giống Instagram)"
-            Prefs.MESSENGER_INSTANTS_VAULT -> "Tự động lưu cục bộ các Instant đã nhận/đã xem và thêm nút Kho lưu trữ bên cạnh Tải xuống"
-            Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD -> "Thêm nút tải xuống khi xem ảnh hoặc video chỉ xem một lần trong đoạn chat"
-            Prefs.MESSENGER_NOTES_DOWNLOAD -> "Thêm nút lưu ảnh khi xem Ghi chú (Note) có ảnh của người khác"
-            Prefs.MESSENGER_UNLOCK_APP_ICONS -> "Mở khóa các biểu tượng ứng dụng bị ẩn/khóa và ngăn tự động quay về mặc định"
-            Prefs.MESSENGER_ANTI_RECALL -> "Tắt ẩn tin nhắn đã thu hồi trên Messenger để vẫn xem được văn bản, ảnh, video, ghi âm, tệp, nhãn dán, emoji và liên kết trong đoạn chat thường & E2EE"
-            Prefs.MESSENGER_ANTI_RECALL_BORDER -> "Hiển thị viền bo tròn quanh tin nhắn, media, nhãn dán, emoji và nút like đã thu hồi"
-            Prefs.MESSENGER_ANTI_RECALL_BG_PUMP -> "Lắng nghe thụ động đoạn chat đang đóng khi có thông báo sau khi khởi động (tránh gọi reqFetch liên tục để không treo UtilityContext)"
-            Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> "Thêm nút tải xuống khi đang xem Instant trên Instagram"
-            Prefs.INSTAGRAM_INSTANTS_UPLOAD -> "Thêm nút thư viện trong camera Instant của Instagram để chọn và đăng ảnh/video"
-            Prefs.INSTAGRAM_INSTANTS_VAULT -> "Tự động lưu cục bộ Instant của người khác trên Instagram và thêm nút Kho lưu trữ"
-            Prefs.INSTAGRAM_UNLOCK_APP_ICONS -> "Mở khóa các biểu tượng ứng dụng bị ẩn/khóa trên Instagram"
-            Prefs.FACEBOOK_UNLOCK_APP_ICONS -> "Mở khóa các biểu tượng ứng dụng bị ẩn/khóa trên Facebook"
-            Prefs.ZALO_STICKER -> "Gửi nhãn dán từ bàn phím, dán và kéo thả như nhãn dán thật"
-            Prefs.ZALO_NATIVE_PICKER -> "Nút chọn ảnh mở bộ chọn ảnh hệ thống Android (ảnh & video, một hoặc nhiều) thay cho thư viện Zalo"
-            Prefs.ZALO_ORIGINAL_QUALITY -> "Mặc định gửi ảnh chất lượng Gốc/HD trên Zalo (port từ ElectroHeavenVN/ZaloXposed)"
-            Prefs.ZALO_PICKER_ORIGINAL -> "Ép chất lượng Gốc và giữ nguyên file JPEG/PNG khi gửi qua bộ chọn ảnh Android"
-            Prefs.ZALO_CUSTOM_REACTION -> "Thêm nút Emoji vào thanh cảm xúc Zalo để thả bất kỳ emoji nào (port từ zalo-patch)"
-            else -> ""
-        }
+    fun tweakSummary(key: String, vi: Boolean): String = when (key) {
+        Prefs.FACEBOOK_UNLOCK_APP_ICONS -> pick(
+            vi,
+            "Unlock hidden/subscription-gated custom app icons in Facebook",
+            "Mở khóa các biểu tượng ứng dụng bị ẩn/khóa trên Facebook",
+        )
+        Prefs.MESSENGER_STICKER -> pick(
+            vi,
+            "Send keyboard / pasted stickers as stickers in group chats",
+            "Gửi nhãn dán từ bàn phím / dán vào đoạn chat nhóm như nhãn dán thật",
+        )
+        Prefs.MESSENGER_GPHOTOS_MULTI -> pick(
+            vi,
+            "Pick several photos in Google Photos and send them at once, without the edit screen",
+            "Chọn nhiều ảnh trong Google Photos và gửi cùng lúc, bỏ qua màn hình chỉnh sửa",
+        )
+        Prefs.MESSENGER_NATIVE_PICKER -> pick(
+            vi,
+            "The image button opens Android's own photo picker (photos and videos, single or multiple) and sends the picks directly",
+            "Nút chọn ảnh mở bộ chọn ảnh hệ thống Android (ảnh & video, một hoặc nhiều) và gửi trực tiếp",
+        )
+        Prefs.MESSENGER_INSTANTS_DOWNLOAD -> pick(
+            vi,
+            "Add a download button when viewing someone's Instant",
+            "Thêm nút tải xuống khi đang xem Instant của người khác",
+        )
+        Prefs.MESSENGER_INSTANTS_UPLOAD -> pick(
+            vi,
+            "Add a gallery button in the Instant camera to pick and upload a photo",
+            "Thêm nút thư viện trong camera Instant để chọn và đăng ảnh",
+        )
+        Prefs.MESSENGER_INSTANTS_VIDEO_UPLOAD -> pick(
+            vi,
+            "Unlock Messenger video Instants GUI and gallery upload/cropping (experimental: known bugs with server persistence after ~10 min and video captions)",
+            "Mở khóa giao diện video Instant và cắt/đăng từ thư viện (thử nghiệm: có thể lỗi lưu sau ~10 phút và thiếu chú thích)",
+        )
+        Prefs.MESSENGER_INSTANTS_FILTERS -> pick(
+            vi,
+            "Unlock swipeable QuickSnap camera filters (like Instagram)",
+            "Mở khóa các bộ lọc vuốt trên camera QuickSnap (giống Instagram)",
+        )
+        Prefs.MESSENGER_INSTANTS_VAULT -> pick(
+            vi,
+            "Automatically archive received/viewed Instants locally and add a Vault button next to Download",
+            "Tự động lưu cục bộ các Instant đã nhận/đã xem và thêm nút Kho lưu trữ bên cạnh Tải xuống",
+        )
+        Prefs.MESSENGER_VIEW_ONCE_DOWNLOAD -> pick(
+            vi,
+            "Add a download button when viewing View-Once photos and videos in chat",
+            "Thêm nút tải xuống khi xem ảnh hoặc video chỉ xem một lần trong đoạn chat",
+        )
+        Prefs.MESSENGER_NOTES_DOWNLOAD -> pick(
+            vi,
+            "Add a download button when viewing someone else's Note with a photo",
+            "Thêm nút lưu ảnh khi xem Ghi chú (Note) có ảnh của người khác",
+        )
+        Prefs.MESSENGER_UNLOCK_APP_ICONS -> pick(
+            vi,
+            "Unlock hidden/subscription-gated custom app icons and prevent auto-revert",
+            "Mở khóa các biểu tượng ứng dụng bị ẩn/khóa và ngăn tự động quay về mặc định",
+        )
+        Prefs.MESSENGER_ANTI_RECALL -> pick(
+            vi,
+            "Disable recalled/unsent message hiding so unsent texts, photos, videos, voice notes, files, stickers, emojis, and links stay visible in Open & E2EE chats",
+            "Tắt ẩn tin nhắn đã thu hồi trên Messenger để vẫn xem được văn bản, ảnh, video, ghi âm, tệp, nhãn dán, emoji và liên kết trong đoạn chat thường & E2EE",
+        )
+        Prefs.MESSENGER_ANTI_RECALL_BORDER -> pick(
+            vi,
+            "Draw a rounded border around recalled messages, media, stickers, emojis, and likes",
+            "Hiển thị viền bo tròn quanh tin nhắn, media, nhãn dán, emoji và nút like đã thu hồi",
+        )
+        Prefs.MESSENGER_ANTI_RECALL_BG_PUMP -> pick(
+            vi,
+            "Passively observe closed chats on notification after boot delay (uses real executor & skips forced remote reqFetch storms to avoid UtilityContext stalls)",
+            "Lắng nghe thụ động đoạn chat đang đóng khi có thông báo sau khi khởi động (tránh gọi reqFetch liên tục để không treo UtilityContext)",
+        )
+        Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> pick(
+            vi,
+            "Add a download button when viewing someone's Instant on Instagram",
+            "Thêm nút tải xuống khi đang xem Instant trên Instagram",
+        )
+        Prefs.INSTAGRAM_INSTANTS_UPLOAD -> pick(
+            vi,
+            "Add a gallery button in Instagram's Instant camera to pick and upload a photo",
+            "Thêm nút thư viện trong camera Instant của Instagram để chọn và đăng ảnh/video",
+        )
+        Prefs.INSTAGRAM_INSTANTS_VAULT -> pick(
+            vi,
+            "Automatically archive other people's Instagram Instants locally and add a Vault button",
+            "Tự động lưu cục bộ Instant của người khác trên Instagram và thêm nút Kho lưu trữ",
+        )
+        Prefs.INSTAGRAM_UNLOCK_APP_ICONS -> pick(
+            vi,
+            "Unlock hidden/subscription-gated custom app icons in Instagram",
+            "Mở khóa các biểu tượng ứng dụng bị ẩn/khóa trên Instagram",
+        )
+        Prefs.ZALO_STICKER -> pick(
+            vi,
+            "Send keyboard, pasted and dragged stickers as stickers",
+            "Gửi nhãn dán từ bàn phím, dán và kéo thả như nhãn dán thật",
+        )
+        Prefs.ZALO_NATIVE_PICKER -> pick(
+            vi,
+            "The image button opens Android's own photo picker (photos and videos, single or multiple) instead of Zalo's gallery",
+            "Nút chọn ảnh mở bộ chọn ảnh hệ thống Android (ảnh & video, một hoặc nhiều) thay cho thư viện Zalo",
+        )
+        Prefs.ZALO_ORIGINAL_QUALITY -> pick(
+            vi,
+            "Default to Original/HD quality when sending photos from Zalo (ported from ElectroHeavenVN/ZaloXposed)",
+            "Mặc định gửi ảnh chất lượng Gốc/HD trên Zalo (port từ ElectroHeavenVN/ZaloXposed)",
+        )
+        Prefs.ZALO_PICKER_ORIGINAL -> pick(
+            vi,
+            "Force Original quality and skip re-encoding upright JPEG/PNGs when sending from the Android photo picker",
+            "Ép chất lượng Gốc và giữ nguyên file JPEG/PNG khi gửi qua bộ chọn ảnh Android",
+        )
+        Prefs.ZALO_CUSTOM_REACTION -> pick(
+            vi,
+            "Add an Emoji button to Zalo's reaction bar to react with any Unicode emoji (ported from zalo-patch)",
+            "Thêm nút Emoji vào thanh cảm xúc Zalo để thả bất kỳ emoji nào (port từ zalo-patch)",
+        )
+        else -> ""
     }
+
+    // -------------------------------------------------------------------------
+    // PatchMonitor
+    // -------------------------------------------------------------------------
+
+    fun patchFailedSingle(vi: Boolean, patchName: String) = pick(
+        vi,
+        "GroupStickerFix: Patch \"$patchName\" failed to apply",
+        "GroupStickerFix: Bản vá \"$patchName\" áp dụng thất bại",
+    )
+
+    fun patchFailedMultiple(vi: Boolean, names: String) = pick(
+        vi,
+        "GroupStickerFix: Patch failed to apply: $names",
+        "GroupStickerFix: Bản vá áp dụng thất bại: $names",
+    )
+
+    // -------------------------------------------------------------------------
+    // AppIconsUnlock (Instagram)
+    // -------------------------------------------------------------------------
+
+    fun appIconButton(vi: Boolean) = pick(vi, "App Icon", "Biểu tượng")
+    fun igAppIconTitle(vi: Boolean) = pick(vi, "Instagram app icon", "Biểu tượng Instagram")
+    fun appIconSet(vi: Boolean, label: String) = pick(
+        vi,
+        "App icon set to $label",
+        "Đã đổi biểu tượng thành $label",
+    )
+
+    // -------------------------------------------------------------------------
+    // LivePhotoHelper
+    // -------------------------------------------------------------------------
+
+    fun livePhotoTitle(vi: Boolean) = pick(vi, "Live Photo Detected", "Phát hiện Live Photo")
+    fun livePhotoMessage(vi: Boolean) = pick(
+        vi,
+        "This photo contains a Live Photo video. How would you like to send it?",
+        "Ảnh này có chứa video Live Photo. Bạn muốn gửi dưới dạng nào?",
+    )
+    fun sendAsVideo(vi: Boolean) = pick(vi, "Send as Video", "Gửi dạng Video")
+    fun sendAsPhoto(vi: Boolean) = pick(vi, "Send as Photo", "Gửi dạng Ảnh")
+
+    // -------------------------------------------------------------------------
+    // VideoCropDialog
+    // -------------------------------------------------------------------------
+
+    fun cropVideoTitle(vi: Boolean) = pick(vi, "Crop & Rotate Video (1:1)", "Cắt & xoay video (1:1)")
+    fun cropVideoSubtitle(vi: Boolean, w: Int, h: Int, outSize: Int, rotDeg: Int): String {
+        val rotTag = if (rotDeg == 0) "" else "  •  ${rotDeg}°"
+        val hint = pick(vi, "Drag to crop", "Kéo để cắt")
+        return "$w×$h → $outSize×$outSize$rotTag  •  $hint"
+    }
+    fun cropAndUse(vi: Boolean) = pick(vi, "Crop & Use", "Cắt & dùng")
+    fun croppingProgress(vi: Boolean, pct: Int) = pick(vi, "Cropping video… $pct%", "Đang cắt video… $pct%")
+    fun cropFailedFallback(vi: Boolean) = pick(
+        vi,
+        "Crop failed, using original video",
+        "Cắt thất bại, dùng video gốc",
+    )
+
+    // -------------------------------------------------------------------------
+    // Messenger / Instagram Instants & generic media toasts
+    // -------------------------------------------------------------------------
+
+    fun msgrInstantPhotoReady(vi: Boolean) = pick(
+        vi,
+        "Gallery photo ready — tap Capture to send",
+        "Ảnh thư viện sẵn sàng — chạm nút Chụp để gửi",
+    )
+    fun msgrInstantVideoReady(vi: Boolean) = pick(
+        vi,
+        "Video ready — hold Capture to send",
+        "Video sẵn sàng — giữ nút Chụp để gửi",
+    )
+    fun igInstantPhotoReady(vi: Boolean) = pick(
+        vi,
+        "Photo ready! Tap shutter to send",
+        "Ảnh sẵn sàng! Chạm nút chụp để gửi",
+    )
+    fun igInstantVideoReady(vi: Boolean) = pick(
+        vi,
+        "Video ready! Hold shutter to send",
+        "Video sẵn sàng! Giữ nút chụp để gửi",
+    )
+    fun noMediaFoundYet(vi: Boolean) = pick(vi, "No media found yet", "Chưa tìm thấy media")
+    fun noInstantMediaYet(vi: Boolean) = pick(vi, "No Instant media captured yet", "Chưa bắt được media Instant")
+    fun downloading(vi: Boolean) = pick(vi, "Downloading...", "Đang tải xuống...")
+    fun downloadingInstant(vi: Boolean) = pick(vi, "Downloading Instant...", "Đang tải Instant...")
+    fun vaultError(vi: Boolean, msg: String?) = pick(vi, "Vault error: $msg", "Lỗi kho lưu trữ: $msg")
+    fun noActivityContext(vi: Boolean) = pick(vi, "No Activity context", "Không có Activity context")
+    fun failedOpenGallery(vi: Boolean, msg: String?) = pick(
+        vi,
+        "Failed to open gallery: $msg",
+        "Không thể mở thư viện: $msg",
+    )
+    fun failedLoadMedia(vi: Boolean, msg: String?) = pick(
+        vi,
+        "Failed to load media: $msg",
+        "Không thể tải media: $msg",
+    )
+    fun savedFile(vi: Boolean, name: String) = pick(vi, "Saved $name", "Đã lưu $name")
+    fun saveFailed(vi: Boolean, msg: String?) = pick(vi, "Save failed: $msg", "Lưu thất bại: $msg")
+    fun downloadFailed(vi: Boolean, msg: String?) = pick(vi, "Download failed: $msg", "Tải thất bại: $msg")
+
+    // -------------------------------------------------------------------------
+    // MessengerNotes
+    // -------------------------------------------------------------------------
+
+    fun noteSavePhoto(vi: Boolean, count: Int): String = if (count > 1) {
+        pick(vi, "Save Photos ($count)", "Lưu ảnh ($count)")
+    } else {
+        pick(vi, "Save Photo", "Lưu ảnh")
+    }
+    fun saving(vi: Boolean) = pick(vi, "Saving...", "Đang lưu...")
+    fun savedCheck(vi: Boolean) = pick(vi, "Saved ✓", "Đã lưu ✓")
+    fun noteSavedCount(vi: Boolean, count: Int) = pick(
+        vi,
+        "Saved $count photo(s) to Pictures/MessengerNotes",
+        "Đã lưu $count ảnh vào Pictures/MessengerNotes",
+    )
+
+    // -------------------------------------------------------------------------
+    // InstantsVault & InstantsVaultDialog
+    // -------------------------------------------------------------------------
+
+    fun vaultTitle(vi: Boolean) = pick(vi, "Instants Vault", "Kho lưu trữ Instant")
+    fun vaultSubtitle(vi: Boolean, count: Int, totalMb: Double, filteredFrom: Int?): String {
+        val suffix = if (filteredFrom != null) {
+            pick(vi, " · filtered from $filteredFrom", " · lọc từ $filteredFrom")
+        } else ""
+        val fmt = pick(vi, "%d saved · %.1f MB%s", "%d đã lưu · %.1f MB%s")
+        return String.format(Locale.US, fmt, count, totalMb, suffix)
+    }
+    fun vaultEmpty(vi: Boolean) = pick(
+        vi,
+        "No archived Instants yet.\nViewed or received Instants will be saved here automatically.",
+        "Chưa có Instant nào được lưu.\nInstant đã xem hoặc nhận sẽ tự động lưu tại đây.",
+    )
+    fun vaultFilterEmpty(vi: Boolean) = pick(
+        vi,
+        "No Instants match the selected person filter.",
+        "Không có Instant nào khớp bộ lọc người gửi.",
+    )
+    fun vaultSelectedCount(vi: Boolean, count: Int) = pick(vi, "$count selected", "Đã chọn $count")
+    fun vaultSelectedHint(vi: Boolean, visible: Int) = pick(
+        vi,
+        "Tap items to select · $visible visible",
+        "Chạm để chọn · $visible đang hiện",
+    )
+    fun vaultFilterLabel(vi: Boolean) = pick(vi, "Filter", "Lọc")
+    fun vaultFilterAll(vi: Boolean) = pick(vi, "Filter: All ▾", "Lọc: Tất cả ▾")
+    fun vaultFilterUnknown(vi: Boolean) = pick(vi, "Filter: Unknown ▾", "Lọc: Không rõ ▾")
+    fun vaultFilterByPerson(vi: Boolean) = pick(vi, "Filter by person", "Lọc theo người gửi")
+    fun vaultSavedCount(vi: Boolean, count: Int) = pick(vi, "$count saved", "$count đã lưu")
+    fun vaultClearTitle(vi: Boolean) = pick(vi, "Clear Instants Vault?", "Xóa toàn bộ Kho Instant?")
+    fun vaultClearMessage(vi: Boolean, count: Int) = pick(
+        vi,
+        "Delete all $count archived Instants from the vault?",
+        "Xóa tất cả $count Instant đã lưu khỏi kho?",
+    )
+    fun vaultCleared(vi: Boolean) = pick(vi, "Vault cleared", "Đã xóa kho")
+    fun vaultClearChoiceTitle(vi: Boolean) = pick(vi, "Clear Instants", "Xóa Instant")
+    fun vaultClearPersonOption(vi: Boolean, label: String, count: Int) = pick(
+        vi,
+        "Clear $label ($count)",
+        "Xóa của $label ($count)",
+    )
+    fun vaultClearAllOption(vi: Boolean, count: Int) = pick(
+        vi,
+        "Clear all ($count)",
+        "Xóa tất cả ($count)",
+    )
+    fun vaultClearPersonTitle(vi: Boolean, label: String) = pick(vi, "Clear $label?", "Xóa của $label?")
+    fun vaultClearPersonMessage(vi: Boolean, label: String, count: Int) = pick(
+        vi,
+        "Delete all $count archived Instant(s) from $label?",
+        "Xóa tất cả $count Instant của $label khỏi kho?",
+    )
+    fun vaultDeletedCount(vi: Boolean, count: Int) = pick(
+        vi,
+        "Deleted $count item(s)",
+        "Đã xóa $count mục",
+    )
+    fun vaultNothingToExport(vi: Boolean) = pick(vi, "Nothing to export", "Không có mục nào để xuất")
+    fun vaultFromSuffix(vi: Boolean, sender: String): String =
+        if (sender.isEmpty()) pick(vi, " from Unknown", " của Không rõ")
+        else pick(vi, " from $sender", " của $sender")
+    fun vaultExportTitle(vi: Boolean) = pick(vi, "Export to Gallery?", "Xuất ra Thư viện?")
+    fun vaultExportMessage(vi: Boolean, count: Int, filterDesc: String) = pick(
+        vi,
+        "Export $count item(s)$filterDesc to your device Gallery?",
+        "Xuất $count mục$filterDesc ra Thư viện máy?",
+    )
+    fun vaultExportAllTitle(vi: Boolean) = pick(vi, "Export all to Gallery?", "Xuất tất cả ra Thư viện?")
+    fun vaultExportAllMessage(vi: Boolean, count: Int) = pick(
+        vi,
+        "Export all $count item(s) in the vault to your device Gallery?",
+        "Xuất tất cả $count mục trong kho ra Thư viện máy?",
+    )
+    fun vaultExportSelectedTitle(vi: Boolean) = pick(
+        vi,
+        "Export selected to Gallery?",
+        "Xuất mục đã chọn ra Thư viện?",
+    )
+    fun vaultExportSelectedMessage(vi: Boolean, count: Int) = pick(
+        vi,
+        "Export $count selected item(s) to your device Gallery?",
+        "Xuất $count mục đã chọn ra Thư viện máy?",
+    )
+    fun vaultExporting(vi: Boolean, count: Int) = pick(
+        vi,
+        "Exporting $count item(s)...",
+        "Đang xuất $count mục...",
+    )
+    fun vaultExportedResult(vi: Boolean, saved: Int, failed: Int): String = if (failed == 0) {
+        pick(vi, "Exported $saved item(s) to Gallery", "Đã xuất $saved mục ra Thư viện")
+    } else {
+        pick(
+            vi,
+            "Exported $saved item(s) to Gallery ($failed failed)",
+            "Đã xuất $saved mục ra Thư viện ($failed lỗi)",
+        )
+    }
+    fun vaultNothingToSelect(vi: Boolean) = pick(vi, "Nothing to select", "Không có mục nào để chọn")
+    fun vaultBackupZip(vi: Boolean) = pick(vi, "Backup ZIP", "Sao lưu ZIP")
+    fun vaultNothingToBackup(vi: Boolean) = pick(vi, "Nothing to backup", "Không có mục nào để sao lưu")
+    fun vaultBackupTitle(vi: Boolean) = pick(vi, "Backup as .zip?", "Sao lưu thành .zip?")
+    fun vaultBackupMessage(vi: Boolean, count: Int) = pick(
+        vi,
+        "Save $count item(s) + avatars to Downloads/GroupStickerFix/ as a .zip file (use Restore ZIP to recover after clearing app data or reinstalling).",
+        "Lưu $count mục + ảnh đại diện vào Downloads/GroupStickerFix/ dưới dạng tệp .zip (dùng Khôi phục ZIP để khôi phục sau khi xóa dữ liệu hoặc cài lại app).",
+    )
+    fun vaultCreatingBackup(vi: Boolean) = pick(
+        vi,
+        "Creating backup .zip...",
+        "Đang tạo tệp sao lưu .zip...",
+    )
+    fun vaultBackedUp(vi: Boolean, saved: Int, zipName: String) = pick(
+        vi,
+        "Backed up $saved item(s) to Downloads/GroupStickerFix/$zipName",
+        "Đã sao lưu $saved mục vào Downloads/GroupStickerFix/$zipName",
+    )
+    fun vaultBackupFailed(vi: Boolean, msg: String) = pick(vi, "Backup failed: $msg", "Sao lưu thất bại: $msg")
+    fun vaultRestoreZip(vi: Boolean) = pick(vi, "Restore ZIP", "Khôi phục ZIP")
+    fun vaultCannotOpenPicker(vi: Boolean) = pick(
+        vi,
+        "Cannot open file picker here",
+        "Không thể mở trình chọn tệp tại đây",
+    )
+    fun vaultFailedOpenPicker(vi: Boolean, msg: String?) = pick(
+        vi,
+        "Failed to open picker: $msg",
+        "Không thể mở tệp: $msg",
+    )
+    fun vaultRestoredResult(vi: Boolean, count: Int): String = if (count > 0) {
+        pick(vi, "Restored $count item(s) from backup", "Đã khôi phục $count mục từ bản sao lưu")
+    } else {
+        pick(
+            vi,
+            "Backup restored (all items already present)",
+            "Đã khôi phục bản sao lưu (tất cả mục đã có sẵn)",
+        )
+    }
+    fun vaultRestoreFailed(vi: Boolean, msg: String) = pick(
+        vi,
+        "Restore failed: $msg",
+        "Khôi phục thất bại: $msg",
+    )
+    fun vaultDeleteSelectedTitle(vi: Boolean) = pick(
+        vi,
+        "Delete selected Instants?",
+        "Xóa các Instant đã chọn?",
+    )
+    fun vaultDeleteSelectedMessage(vi: Boolean, count: Int) = pick(
+        vi,
+        "Delete $count selected item(s) from the vault?",
+        "Xóa $count mục đã chọn khỏi kho?",
+    )
+    fun vaultFileMissing(vi: Boolean) = pick(vi, "File missing", "Không tìm thấy tệp")
+    fun vaultSavingToGallery(vi: Boolean) = pick(vi, "Saving to Gallery...", "Đang lưu vào Thư viện...")
+    fun vaultDeleteOneTitle(vi: Boolean) = pick(vi, "Delete this Instant?", "Xóa Instant này?")
+    fun vaultDeleteOneMessage(vi: Boolean) = pick(
+        vi,
+        "Remove this Instant from the vault?",
+        "Xóa Instant này khỏi kho lưu trữ?",
+    )
+    fun vaultDeletedOne(vi: Boolean) = pick(vi, "Deleted from Vault", "Đã xóa khỏi Kho")
+
+    // -------------------------------------------------------------------------
+    // ZaloCustomReaction
+    // -------------------------------------------------------------------------
+
+    fun zaloEmojiButton(vi: Boolean) = pick(vi, "+ Emoji", "+ Emoji")
+    fun zaloEmojiCatalogUnavailable(vi: Boolean) = pick(
+        vi,
+        "Emoji catalog unavailable",
+        "Không tải được danh sách emoji",
+    )
+    fun zaloCustomReactionTitle(vi: Boolean) = pick(vi, "Custom Reaction", "Thả cảm xúc Emoji")
+    fun zaloCustomEmojiHint(vi: Boolean) = pick(
+        vi,
+        "Custom emoji or text",
+        "Emoji hoặc chữ tùy chỉnh",
+    )
+    fun zaloPickerClosed(vi: Boolean) = pick(vi, "Reaction picker closed", "Trình chọn cảm xúc đã đóng")
+
+    // -------------------------------------------------------------------------
+    // MessengerAntiRecall
+    // -------------------------------------------------------------------------
+
+    fun recalledPrefix(vi: Boolean) = pick(vi, "[Recalled] ", "[Đã thu hồi] ")
+    fun antiRecallTitle(vi: Boolean) = pick(vi, "Anti-Recall", "Chống thu hồi")
+    fun antiRecallColdStartToast(vi: Boolean) = pick(
+        vi,
+        "Anti-Recall active — open 1 chat once after fresh install",
+        "Chống thu hồi đã bật — mở 1 chat 1 lần sau khi cài mới",
+    )
+    fun antiRecallColdStartBody(vi: Boolean) = pick(
+        vi,
+        "Open 1 chat once after fresh install",
+        "Mở 1 chat 1 lần sau khi cài mới",
+    )
+    fun recallAlertChannelName(vi: Boolean) = pick(
+        vi,
+        "Recalled Message Alerts",
+        "Thông báo tin nhắn bị thu hồi",
+    )
+    fun recallAlertTitle(vi: Boolean, chatName: String?): String = if (!chatName.isNullOrEmpty()) {
+        pick(vi, "Message recalled in $chatName", "Tin nhắn bị thu hồi trong $chatName")
+    } else {
+        pick(vi, "Message recalled", "Tin nhắn bị thu hồi")
+    }
+    fun recallAlertBody(vi: Boolean) = pick(
+        vi,
+        "New recalled message — open chat & save media fast before it expires!",
+        "Có tin nhắn mới bị thu hồi — mở chat & lưu ảnh/video ngay trước khi hết hạn!",
+    )
+
+    // Anti-Recall fallback summaries
+    fun summaryPhoto(vi: Boolean, count: Int) = pick(vi, "[Photo x$count]", "[Ảnh x$count]")
+    fun summaryGif(vi: Boolean) = pick(vi, "[GIF]", "[GIF]")
+    fun summaryVideo(vi: Boolean) = pick(vi, "[Video]", "[Video]")
+    fun summaryVoice(vi: Boolean, durSec: Long? = null): String = if (durSec != null) {
+        pick(vi, "[Voice message ${durSec}s]", "[Tin nhắn thoại ${durSec}s]")
+    } else {
+        pick(vi, "[Voice message]", "[Tin nhắn thoại]")
+    }
+    fun summaryFile(vi: Boolean, firstName: String, count: Int): String = if (firstName.isNotEmpty()) {
+        pick(vi, "[File: $firstName]", "[Tệp: $firstName]")
+    } else {
+        pick(vi, "[File x$count]", "[Tệp x$count]")
+    }
+    fun summarySticker(vi: Boolean) = pick(vi, "[Sticker]", "[Nhãn dán]")
 }

@@ -258,9 +258,10 @@ object MessengerNotes {
         }
 
         val pal = M3Ui.palette(ctx, dark = true)
+        val vi = Strings.isVietnamese(ctx)
         val btn = TextView(ctx).apply {
             tag = BTN_TAG
-            text = if (urls.size > 1) "Save Photos (${urls.size})" else "Save Photo"
+            text = Strings.noteSavePhoto(vi, urls.size)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
@@ -295,9 +296,10 @@ object MessengerNotes {
     }
 
     private fun downloadAll(ctx: Context, btn: TextView, urls: List<String>) {
+        val vi = Strings.isVietnamese(ctx)
         val origText = btn.text.toString()
         btn.isEnabled = false
-        btn.text = "Saving..."
+        btn.text = Strings.saving(vi)
 
         executor.execute {
             var saved = 0
@@ -314,12 +316,12 @@ object MessengerNotes {
             mainHandler.post {
                 btn.isEnabled = true
                 if (saved > 0) {
-                    btn.text = "Saved ✓"
-                    Toast.makeText(ctx, "Saved $saved photo(s) to Pictures/MessengerNotes", Toast.LENGTH_SHORT).show()
+                    btn.text = Strings.savedCheck(vi)
+                    Toast.makeText(ctx, Strings.noteSavedCount(vi, saved), Toast.LENGTH_SHORT).show()
                     mainHandler.postDelayed({ btn.text = origText }, 2000L)
                 } else {
                     btn.text = origText
-                    Toast.makeText(ctx, "Save failed: ${lastErr?.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(ctx, Strings.saveFailed(vi, lastErr?.message), Toast.LENGTH_LONG).show()
                 }
             }
         }

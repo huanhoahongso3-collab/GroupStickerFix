@@ -662,7 +662,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             if (arr.length() == 0) return null
             json.put("type", TYPE_PHOTO)
             json.put("items", arr)
-            json.put("summary", "[Photo x${arr.length()}]")
+            json.put("summary", Strings.summaryPhoto(Strings.isVietnamese(resolveAppContext()), arr.length()))
         }
         videoModel?.msgCls?.isInstance(msg) == true -> {
             val vid = videoMsgField?.get(msg) as? Parcelable ?: return null
@@ -677,7 +677,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             val b64 = marshalParcelableBase64(vid) ?: return null
             json.put("type", TYPE_VIDEO)
             json.put("item", b64)
-            json.put("summary", "[Video]")
+            json.put("summary", Strings.summaryVideo(Strings.isVietnamese(resolveAppContext())))
         }
         audioModel?.msgCls?.isInstance(msg) == true -> {
             val uri = audioMsgUriField?.get(msg) as? Uri
@@ -692,7 +692,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             json.put("uri", uri?.toString() ?: "")
             json.put("dur", dur)
             wave?.let { marshalParcelableBase64(it)?.let { b64 -> json.put("wave", b64) } }
-            json.put("summary", "[Voice message ${dur / 1000}s]")
+            json.put("summary", Strings.summaryVoice(Strings.isVietnamese(resolveAppContext()), dur / 1000))
         }
         docModel?.msgCls?.isInstance(msg) == true -> {
             val list = docMsgListField?.get(msg) as? List<*> ?: return null
@@ -720,7 +720,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             if (arr.length() == 0) return null
             json.put("type", TYPE_DOC)
             json.put("items", arr)
-            json.put("summary", if (firstName.isNotEmpty()) "[File: $firstName]" else "[File x${arr.length()}]")
+            json.put("summary", Strings.summaryFile(Strings.isVietnamese(resolveAppContext()), firstName, arr.length()))
         }
         stickerModel?.msgCls?.isInstance(msg) == true -> {
             val stk = stickerMsgField?.get(msg) as? Parcelable
@@ -734,7 +734,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             if (stk == null && !hasAnyStr) return null
             json.put("type", TYPE_STICKER)
             json.put("strs", strs)
-            json.put("summary", "[Sticker]")
+            json.put("summary", Strings.summarySticker(Strings.isVietnamese(resolveAppContext())))
             if (stk != null) {
                 collectLocalPaths(stk, localPaths)
                 collectDownloadUris(stk, downloadUris)
@@ -751,7 +751,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             json.put("type", TYPE_STICKER_ASSET)
             json.put("item", b64)
             (stickerAssetMsgStrField?.get(msg) as? String)?.let { json.put("str", it) }
-            json.put("summary", "[Sticker]")
+            json.put("summary", Strings.summarySticker(Strings.isVietnamese(resolveAppContext())))
         }
         xmaModel?.msgCls?.isInstance(msg) == true -> {
             if (xmaDumpedOnce.compareAndSet(false, true)) {

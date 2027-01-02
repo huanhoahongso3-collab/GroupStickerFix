@@ -799,7 +799,7 @@ object MessengerInstants {
                             pendingSince = System.currentTimeMillis()
                             showGalleryPreview(file, isVideo = false)
                             restoreCaptionIfNeeded()
-                            Toast.makeText(act, "Gallery photo ready — tap Capture to send", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(act, Strings.msgrInstantPhotoReady(Strings.isVietnamese(act)), Toast.LENGTH_SHORT).show()
                         }
                         val queueVideo: (File) -> Unit = { file ->
                             VideoCropDialog.show(act, file) { croppedFile ->
@@ -808,7 +808,7 @@ object MessengerInstants {
                                 pendingSince = System.currentTimeMillis()
                                 showGalleryPreview(croppedFile, isVideo = true)
                                 restoreCaptionIfNeeded()
-                                Toast.makeText(act, "Video ready — hold Capture to send", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(act, Strings.msgrInstantVideoReady(Strings.isVietnamese(act)), Toast.LENGTH_SHORT).show()
                             }
                         }
                         val liveMp4 = File(act.cacheDir, "gsf_instant_live.mp4")
@@ -824,7 +824,7 @@ object MessengerInstants {
                         }
                     } catch (t: Throwable) {
                         XposedBridge.log("${Resolver.TAG}: Instant gallery copy failed: $t")
-                        Toast.makeText(act, "Failed to load media: ${t.message}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(act, Strings.failedLoadMedia(Strings.isVietnamese(act), t.message), Toast.LENGTH_SHORT).show()
                     }
                 }
             })
@@ -2121,10 +2121,10 @@ object MessengerInstants {
             }
             val bmp = if (url == null) bitmapProvider() else null
             if (url == null && bmp == null) {
-                Toast.makeText(ctx, "No media found yet", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, Strings.noMediaFoundYet(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
                 return@expressiveOverlayIconButton
             }
-            Toast.makeText(ctx, "Downloading...", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, Strings.downloading(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
             if (url != null) {
                 downloadAndSave(ctx.applicationContext, url)
             } else if (bmp != null) {
@@ -2154,7 +2154,7 @@ object MessengerInstants {
                 InstantsVaultDialog.show(ctx, pauseCamera = { pauseCameraForVault() })
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: InstantsVaultDialog failed: $t")
-                Toast.makeText(ctx, "Vault error: ${t.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, Strings.vaultError(Strings.isVietnamese(ctx), t.message), Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -2263,11 +2263,11 @@ object MessengerInstants {
                 if (act != null) {
                     act.startActivityForResult(intent, REQ_PICK_INSTANT)
                 } else {
-                    Toast.makeText(ctx, "No Activity context", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.noActivityContext(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
                 }
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: Instant gallery launch failed: $t")
-                Toast.makeText(ctx, "Failed to open gallery: ${t.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, Strings.failedOpenGallery(Strings.isVietnamese(ctx), t.message), Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -2301,12 +2301,12 @@ object MessengerInstants {
                     bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
                 } ?: throw IllegalStateException("Cannot open output stream")
                 Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(ctx, "Saved $name", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.savedFile(Strings.isVietnamese(ctx), name), Toast.LENGTH_SHORT).show()
                 }
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: Bitmap save failed: $t")
                 Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(ctx, "Save failed: ${t.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.saveFailed(Strings.isVietnamese(ctx), t.message), Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()
@@ -2361,12 +2361,12 @@ object MessengerInstants {
                 } ?: throw IllegalStateException("Cannot open output stream")
 
                 Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(ctx, "Saved $name", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.savedFile(Strings.isVietnamese(ctx), name), Toast.LENGTH_SHORT).show()
                 }
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: Download failed: $t")
                 Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(ctx, "Download failed: ${t.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.downloadFailed(Strings.isVietnamese(ctx), t.message), Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()

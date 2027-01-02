@@ -64,15 +64,11 @@ object LivePhotoHelper {
             val vi = Strings.isVietnamese(activity)
             M3Ui.showExpressiveDialog(
                 ctx = activity,
-                title = Strings.pick(vi, "Live Photo Detected", "Phát hiện Live Photo"),
-                message = Strings.pick(
-                    vi,
-                    "This photo contains a Live Photo video. How would you like to send it?",
-                    "Ảnh này có chứa video Live Photo. Bạn muốn gửi dưới dạng nào?",
-                ),
-                positiveText = Strings.pick(vi, "Send as Video", "Gửi dạng Video"),
+                title = Strings.livePhotoTitle(vi),
+                message = Strings.livePhotoMessage(vi),
+                positiveText = Strings.sendAsVideo(vi),
                 onPositive = onVideo,
-                negativeText = Strings.pick(vi, "Send as Photo", "Gửi dạng Ảnh"),
+                negativeText = Strings.sendAsPhoto(vi),
                 onNegative = onPhoto,
                 dark = M3Ui.isDark(activity),
             )

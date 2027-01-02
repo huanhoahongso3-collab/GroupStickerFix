@@ -665,7 +665,7 @@ object AppIconsUnlock {
 
                                 val btn = TextView(ctx).apply {
                                     tag = IG_OVERLAY_TAG
-                                    text = Strings.pick(vi, "App Icon", "Biểu tượng")
+                                    text = Strings.appIconButton(vi)
                                     textSize = 12.5f
                                     setTypeface(typeface, Typeface.BOLD)
                                     setPadding(px(14), px(7), px(14), px(7))
@@ -1016,7 +1016,6 @@ object AppIconsUnlock {
         val dark = M3Ui.isDark(act, "system")
         val pal = M3Ui.palette(act, dark)
         fun px(v: Int) = M3Ui.px(act, v)
-        fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
 
         val choices = getIgIconChoices(act)
         val selectedAlias = getActiveIgIcon(act)
@@ -1032,7 +1031,7 @@ object AppIconsUnlock {
         }
 
         card.addView(TextView(act).apply {
-            text = tr("Instagram app icon", "Biểu tượng Instagram")
+            text = Strings.igAppIconTitle(vi)
             textSize = 20f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(pal.onSurface)
@@ -1060,7 +1059,7 @@ object AppIconsUnlock {
                     applyIgIcon(act, alias)
                     Toast.makeText(
                         act,
-                        tr("App icon set to $label", "Đã đổi biểu tượng thành $label"),
+                        Strings.appIconSet(vi, label),
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -1111,7 +1110,7 @@ object AppIconsUnlock {
         })
 
         card.addView(TextView(act).apply {
-            text = tr("Close", "Đóng")
+            text = Strings.close(vi)
             textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(pal.primary)

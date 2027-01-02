@@ -325,10 +325,10 @@ object InstagramInstants {
                 val btn = makeCircleButton(ctx, DL_BTN_TAG, android.R.drawable.stat_sys_download) {
                     val item = currentItem
                     if (item == null || item.url.isBlank()) {
-                        Toast.makeText(ctx, "No Instant media captured yet", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, Strings.noInstantMediaYet(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
                         return@makeCircleButton
                     }
-                    Toast.makeText(ctx, "Downloading Instant...", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.downloadingInstant(Strings.isVietnamese(ctx)), Toast.LENGTH_SHORT).show()
                     InstantsVault.saveToGallery(ctx.applicationContext, item.url, item.isVideo)
                 }
                 val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.TOP or Gravity.END).apply {
@@ -471,7 +471,7 @@ object InstagramInstants {
                         act.startActivityForResult(intent, REQ_PICK_IG_INSTANT)
                     } catch (t: Throwable) {
                         XposedBridge.log("${Resolver.TAG}: IG Instant gallery launch failed: $t")
-                        Toast.makeText(ctx, "Failed to open gallery: ${t.message}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, Strings.failedOpenGallery(Strings.isVietnamese(ctx), t.message), Toast.LENGTH_SHORT).show()
                     }
                 }
                 val lp = FrameLayout.LayoutParams(px(44), px(44), Gravity.BOTTOM or Gravity.START).apply {
@@ -546,7 +546,7 @@ object InstagramInstants {
                                     photoSwappedInShutter = false
                                     videoSwappedInCtor = false
                                     showCameraPreview(file, false)
-                                    Toast.makeText(act, "Photo ready! Tap shutter to send", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(act, Strings.igInstantPhotoReady(Strings.isVietnamese(act)), Toast.LENGTH_SHORT).show()
                                 }
                                 val queueVideo: (File) -> Unit = { file ->
                                     VideoCropDialog.show(act, file) { croppedFile ->
@@ -555,7 +555,7 @@ object InstagramInstants {
                                         photoSwappedInShutter = false
                                         videoSwappedInCtor = false
                                         showCameraPreview(croppedFile, true)
-                                        Toast.makeText(act, "Video ready! Hold shutter to send", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(act, Strings.igInstantVideoReady(Strings.isVietnamese(act)), Toast.LENGTH_SHORT).show()
                                     }
                                 }
                                 val liveMp4 = File(act.cacheDir, "gsf_ig_instant_live.mp4")
@@ -572,7 +572,7 @@ object InstagramInstants {
                             }
                         } catch (t: Throwable) {
                             XposedBridge.log("${Resolver.TAG}: IG gallery copy failed: $t")
-                            Toast.makeText(act, "Failed to load media: ${t.message}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(act, Strings.failedLoadMedia(Strings.isVietnamese(act), t.message), Toast.LENGTH_SHORT).show()
                         }
                     }
                     param.result = null

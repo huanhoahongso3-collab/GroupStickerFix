@@ -435,12 +435,13 @@ When a message arrives while the chat (or app) is closed (e.g., lock screen or a
   grep -rn "MailboxThreadDataSource\|addObserver: \|removeObserver: \|MAILBOX_MESSAGE_LIST_ADAPT_START" smali_out/
   ```
 
-### G. Non-Root (LSPatch) Preference Sync (`PrefsProvider.kt`, `Prefs.kt`, `SettingsActivity.kt`, `HookEntry.kt`)
+### G. Non-Root (LSPatch) Preference Sync & Centralized Strings (`PrefsProvider.kt`, `Prefs.kt`, `Strings.kt`, `SettingsActivity.kt`, `HookEntry.kt`)
 - Root **LSPosed** uses `XSharedPreferences` (throttled with a `500ms` reload TTL in `HookPrefs.canUseXprefs()` so hot hooks like `baseMsg.equals` and `Drawable.draw` stay fast).
 - Non-root **LSPatch** reads settings via:
   1. Exported read-only `PrefsProvider` (`content://dhp.tpl.groupstickerfix.prefs`, method `get_all`).
   2. `ACTION_SYNC_PREFS` broadcast sent by `SettingsActivity` to all 4 target packages on create and on every change.
   3. Cold-start JSON cache (`filesDir/gsf_prefs_cache.json`) loaded via `HookPrefs.initForTarget(dataDir)` before hooks run.
+- **Centralized bilingual strings (`Strings.kt`):** Every user-facing EN/VI string across the module UI and all hooked-app overlays, dialogs, toasts, notifications, and anti-recall fallback summaries lives in pure Kotlin `Strings.kt` (zero `R.string` dependency). `Strings.isVietnamese(ctx)` calls `HookPrefs.string("language_mode", "system", ctx)`, ensuring live language switching works identically on both root LSPosed and non-root LSPatch.
 - **Verify `PrefsProvider` IPC directly:**
   ```bash
   adb shell content call --uri content://dhp.tpl.groupstickerfix.prefs --method get_all

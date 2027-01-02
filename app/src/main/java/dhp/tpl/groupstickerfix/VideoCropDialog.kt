@@ -82,8 +82,9 @@ object VideoCropDialog {
             background = M3Ui.roundedBg(pal.surfaceContainer, px(28).toFloat(), pal.outlineVariant, 1)
         }
 
+        val vi = Strings.isVietnamese(ctx)
         val title = TextView(ctx).apply {
-            text = "Crop & Rotate Video (1:1)"
+            text = Strings.cropVideoTitle(vi)
             setTextColor(pal.onSurface)
             textSize = 18f
             setTypeface(null, android.graphics.Typeface.BOLD)
@@ -94,8 +95,7 @@ object VideoCropDialog {
             setPadding(0, px(4), 0, px(12))
         }
         fun updateSubtitle() {
-            val rotTag = if (userRotation == 0) "" else "  •  ${userRotation}°"
-            subtitle.text = "${effWidth()}×${effHeight()} → ${outSize}×${outSize}$rotTag  •  Drag to crop"
+            subtitle.text = Strings.cropVideoSubtitle(vi, effWidth(), effHeight(), outSize, userRotation)
         }
         updateSubtitle()
         root.addView(title)
@@ -257,14 +257,14 @@ object VideoCropDialog {
         }
         val spacer = View(ctx)
         val cancelBtn = Button(ctx).apply {
-            text = "Cancel"
+            text = Strings.cancel(vi)
             isAllCaps = false
             setTextColor(pal.onSurface)
             background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(999).toFloat(), pal.outlineVariant, 1, rippleColor = pal.ripple)
             setPadding(px(16), px(10), px(16), px(10))
         }
         val cropBtn = Button(ctx).apply {
-            text = "Crop & Use"
+            text = Strings.cropAndUse(vi)
             isAllCaps = false
             setTextColor(pal.onPrimary)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -292,7 +292,7 @@ object VideoCropDialog {
             rotateBtn.alpha = 0.5f
             progressBar.visibility = View.VISIBLE
             progressText.visibility = View.VISIBLE
-            progressText.text = "Cropping video… 0%"
+            progressText.text = Strings.croppingProgress(vi, 0)
             runCatching { player?.pause() }
 
             val curPanX = panX
@@ -313,7 +313,7 @@ object VideoCropDialog {
                     onProgress = { pct ->
                         mainHandler.post {
                             progressBar.progress = pct
-                            progressText.text = "Cropping video… $pct%"
+                            progressText.text = Strings.croppingProgress(vi, pct)
                         }
                     },
                 )
@@ -323,7 +323,7 @@ object VideoCropDialog {
                     if (ok && outFile.exists() && outFile.length() > 1024L) {
                         onCropped(outFile)
                     } else {
-                        Toast.makeText(ctx, "Crop failed, using original video", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, Strings.cropFailedFallback(vi), Toast.LENGTH_SHORT).show()
                         onCropped(srcFile)
                     }
                 }

@@ -59,7 +59,6 @@ class SettingsActivity : Activity() {
 
         val pal = M3Ui.palette(this, dark)
         fun px(v: Int) = M3Ui.px(this, v)
-        fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -73,7 +72,7 @@ class SettingsActivity : Activity() {
             setPadding(px(4), px(8), px(4), px(12))
         }
         headerCard.addView(TextView(this).apply {
-            text = "Group Sticker Fix"
+            text = Strings.APP_NAME
             textSize = 26f
             setTextColor(pal.onSurface)
             setTypeface(typeface, Typeface.BOLD)
@@ -81,9 +80,9 @@ class SettingsActivity : Activity() {
         })
         headerCard.addView(TextView(this).apply {
             text = if (shared) {
-                tr("Active in LSPosed · Live-reloaded by hooked apps", "Đã kích hoạt trong LSPosed · Tự đồng bộ")
+                Strings.statusLsposedActive(vi)
             } else {
-                tr("Non-root / LSPosed inactive · Prefs synced via IPC", "Non-root / Chưa bật LSPosed · Đồng bộ qua IPC")
+                Strings.statusLsposedInactive(vi)
             }
             textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
@@ -101,17 +100,17 @@ class SettingsActivity : Activity() {
         // Expressive Monet Chips for Theme & Language (summon M3 Expressive choice dialogs)
         val themeModes = listOf("system", "light", "dark")
         val themeLabels = listOf(
-            tr("System", "Hệ thống"),
-            tr("Light", "Sáng"),
-            tr("Dark", "Tối"),
+            Strings.system(vi),
+            Strings.themeLight(vi),
+            Strings.themeDark(vi),
         )
         val currentThemeLabel = themeLabels[themeModes.indexOf(themeMode).coerceAtLeast(0)]
 
         val langModes = listOf("system", "en", "vi")
         val langLabels = listOf(
-            tr("System", "Hệ thống"),
-            "English",
-            "Tiếng Việt",
+            Strings.system(vi),
+            Strings.LANG_ENGLISH,
+            Strings.LANG_VIETNAMESE,
         )
         val currentLangLabel = langLabels[langModes.indexOf(langMode).coerceAtLeast(0)]
 
@@ -121,7 +120,7 @@ class SettingsActivity : Activity() {
             setPadding(0, px(12), 0, 0)
         }
         val themeChip = TextView(this).apply {
-            text = "${tr("Theme", "Giao diện")}: $currentThemeLabel ▾"
+            text = "${Strings.themeLabel(vi)}: $currentThemeLabel ▾"
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(14), px(8), px(14), px(8))
@@ -130,7 +129,7 @@ class SettingsActivity : Activity() {
                 val idx = themeModes.indexOf(themeMode).coerceAtLeast(0)
                 M3Ui.showExpressiveChoiceDialog(
                     ctx = this@SettingsActivity,
-                    title = tr("Theme", "Giao diện"),
+                    title = Strings.themeLabel(vi),
                     items = themeLabels,
                     selectedIndex = idx,
                     onSelect = { which ->
@@ -143,7 +142,7 @@ class SettingsActivity : Activity() {
             }
         }
         val langChip = TextView(this).apply {
-            text = "${tr("Language", "Ngôn ngữ")}: $currentLangLabel ▾"
+            text = "${Strings.languageLabel(vi)}: $currentLangLabel ▾"
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(14), px(8), px(14), px(8))
@@ -152,7 +151,7 @@ class SettingsActivity : Activity() {
                 val idx = langModes.indexOf(langMode).coerceAtLeast(0)
                 M3Ui.showExpressiveChoiceDialog(
                     ctx = this@SettingsActivity,
-                    title = tr("Language", "Ngôn ngữ"),
+                    title = Strings.languageLabel(vi),
                     items = langLabels,
                     selectedIndex = idx,
                     onSelect = { which ->

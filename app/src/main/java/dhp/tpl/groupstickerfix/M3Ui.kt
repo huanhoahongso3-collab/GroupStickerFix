@@ -491,7 +491,7 @@ object M3Ui {
         card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val cancelBtn = TextView(ctx).apply {
-            text = Strings.pick(Strings.isVietnamese(ctx), "Cancel", "Hủy")
+            text = Strings.cancel(ctx)
             textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))
@@ -534,7 +534,7 @@ object M3Ui {
         positiveText: String? = null,
         destructive: Boolean = false,
         onPositive: (() -> Unit)? = null,
-        negativeText: String? = Strings.pick(Strings.isVietnamese(ctx), "Cancel", "Hủy"),
+        negativeText: String? = Strings.cancel(ctx),
         onNegative: (() -> Unit)? = null,
         dark: Boolean = isDark(ctx),
     ): Dialog {
@@ -687,7 +687,7 @@ object M3Ui {
         card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val cancelBtn = TextView(ctx).apply {
-            text = Strings.pick(Strings.isVietnamese(ctx), "Cancel", "Hủy")
+            text = Strings.cancel(ctx)
             textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(ctx, 18), px(ctx, 10), px(ctx, 18), px(ctx, 10))

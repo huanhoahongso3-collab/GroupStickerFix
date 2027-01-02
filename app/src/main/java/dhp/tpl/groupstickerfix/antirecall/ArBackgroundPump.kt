@@ -656,31 +656,23 @@ internal fun MessengerAntiRecall.postRecallAlert(threadId: Long?) {
     val ctx = resolveAppContext() ?: return
     runCatching {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+        val vi = Strings.isVietnamese(ctx)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = android.app.NotificationChannel(
                 RECALL_ALERT_CHANNEL_ID,
-                "Recalled Message Alerts",
+                Strings.recallAlertChannelName(vi),
                 android.app.NotificationManager.IMPORTANCE_HIGH,
             )
             nm.createNotificationChannel(ch)
         }
-        val vi = Strings.isVietnamese(ctx)
         val chatName = when {
             threadId != null -> threadTitleCache[threadId]
                 ?: if (threadTitleCache.size <= 1) lastNotifChatName else null
             threadTitleCache.size <= 1 -> lastNotifChatName
             else -> null
         }
-        val title = if (!chatName.isNullOrEmpty()) {
-            Strings.pick(vi, "Message recalled in $chatName", "Tin nhắn bị thu hồi trong $chatName")
-        } else {
-            Strings.pick(vi, "Message recalled", "Tin nhắn bị thu hồi")
-        }
-        val body = Strings.pick(
-            vi,
-            "New recalled message — open chat & save media fast before it expires!",
-            "Có tin nhắn mới bị thu hồi — mở chat & lưu ảnh/video ngay trước khi hết hạn!",
-        )
+        val title = Strings.recallAlertTitle(vi, chatName)
+        val body = Strings.recallAlertBody(vi)
         mainHandler.post {
             runCatching {
                 android.widget.Toast.makeText(ctx, title, android.widget.Toast.LENGTH_SHORT).show()

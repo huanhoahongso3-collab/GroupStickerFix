@@ -543,11 +543,7 @@ object MessengerAntiRecall {
                                 if (hasPersistedPumpTemplate(ctx)) return@postDelayed
                                 runCatching {
                                     val vi = Strings.isVietnamese(ctx)
-                                    val tip = Strings.pick(
-                                        vi,
-                                        "Anti-Recall active — open 1 chat once after fresh install",
-                                        "Chống thu hồi đã bật — mở 1 chat 1 lần sau khi cài mới",
-                                    )
+                                    val tip = Strings.antiRecallColdStartToast(vi)
                                     android.widget.Toast.makeText(
                                         ctx,
                                         tip,
@@ -559,7 +555,7 @@ object MessengerAntiRecall {
                                             nm.createNotificationChannel(
                                                 android.app.NotificationChannel(
                                                     RECALL_ALERT_CHANNEL_ID,
-                                                    "Recalled Message Alerts",
+                                                    Strings.recallAlertChannelName(vi),
                                                     android.app.NotificationManager.IMPORTANCE_HIGH,
                                                 )
                                             )
@@ -571,14 +567,8 @@ object MessengerAntiRecall {
                                             android.app.Notification.Builder(ctx)
                                         }
                                         b.setSmallIcon(ctx.applicationInfo.icon)
-                                            .setContentTitle(Strings.pick(vi, "Anti-Recall", "Chống thu hồi"))
-                                            .setContentText(
-                                                Strings.pick(
-                                                    vi,
-                                                    "Open 1 chat once after fresh install",
-                                                    "Mở 1 chat 1 lần sau khi cài mới",
-                                                )
-                                            )
+                                            .setContentTitle(Strings.antiRecallTitle(vi))
+                                            .setContentText(Strings.antiRecallColdStartBody(vi))
                                             .setAutoCancel(true)
                                         nm.notify(COLDSTART_TIP_TAG, 9910, b.build())
                                     }
@@ -925,7 +915,7 @@ object MessengerAntiRecall {
     }
 
     internal fun recalledPrefix(): String =
-        Strings.pick(Strings.isVietnamese(resolveAppContext()), "[Recalled] ", "[Đã thu hồi] ")
+        Strings.recalledPrefix(Strings.isVietnamese(resolveAppContext()))
 
     internal fun applyPrefix(raw: CharSequence): String {
         val s = raw.toString()

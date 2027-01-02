@@ -26,7 +26,7 @@ A step-by-step guide to installing **Group Sticker Fix** and using every patch a
 
 ### Module Settings UI
 - Open **Group Sticker Fix** from your launcher (or from LSPosed's module settings button).
-- Use the **Theme** chip (`System` / `Light` / `Dark`) and **Language** chip (`System` / `English` / `Tiếng Việt`) at the top.
+- Use the **Theme** chip (`System` / `Light` / `Dark`) and **Language** chip (`System` / `English` / `Tiếng Việt`) at the top. All UI and hooked-app overlays, dialogs, toasts, and notifications are localized in pure Kotlin (`Strings.kt`), working identically on both **root LSPosed** and **non-root LSPatch**.
 - Each toggle is independent and saved immediately.
 
 ---
@@ -106,6 +106,7 @@ Saves View-Once photos and decrypted View-Once videos in chat.
 1. Enable **Messenger: download View-Once media** and force-stop Messenger.
 2. Open a View-Once photo or video inside a chat.
 3. Tap the overlaid **Download** button to save the original photo or decrypted MP4 directly to your gallery.
+> **Note:** Normal photos and videos opened in Messenger's shared `MediaViewFragment` are strictly excluded (`isViewOnceMediaViewer()`), so they never show the View-Once button or overwrite the View-Once video cache.
 
 ### Download Note Photos (`messenger_notes_download`)
 Saves photo or GIF Notes posted by other people.
@@ -120,16 +121,22 @@ Unlocks hidden/subscription-gated custom app icons in Messenger and stops Messen
 3. Choose any unlocked icon — it stays applied even after closing/backgrounding Messenger.
 
 ### Keep Recalled Messages (`messenger_anti_recall`)
-Prevents recalled/unsent messages from disappearing in both Open Chats and E2EE Armadillo chats — supporting text, single/multi-photo, video, voice/audio (with waveform), files/documents, stickers/Like 👍, standalone emojis, GIFs, and XMA/links.
+Prevents recalled/unsent messages from disappearing in both Open Chats and E2EE Armadillo chats — supporting text, single/multi-photo (including unique IDs for Open/Group albums so every photo opens), video (including proactive 100% E2EE downloads past ExoPlayer's ~50s / ~4.2 MB buffer cap via `ArE2eeVideoDl.kt`, plus clamped `_play.mp4` fallback after restart), voice/audio (with waveform), files/documents, stickers/Like 👍, standalone emojis, GIFs, and XMA/links.
 1. Enable **Messenger: keep recalled messages** and force-stop Messenger.
 2. When someone recalls a message (live or while the app was closed after receiving a notification), it remains visible with a `[Recalled]` / `[Đã thu hồi]` prefix on regular text (standalone emojis keep their clean emoji form).
-3. Recalled messages and local media (including `msys://`, `content://`, and `https://` attachments) are archived privately in `filesDir/gsf_recalled_vault/` so they persist across app restarts — even when messages arrive while the chat is closed or the screen is off (via the headless `MailboxThreadDataSource` pump).
+3. Recalled messages and local media (including `msys://`, `content://`, and `https://` attachments) are archived privately in `filesDir/gsf_recalled_vault/` so they persist across app restarts.
+> **Note:** E2EE videos already recalled and force-stopped before finishing download remain playable up to their cached prefix because MSYS drops recalled metadata (`Code=3`) on restart.
 
 ### Highlight Recalled Messages with Border (`messenger_anti_recall_border`)
 Separate toggle to visually distinguish recalled messages from normal messages.
 1. Enable **Messenger: highlight recalled messages with border** (requires **keep recalled messages** to be enabled).
 2. Regular messages, photos, videos, voice notes, files, stickers, emojis, and hotlike 👍 stickers all get a **rounded red border** (pixel-exact corner radii).
 3. Turn this toggle **off** if you want to keep recalled messages visible without any border overlay.
+
+### Background Chat Pump (`messenger_anti_recall_bg_pump`)
+Passively observes closed chats when notifications arrive after cold start (ON by default).
+1. Uses Messenger's real executor and avoids forced remote `reqFetch` storms to prevent `UtilityContext` CPU stalls.
+2. Turn this toggle **off** if you only want anti-recall archiving while a chat is open.
 
 ---
 
@@ -206,7 +213,7 @@ Adds an expressive **`+ Emoji`** button to Zalo's message reaction bar (keeping 
 ## 5. Troubleshooting & FAQ
 
 - **"Inactive in LSPosed" badge in Settings:** Enable Group Sticker Fix in LSPosed Manager and reopen the settings screen. (On non-root LSPatch, verify the module is attached to the target APK.)
-- **`GroupStickerFix: Patch "..." failed to apply` toast:** After a major app update, a DexKit fingerprint may need updating. Check **[MESSENGER_HOOKS.md](MESSENGER_HOOKS.md)** for how to re-verify fingerprints or inspect the LSPosed module log (`GroupStickerFix` tag).
+- **`GroupStickerFix: Patch "..." failed to apply` toast:** After a major app update, a DexKit fingerprint may need updating. Check **[MESSENGER_HOOKS.md](MESSENGER_HOOKS.md)** and **[MESSENGER_ANTI_RECALL.md](MESSENGER_ANTI_RECALL.md)** for how to re-verify fingerprints or inspect the LSPosed module log (`GroupStickerFix` tag).
 - **Updated a target app and the first launch feels slightly slower:** DexKit scans the new APK once and caches resolved method descriptors in the app's data directory. Subsequent launches reuse the cache immediately.
 - **Duplicate launcher icon on Instagram:** Re-open the **App Icon** preview dialog and tap your desired icon once — the switcher automatically disables all other `MainTabActivity.*` aliases.
 - **LSPosed log command (root):**

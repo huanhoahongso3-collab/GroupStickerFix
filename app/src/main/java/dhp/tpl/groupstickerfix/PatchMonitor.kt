@@ -66,7 +66,7 @@ object PatchMonitor {
             val target = latestActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed } ?: return@post
             Toast.makeText(
                 target,
-                "GroupStickerFix: Patch \"$patchName\" failed to apply",
+                Strings.patchFailedSingle(Strings.isVietnamese(target), patchName),
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -90,7 +90,7 @@ object PatchMonitor {
         items.forEach { lastToastByPatch[it] = now }
         Toast.makeText(
             act,
-            "GroupStickerFix: Patch failed to apply: ${items.joinToString(", ")}",
+            Strings.patchFailedMultiple(Strings.isVietnamese(act), items.joinToString(", ")),
             Toast.LENGTH_LONG,
         ).show()
     }

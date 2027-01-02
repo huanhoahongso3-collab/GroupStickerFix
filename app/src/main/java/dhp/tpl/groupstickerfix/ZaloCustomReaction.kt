@@ -248,7 +248,7 @@ object ZaloCustomReaction {
 
         val btn = TextView(ctx).apply {
             tag = EmojiButtonMarker()
-            text = Strings.pick(vi, "+ Emoji", "+ Emoji")
+            text = Strings.zaloEmojiButton(vi)
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(pal.onSecondaryContainer)
@@ -303,7 +303,7 @@ object ZaloCustomReaction {
         val vi = Strings.isVietnamese(ctx)
         val catalog = loadCatalog(ctx, vi)
         if (catalog.isEmpty()) {
-            Toast.makeText(ctx, Strings.pick(vi, "Emoji catalog unavailable", "Không tải được danh sách emoji"), Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, Strings.zaloEmojiCatalogUnavailable(vi), Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -336,7 +336,7 @@ object ZaloCustomReaction {
         }
         headerRow.addView(
             TextView(ctx).apply {
-                text = Strings.pick(vi, "Custom Reaction", "Thả cảm xúc Emoji")
+                text = Strings.zaloCustomReactionTitle(vi)
                 textSize = 18f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(pal.onSurface)
@@ -345,7 +345,7 @@ object ZaloCustomReaction {
         )
         headerRow.addView(
             TextView(ctx).apply {
-                text = Strings.pick(vi, "Close", "Đóng")
+                text = Strings.close(vi)
                 textSize = 13f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(pal.primary)
@@ -445,7 +445,7 @@ object ZaloCustomReaction {
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, gridHeight))
 
         val input = EditText(ctx).apply {
-            hint = Strings.pick(vi, "Custom emoji or text", "Emoji hoặc chữ tùy chỉnh")
+            hint = Strings.zaloCustomEmojiHint(vi)
             setHintTextColor(pal.onSurfaceVariant)
             setTextColor(pal.onSurface)
             textSize = 15f
@@ -475,7 +475,7 @@ object ZaloCustomReaction {
             true
         }
         val sendBtn = TextView(ctx).apply {
-            text = Strings.pick(vi, "Send", "Gửi")
+            text = Strings.send(vi)
             textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(pal.onPrimary)
@@ -519,7 +519,7 @@ object ZaloCustomReaction {
         val currentListener = runCatching { b.listenerOf(picker) }.getOrNull()
         val listenerUnchanged = currentListener != null && currentListener === listener
         if (!listenerUnchanged || (!attached && !detachedAllowed)) {
-            Toast.makeText(picker.context, "Reaction picker closed", Toast.LENGTH_SHORT).show()
+            Toast.makeText(picker.context, Strings.zaloPickerClosed(Strings.isVietnamese(picker.context)), Toast.LENGTH_SHORT).show()
             return
         }
         try {

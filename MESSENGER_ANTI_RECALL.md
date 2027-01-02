@@ -18,15 +18,17 @@ All files share `package dhp.tpl.groupstickerfix` using `internal` extension fun
 
 | File | Lines | Responsibility |
 | --- | ---: | --- |
-| [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) | 1,013 | Core constants, shared state, `install()`, context hook, `isUnsentHook`, `adapterHook`, live cache, prefix/clone helpers |
+| [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) | 1,003 | Core constants, shared state, `install()`, context hook, `isUnsentHook`, `adapterHook`, live cache, prefix/clone helpers |
 | [ArResolvers.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArResolvers.kt) | 891 | Pure-DexKit resolvers (getters, models, adapter, poison metadata, deleted flags) |
-| [ArBackgroundPump.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBackgroundPump.kt) | 1,124 | Notification hooks, recall alerts, passive headless `MailboxThreadDataSource` pump |
+| [ArBackgroundPump.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBackgroundPump.kt) | 1,116 | Notification hooks, recall alerts, passive headless `MailboxThreadDataSource` pump |
 | [ArColdStart.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArColdStart.kt) | 1,350 | `.bak`-backed template persistence, `attach_type_meta.json` learning, cold-start extractors |
 | [ArPhotoHelper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArPhotoHelper.kt) | 648 | Photo quality scoring, TAM resolution/backfill, `promoteThumbnailToFullRes()` |
 | [ArMp4Helper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArMp4Helper.kt) | 969 | MP4 box parser & `clampPartialMp4()`, locked `.v3.exo` assembly, duration/DASH helpers |
 | [ArE2eeVideoDl.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArE2eeVideoDl.kt) | 407 | Proactive full E2EE video downloader via DexKit-resolved `E2EEStreamingDataSourceInternal` (`DataSpec` range resume past ~50s ExoPlayer buffer cap) |
 | [ArVault.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArVault.kt) | 1,514 | `XMA`/link capture & filtering, snapshots, disk vault, media mirroring, pruning, `updateVaultVideoRecordMedia()`, `rebuild*Message()` |
 | [ArBorderHooks.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBorderHooks.kt) | 1,217 | Recalled borders, corner-radius matching, Litho/DiffUtil/`equals` hooks |
+
+> **Localization:** All user-facing Anti-Recall strings (cold-start tip, notification channel/title/body, `[Recalled]` prefix, and fallback summaries) are centralized in pure Kotlin [Strings.kt](app/src/main/java/dhp/tpl/groupstickerfix/Strings.kt) so EN/VI switching works identically on both root LSPosed and non-root LSPatch.
 
 ---
 

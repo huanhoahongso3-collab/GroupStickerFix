@@ -674,7 +674,7 @@ internal fun MessengerAntiRecall.extractColdStartStickerFromRow(ctx: Context, ms
         put("ts", System.currentTimeMillis())
         put("type", TYPE_STICKER)
         put("strs", strs)
-        put("summary", "[Sticker]")
+        put("summary", Strings.summarySticker(Strings.isVietnamese(resolveAppContext())))
     }
     archiveSnapshotAsync(ctx, MemorySnapshot(sJson, emptyList(), emptyList()), keys)
     XposedBridge.log("$TAG: [msgr-ar] cold-start archived STICKER k=${keys.first()} sid=$stkId")
@@ -1043,7 +1043,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                                 put("ts", System.currentTimeMillis())
                                 put("type", TYPE_VIDEO)
                                 put("item", b64)
-                                put("summary", "[Video]")
+                                put("summary", Strings.summaryVideo(Strings.isVietnamese(resolveAppContext())))
                             }
                             // Mirror thumbnail + assemble full .mp4 from ExoPlayer .v3.exo cache (capped at 50 MB).
                             val dlUris = LinkedHashSet<String>()
@@ -1105,7 +1105,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                                 put("ts", System.currentTimeMillis())
                                 put("type", TYPE_VIDEO)
                                 put("item", b64)
-                                put("summary", "[Video]")
+                                put("summary", Strings.summaryVideo(Strings.isVietnamese(resolveAppContext())))
                             }
                             // Save open-chat video (.mp4, up to MAX_SINGLE_MEDIA_BYTES) and real thumbnail locally.
                             val dlUris = ArrayList<String>(2)
@@ -1151,7 +1151,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                     put("type", TYPE_AUDIO)
                     put("uri", chosen)
                     put("dur", 0L)
-                    put("summary", "[Voice message]")
+                    put("summary", Strings.summaryVoice(Strings.isVietnamese(resolveAppContext())))
                 }
                 val dlList = if (matched.isNotEmpty()) matched else candidates.take(4)
                 archiveSnapshotAsync(ctx, MemorySnapshot(aJson, emptyList(), dlList), keys)
@@ -1168,7 +1168,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                     put("type", TYPE_AUDIO)
                     put("uri", audioUrl)
                     put("dur", 0L)
-                    put("summary", "[Voice message]")
+                    put("summary", Strings.summaryVoice(Strings.isVietnamese(resolveAppContext())))
                 }
                 archiveSnapshotAsync(ctx, MemorySnapshot(aJson, emptyList(), listOf(audioUrl)), keys)
                 XposedBridge.log(
@@ -1237,7 +1237,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                             put("ts", System.currentTimeMillis())
                             put("type", TYPE_STICKER_ASSET)
                             put("item", b64)
-                            put("summary", "[Sticker]")
+                            put("summary", Strings.summarySticker(Strings.isVietnamese(resolveAppContext())))
                         }
                         archiveSnapshotAsync(ctx, MemorySnapshot(saJson, emptyList(), rowUris.toList()), keys)
                         XposedBridge.log(
@@ -1340,7 +1340,7 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
         put("ts", System.currentTimeMillis())
         put("type", TYPE_PHOTO)
         put("items", itemsArr)
-        put("summary", if (isAllGif) "[GIF]" else "[Photo x${itemsArr.length()}]")
+        put("summary", if (isAllGif) Strings.summaryGif(Strings.isVietnamese(resolveAppContext())) else Strings.summaryPhoto(Strings.isVietnamese(resolveAppContext()), itemsArr.length()))
     }
     archiveSnapshotAsync(ctx, MemorySnapshot(json, emptyList(), allUris.toList()), keys)
     XposedBridge.log(

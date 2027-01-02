@@ -55,33 +55,33 @@ object Prefs {
         PKG_ZALO to "Zalo",
     )
 
-    class Tweak(val key: String, val title: String, val summary: String, val targetPkg: String)
+    class Tweak(val key: String, val targetPkg: String)
 
     val TWEAKS = listOf(
-        Tweak(FACEBOOK_UNLOCK_APP_ICONS, "Facebook: unlock app icons", "Unlock hidden/subscription-gated custom app icons in Facebook", PKG_FACEBOOK),
-        Tweak(MESSENGER_STICKER, "Messenger: stickers in groups", "Send keyboard / pasted stickers as stickers in group chats", PKG_MESSENGER),
-        Tweak(MESSENGER_GPHOTOS_MULTI, "Messenger: multi-select Google Photos", "Pick several photos in Google Photos and send them at once, without the edit screen", PKG_MESSENGER),
-        Tweak(MESSENGER_NATIVE_PICKER, "Messenger: Android photo picker", "The image button opens Android's own photo picker (photos and videos, single or multiple) and sends the picks directly", PKG_MESSENGER),
-        Tweak(MESSENGER_INSTANTS_DOWNLOAD, "Messenger: download Instants", "Add a download button when viewing someone's Instant", PKG_MESSENGER),
-        Tweak(MESSENGER_INSTANTS_UPLOAD, "Messenger: upload Instant from gallery", "Add a gallery button in the Instant camera to pick and upload a photo", PKG_MESSENGER),
-        Tweak(MESSENGER_INSTANTS_VIDEO_UPLOAD, "Messenger: video Instant gallery upload (Unstable)", "Unlock Messenger video Instants GUI and gallery upload/cropping (experimental: known bugs with server persistence after ~10 min and video captions)", PKG_MESSENGER),
-        Tweak(MESSENGER_INSTANTS_FILTERS, "Messenger: Instant camera filters", "Unlock swipeable QuickSnap camera filters (like Instagram)", PKG_MESSENGER),
-        Tweak(MESSENGER_INSTANTS_VAULT, "Messenger: Instants vault (keep forever)", "Automatically archive received/viewed Instants locally and add a Vault button next to Download", PKG_MESSENGER),
-        Tweak(MESSENGER_VIEW_ONCE_DOWNLOAD, "Messenger: download View-Once media", "Add a download button when viewing View-Once photos and videos in chat", PKG_MESSENGER),
-        Tweak(MESSENGER_NOTES_DOWNLOAD, "Messenger: download Note photos", "Add a download button when viewing someone else's Note with a photo", PKG_MESSENGER),
-        Tweak(MESSENGER_UNLOCK_APP_ICONS, "Messenger: unlock app icons", "Unlock hidden/subscription-gated custom app icons and prevent auto-revert", PKG_MESSENGER),
-        Tweak(MESSENGER_ANTI_RECALL, "Messenger: keep recalled messages", "Disable recalled/unsent message hiding so unsent texts, photos, videos, voice notes, files, stickers, emojis, and links stay visible in Open & E2EE chats", PKG_MESSENGER),
-        Tweak(MESSENGER_ANTI_RECALL_BORDER, "Messenger: highlight recalled messages with border", "Draw a rounded border around recalled messages, media, stickers, emojis, and likes", PKG_MESSENGER),
-        Tweak(MESSENGER_ANTI_RECALL_BG_PUMP, "Messenger: background chat pump", "Passively observe closed chats on notification after boot delay (uses real executor & skips forced remote reqFetch storms to avoid UtilityContext stalls)", PKG_MESSENGER),
-        Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, "Instagram: download Instants", "Add a download button when viewing someone's Instant on Instagram", PKG_INSTAGRAM),
-        Tweak(INSTAGRAM_INSTANTS_UPLOAD, "Instagram: upload Instant from gallery", "Add a gallery button in Instagram's Instant camera to pick and upload a photo", PKG_INSTAGRAM),
-        Tweak(INSTAGRAM_INSTANTS_VAULT, "Instagram: Instants vault (keep forever)", "Automatically archive other people's Instagram Instants locally and add a Vault button", PKG_INSTAGRAM),
-        Tweak(INSTAGRAM_UNLOCK_APP_ICONS, "Instagram: unlock app icons", "Unlock hidden/subscription-gated custom app icons in Instagram", PKG_INSTAGRAM),
-        Tweak(ZALO_STICKER, "Zalo: stickers", "Send keyboard, pasted and dragged stickers as stickers", PKG_ZALO),
-        Tweak(ZALO_NATIVE_PICKER, "Zalo: Android photo picker", "The image button opens Android's own photo picker (photos and videos, single or multiple) instead of Zalo's gallery", PKG_ZALO),
-        Tweak(ZALO_ORIGINAL_QUALITY, "Zalo: send photos in original quality", "Default to Original/HD quality when sending photos from Zalo (ported from ElectroHeavenVN/ZaloXposed)", PKG_ZALO),
-        Tweak(ZALO_PICKER_ORIGINAL, "Zalo: always send original photo via photo picker", "Force Original quality and skip re-encoding upright JPEG/PNGs when sending from the Android photo picker", PKG_ZALO),
-        Tweak(ZALO_CUSTOM_REACTION, "Zalo: custom emoji reactions", "Add an Emoji button to Zalo's reaction bar to react with any Unicode emoji (ported from zalo-patch)", PKG_ZALO),
+        Tweak(FACEBOOK_UNLOCK_APP_ICONS, PKG_FACEBOOK),
+        Tweak(MESSENGER_STICKER, PKG_MESSENGER),
+        Tweak(MESSENGER_GPHOTOS_MULTI, PKG_MESSENGER),
+        Tweak(MESSENGER_NATIVE_PICKER, PKG_MESSENGER),
+        Tweak(MESSENGER_INSTANTS_DOWNLOAD, PKG_MESSENGER),
+        Tweak(MESSENGER_INSTANTS_UPLOAD, PKG_MESSENGER),
+        Tweak(MESSENGER_INSTANTS_VIDEO_UPLOAD, PKG_MESSENGER),
+        Tweak(MESSENGER_INSTANTS_FILTERS, PKG_MESSENGER),
+        Tweak(MESSENGER_INSTANTS_VAULT, PKG_MESSENGER),
+        Tweak(MESSENGER_VIEW_ONCE_DOWNLOAD, PKG_MESSENGER),
+        Tweak(MESSENGER_NOTES_DOWNLOAD, PKG_MESSENGER),
+        Tweak(MESSENGER_UNLOCK_APP_ICONS, PKG_MESSENGER),
+        Tweak(MESSENGER_ANTI_RECALL, PKG_MESSENGER),
+        Tweak(MESSENGER_ANTI_RECALL_BORDER, PKG_MESSENGER),
+        Tweak(MESSENGER_ANTI_RECALL_BG_PUMP, PKG_MESSENGER),
+        Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, PKG_INSTAGRAM),
+        Tweak(INSTAGRAM_INSTANTS_UPLOAD, PKG_INSTAGRAM),
+        Tweak(INSTAGRAM_INSTANTS_VAULT, PKG_INSTAGRAM),
+        Tweak(INSTAGRAM_UNLOCK_APP_ICONS, PKG_INSTAGRAM),
+        Tweak(ZALO_STICKER, PKG_ZALO),
+        Tweak(ZALO_NATIVE_PICKER, PKG_ZALO),
+        Tweak(ZALO_ORIGINAL_QUALITY, PKG_ZALO),
+        Tweak(ZALO_PICKER_ORIGINAL, PKG_ZALO),
+        Tweak(ZALO_CUSTOM_REACTION, PKG_ZALO),
     )
     fun defaultValue(key: String): Boolean = key != MESSENGER_INSTANTS_VIDEO_UPLOAD
 }
@@ -277,7 +277,7 @@ object HookPrefs {
         return (syncedCache[key] as? Boolean) ?: Prefs.defaultValue(key)
     }
 
-    fun string(key: String, def: String): String {
+    fun string(key: String, def: String, ctx: Context? = null): String {
         if (canUseXprefs()) {
             return try {
                 xprefs.getString(key, def) ?: def
@@ -285,7 +285,7 @@ object HookPrefs {
                 def
             }
         }
-        maybeRefreshFromProviderAsync()
+        maybeRefreshFromProviderAsync(ctx)
         return (syncedCache[key] as? String) ?: def
     }
 

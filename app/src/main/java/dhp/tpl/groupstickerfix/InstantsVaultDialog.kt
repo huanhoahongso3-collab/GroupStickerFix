@@ -102,7 +102,6 @@ object InstantsVaultDialog {
         val appCtx = ctx.applicationContext
         val vaultBaseDir = InstantsVault.vaultDir(appCtx)
         val vi = Strings.isVietnamese(ctx)
-        fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
         val dark = M3Ui.isDark(ctx)
         val pal = M3Ui.palette(ctx, dark)
         fun px(v: Int) = M3Ui.px(ctx, v)
@@ -140,7 +139,7 @@ object InstantsVaultDialog {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val titleTv = TextView(ctx).apply {
-            text = tr("Instants Vault", "Kho lưu trữ Instant")
+            text = Strings.vaultTitle(vi)
             textSize = 21f
             setTextColor(pal.onSurface)
             setTypeface(typeface, Typeface.BOLD)
@@ -156,16 +155,13 @@ object InstantsVaultDialog {
 
         fun updateSubtitle() {
             val totalMb = entries.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
-            val suffix = if (selectedSender != null) tr(" · filtered from ${allEntries.size}", " · lọc từ ${allEntries.size}") else ""
-            subTv.text = String.format(Locale.US, tr("%d saved · %.1f MB%s", "%d đã lưu · %.1f MB%s"), entries.size, totalMb, suffix)
+            val filteredFrom = if (selectedSender != null) allEntries.size else null
+            subTv.text = Strings.vaultSubtitle(vi, entries.size, totalMb, filteredFrom)
         }
         updateSubtitle()
 
         val emptyTv = TextView(ctx).apply {
-            text = tr(
-                "No archived Instants yet.\nViewed or received Instants will be saved here automatically.",
-                "Chưa có Instant nào được lưu.\nInstant đã xem hoặc nhận sẽ tự động lưu tại đây.",
-            )
+            text = Strings.vaultEmpty(vi)
             textSize = 14f
             setTextColor(0xFFA6A9BA.toInt())
             setBackgroundColor(Color.BLACK)
@@ -189,23 +185,23 @@ object InstantsVaultDialog {
         fun updateSelectionUi() {
             if (selectionMode) {
                 val cnt = selectedIds.size
-                titleTv.text = tr("$cnt selected", "Đã chọn $cnt")
-                subTv.text = tr("Tap items to select · ${entries.size} visible", "Chạm để chọn · ${entries.size} đang hiện")
+                titleTv.text = Strings.vaultSelectedCount(vi, cnt)
+                subTv.text = Strings.vaultSelectedHint(vi, entries.size)
                 clearBtn.visibility = View.GONE
                 selectAllBtn.visibility = View.VISIBLE
                 val allVisibleSelected = entries.isNotEmpty() && entries.all { it.id in selectedIds }
-                selectAllBtn.text = if (allVisibleSelected) tr("Deselect all", "Bỏ chọn") else tr("Select all", "Chọn hết")
+                selectAllBtn.text = if (allVisibleSelected) Strings.deselectAll(vi) else Strings.selectAll(vi)
                 actionScroll.visibility = View.GONE
                 selectionDock.visibility = View.VISIBLE
-                selExportBtn.text = "${tr("Export", "Xuất")} ($cnt)"
-                selDeleteBtn.text = "${tr("Delete", "Xóa")} ($cnt)"
+                selExportBtn.text = "${Strings.export(vi)} ($cnt)"
+                selDeleteBtn.text = "${Strings.delete(vi)} ($cnt)"
                 val hasAny = cnt > 0
                 selExportBtn.alpha = if (hasAny) 1f else 0.45f
                 selDeleteBtn.alpha = if (hasAny) 1f else 0.45f
                 selExportBtn.isEnabled = hasAny
                 selDeleteBtn.isEnabled = hasAny
             } else {
-                titleTv.text = tr("Instants Vault", "Kho lưu trữ Instant")
+                titleTv.text = Strings.vaultTitle(vi)
                 updateSubtitle()
                 clearBtn.visibility = View.VISIBLE
                 selectAllBtn.visibility = View.GONE
@@ -231,24 +227,21 @@ object InstantsVaultDialog {
         }
 
         fun updateExportLabels() {
-            exportAllBtn.text = "${tr("Export all", "Xuất tất cả")} (${allEntries.size})"
+            exportAllBtn.text = "${Strings.exportAll(vi)} (${allEntries.size})"
             if (selectedSender == null) {
                 exportFilteredBtn.visibility = View.GONE
             } else {
-                val label = if (selectedSender == "") tr("Unknown", "Không rõ") else selectedSender
-                exportFilteredBtn.text = "${tr("Export", "Xuất")} $label (${entries.size})"
+                val label = if (selectedSender == "") Strings.unknown(vi) else selectedSender
+                exportFilteredBtn.text = "${Strings.export(vi)} $label (${entries.size})"
                 exportFilteredBtn.visibility = View.VISIBLE
             }
         }
 
         fun updateEmptyState() {
             emptyTv.text = if (allEntries.isEmpty()) {
-                tr(
-                    "No archived Instants yet.\nViewed or received Instants will be saved here automatically.",
-                    "Chưa có Instant nào được lưu.\nInstant đã xem hoặc nhận sẽ tự động lưu tại đây.",
-                )
+                Strings.vaultEmpty(vi)
             } else {
-                tr("No Instants match the selected person filter.", "Không có Instant nào khớp bộ lọc người gửi.")
+                Strings.vaultFilterEmpty(vi)
             }
             emptyTv.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
         }
@@ -262,9 +255,9 @@ object InstantsVaultDialog {
                 else -> entries.addAll(allEntries.filter { it.sender == sender })
             }
             filterBtn.text = when (sender) {
-                null -> tr("Filter: All ▾", "Lọc: Tất cả ▾")
-                "" -> tr("Filter: Unknown ▾", "Lọc: Không rõ ▾")
-                else -> "${tr("Filter", "Lọc")}: $sender ▾"
+                null -> Strings.vaultFilterAll(vi)
+                "" -> Strings.vaultFilterUnknown(vi)
+                else -> "${Strings.vaultFilterLabel(vi)}: $sender ▾"
             }
             if (sender == null) {
                 M3Ui.pillTextStyle(filterBtn, pal.surfaceContainerHigh, pal.onSurface, pal.outlineVariant)
@@ -278,7 +271,7 @@ object InstantsVaultDialog {
         }
 
         selectAllBtn = TextView(ctx).apply {
-            text = tr("Select all", "Chọn hết")
+            text = Strings.selectAll(vi)
             textSize = 12.5f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(12), px(7), px(12), px(7))
@@ -297,7 +290,7 @@ object InstantsVaultDialog {
         }
 
         clearBtn = TextView(ctx).apply {
-            text = tr("Clear", "Xóa")
+            text = Strings.clear(vi)
             textSize = 12.5f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(12), px(7), px(12), px(7))
@@ -307,12 +300,9 @@ object InstantsVaultDialog {
                 val doClearAll = {
                     M3Ui.showExpressiveDialog(
                         ctx = ctx,
-                        title = tr("Clear Instants Vault?", "Xóa toàn bộ Kho Instant?"),
-                        message = tr(
-                            "Delete all ${allEntries.size} archived Instants from the vault?",
-                            "Xóa tất cả ${allEntries.size} Instant đã lưu khỏi kho?",
-                        ),
-                        positiveText = tr("Clear all", "Xóa hết"),
+                        title = Strings.vaultClearTitle(vi),
+                        message = Strings.vaultClearMessage(vi, allEntries.size),
+                        positiveText = Strings.clearAll(vi),
                         destructive = true,
                         onPositive = {
                             InstantsVault.clearAll(ctx)
@@ -321,7 +311,7 @@ object InstantsVaultDialog {
                             selectedSender = null
                             thumbCache.evictAll()
                             applyFilter(null)
-                            Toast.makeText(ctx, tr("Vault cleared", "Đã xóa kho"), Toast.LENGTH_SHORT).show()
+                            Toast.makeText(ctx, Strings.vaultCleared(vi), Toast.LENGTH_SHORT).show()
                         },
                     )
                 }
@@ -329,26 +319,23 @@ object InstantsVaultDialog {
                 if (sender == null) {
                     doClearAll()
                 } else {
-                    val personLabel = if (sender.isEmpty()) tr("Unknown", "Không rõ") else sender
+                    val personLabel = if (sender.isEmpty()) Strings.unknown(vi) else sender
                     val personCount = entries.size
                     M3Ui.showExpressiveChoiceDialog(
                         ctx = ctx,
-                        title = tr("Clear Instants", "Xóa Instant"),
+                        title = Strings.vaultClearChoiceTitle(vi),
                         items = listOf(
-                            tr("Clear $personLabel ($personCount)", "Xóa của $personLabel ($personCount)"),
-                            tr("Clear all (${allEntries.size})", "Xóa tất cả (${allEntries.size})"),
+                            Strings.vaultClearPersonOption(vi, personLabel, personCount),
+                            Strings.vaultClearAllOption(vi, allEntries.size),
                         ),
                         selectedIndex = -1,
                         onSelect = { which ->
                             if (which == 0) {
                                 M3Ui.showExpressiveDialog(
                                     ctx = ctx,
-                                    title = tr("Clear $personLabel?", "Xóa của $personLabel?"),
-                                    message = tr(
-                                        "Delete all $personCount archived Instant(s) from $personLabel?",
-                                        "Xóa tất cả $personCount Instant của $personLabel khỏi kho?",
-                                    ),
-                                    positiveText = tr("Delete", "Xóa"),
+                                    title = Strings.vaultClearPersonTitle(vi, personLabel),
+                                    message = Strings.vaultClearPersonMessage(vi, personLabel, personCount),
+                                    positiveText = Strings.delete(vi),
                                     destructive = true,
                                     onPositive = {
                                         val ids = entries.map { it.id }
@@ -358,7 +345,7 @@ object InstantsVaultDialog {
                                         allEntries.removeAll { it.id in idSet }
                                         entries.clear()
                                         applyFilter(null)
-                                        Toast.makeText(ctx, tr("Deleted $personCount item(s)", "Đã xóa $personCount mục"), Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(ctx, Strings.vaultDeletedCount(vi, personCount), Toast.LENGTH_SHORT).show()
                                     },
                                 )
                             } else {
@@ -398,7 +385,7 @@ object InstantsVaultDialog {
             setBackgroundColor(pal.surface)
         }
         filterBtn = TextView(ctx).apply {
-            text = tr("Filter: All ▾", "Lọc: Tất cả ▾")
+            text = Strings.vaultFilterAll(vi)
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(14), px(8), px(14), px(8))
@@ -416,8 +403,8 @@ object InstantsVaultDialog {
                 val values = ArrayList<String?>()
                 items.add(
                     M3Ui.AvatarChoiceItem(
-                        title = tr("All", "Tất cả"),
-                        subtitle = tr("${allEntries.size} saved", "${allEntries.size} đã lưu"),
+                        title = Strings.all(vi),
+                        subtitle = Strings.vaultSavedCount(vi, allEntries.size),
                         fallbackGlyph = "✦",
                         avatar = null,
                     )
@@ -427,7 +414,7 @@ object InstantsVaultDialog {
                     items.add(
                         M3Ui.AvatarChoiceItem(
                             title = name,
-                            subtitle = tr("$cnt saved", "$cnt đã lưu"),
+                            subtitle = Strings.vaultSavedCount(vi, cnt),
                             fallbackGlyph = name,
                             avatar = loadAvatarBitmap(ctx, name),
                         )
@@ -437,8 +424,8 @@ object InstantsVaultDialog {
                 if (unknownCount > 0) {
                     items.add(
                         M3Ui.AvatarChoiceItem(
-                            title = tr("Unknown", "Không rõ"),
-                            subtitle = tr("$unknownCount saved", "$unknownCount đã lưu"),
+                            title = Strings.unknown(vi),
+                            subtitle = Strings.vaultSavedCount(vi, unknownCount),
                             fallbackGlyph = "?",
                             avatar = null,
                         )
@@ -448,7 +435,7 @@ object InstantsVaultDialog {
                 val checkedIdx = values.indexOf(selectedSender).coerceAtLeast(0)
                 M3Ui.showExpressiveAvatarChoiceDialog(
                     ctx = ctx,
-                    title = tr("Filter by person", "Lọc theo người gửi"),
+                    title = Strings.vaultFilterByPerson(vi),
                     items = items,
                     selectedIndex = checkedIdx,
                     onSelect = { which -> applyFilter(values[which]) },
@@ -463,58 +450,54 @@ object InstantsVaultDialog {
             visibility = View.GONE
             setOnClickListener {
                 if (entries.isEmpty()) {
-                    Toast.makeText(ctx, tr("Nothing to export", "Không có mục nào để xuất"), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.vaultNothingToExport(vi), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                val filterDesc = when (selectedSender) {
-                    null -> ""
-                    "" -> tr(" from Unknown", " của Không rõ")
-                    else -> tr(" from $selectedSender", " của $selectedSender")
-                }
+                val filterDesc = selectedSender?.let { Strings.vaultFromSuffix(vi, it) } ?: ""
                 M3Ui.showExpressiveDialog(
                     ctx = ctx,
-                    title = tr("Export to Gallery?", "Xuất ra Thư viện?"),
-                    message = tr("Export ${entries.size} item(s)$filterDesc to your device Gallery?", "Xuất ${entries.size} mục$filterDesc ra Thư viện máy?"),
-                    positiveText = tr("Export", "Xuất"),
+                    title = Strings.vaultExportTitle(vi),
+                    message = Strings.vaultExportMessage(vi, entries.size, filterDesc),
+                    positiveText = Strings.export(vi),
                     onPositive = {
-                        Toast.makeText(ctx, tr("Exporting ${entries.size} item(s)...", "Đang xuất ${entries.size} mục..."), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, Strings.vaultExporting(vi, entries.size), Toast.LENGTH_SHORT).show()
                         InstantsVault.exportAllToGallery(ctx.applicationContext, entries)
                     },
                 )
             }
         }
         exportAllBtn = TextView(ctx).apply {
-            text = "${tr("Export all", "Xuất tất cả")} (${allEntries.size})"
+            text = "${Strings.exportAll(vi)} (${allEntries.size})"
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(14), px(8), px(14), px(8))
             M3Ui.pillTextStyle(this, pal.primaryContainer, pal.onPrimaryContainer)
             setOnClickListener {
                 if (allEntries.isEmpty()) {
-                    Toast.makeText(ctx, tr("Nothing to export", "Không có mục nào để xuất"), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.vaultNothingToExport(vi), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 M3Ui.showExpressiveDialog(
                     ctx = ctx,
-                    title = tr("Export all to Gallery?", "Xuất tất cả ra Thư viện?"),
-                    message = tr("Export all ${allEntries.size} item(s) in the vault to your device Gallery?", "Xuất tất cả ${allEntries.size} mục trong kho ra Thư viện máy?"),
-                    positiveText = tr("Export", "Xuất"),
+                    title = Strings.vaultExportAllTitle(vi),
+                    message = Strings.vaultExportAllMessage(vi, allEntries.size),
+                    positiveText = Strings.export(vi),
                     onPositive = {
-                        Toast.makeText(ctx, tr("Exporting ${allEntries.size} item(s)...", "Đang xuất ${allEntries.size} mục..."), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, Strings.vaultExporting(vi, allEntries.size), Toast.LENGTH_SHORT).show()
                         InstantsVault.exportAllToGallery(ctx.applicationContext, allEntries)
                     },
                 )
             }
         }
         selectBtn = TextView(ctx).apply {
-            text = tr("Select", "Chọn")
+            text = Strings.select(vi)
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(14), px(8), px(14), px(8))
             M3Ui.pillTextStyle(this, pal.secondaryContainer, pal.onSecondaryContainer)
             setOnClickListener {
                 if (entries.isEmpty()) {
-                    Toast.makeText(ctx, tr("Nothing to select", "Không có mục nào để chọn"), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.vaultNothingToSelect(vi), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 enterSelectionMode()
@@ -530,7 +513,7 @@ object InstantsVaultDialog {
             marginEnd = px(8)
         })
         val backupZipBtn = TextView(ctx).apply {
-            text = tr("Backup ZIP", "Sao lưu ZIP")
+            text = Strings.vaultBackupZip(vi)
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(14), px(8), px(14), px(8))
@@ -538,26 +521,23 @@ object InstantsVaultDialog {
             setOnClickListener {
                 val target = if (selectedSender == null) allEntries else entries
                 if (target.isEmpty()) {
-                    Toast.makeText(ctx, tr("Nothing to backup", "Không có mục nào để sao lưu"), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.vaultNothingToBackup(vi), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 M3Ui.showExpressiveDialog(
                     ctx = ctx,
-                    title = tr("Backup as .zip?", "Sao lưu thành .zip?"),
-                    message = tr(
-                        "Save ${target.size} item(s) + avatars to Downloads/GroupStickerFix/ as a .zip file (use Restore ZIP to recover after clearing app data or reinstalling).",
-                        "Lưu ${target.size} mục + ảnh đại diện vào Downloads/GroupStickerFix/ dưới dạng tệp .zip (dùng Khôi phục ZIP để khôi phục sau khi xóa dữ liệu hoặc cài lại app).",
-                    ),
-                    positiveText = tr("Backup ZIP", "Sao lưu ZIP"),
+                    title = Strings.vaultBackupTitle(vi),
+                    message = Strings.vaultBackupMessage(vi, target.size),
+                    positiveText = Strings.vaultBackupZip(vi),
                     onPositive = {
-                        Toast.makeText(ctx, tr("Creating backup .zip...", "Đang tạo tệp sao lưu .zip..."), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, Strings.vaultCreatingBackup(vi), Toast.LENGTH_SHORT).show()
                         InstantsVault.exportBackupZip(ctx.applicationContext, target)
                     },
                 )
             }
         }
         val restoreZipBtn = TextView(ctx).apply {
-            text = tr("Restore ZIP", "Khôi phục ZIP")
+            text = Strings.vaultRestoreZip(vi)
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(px(14), px(8), px(14), px(8))
@@ -565,7 +545,7 @@ object InstantsVaultDialog {
             setOnClickListener {
                 val act = findActivity(ctx)
                 if (act == null) {
-                    Toast.makeText(ctx, tr("Cannot open file picker here", "Không thể mở trình chọn tệp tại đây"), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.vaultCannotOpenPicker(vi), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 pendingRestoreOnDone = { _ ->
@@ -586,7 +566,7 @@ object InstantsVaultDialog {
                     act.startActivityForResult(intent, InstantsVault.REQ_RESTORE_VAULT_ZIP)
                 } catch (t: Throwable) {
                     pendingRestoreOnDone = null
-                    Toast.makeText(ctx, tr("Failed to open picker: ${t.message}", "Không thể mở tệp: ${t.message}"), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.vaultFailedOpenPicker(vi, t.message), Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -839,11 +819,11 @@ object InstantsVaultDialog {
                 if (chosen.isEmpty()) return@setOnClickListener
                 M3Ui.showExpressiveDialog(
                     ctx = ctx,
-                    title = tr("Export selected to Gallery?", "Xuất mục đã chọn ra Thư viện?"),
-                    message = tr("Export ${chosen.size} selected item(s) to your device Gallery?", "Xuất ${chosen.size} mục đã chọn ra Thư viện máy?"),
-                    positiveText = tr("Export", "Xuất"),
+                    title = Strings.vaultExportSelectedTitle(vi),
+                    message = Strings.vaultExportSelectedMessage(vi, chosen.size),
+                    positiveText = Strings.export(vi),
                     onPositive = {
-                        Toast.makeText(ctx, tr("Exporting ${chosen.size} item(s)...", "Đang xuất ${chosen.size} mục..."), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, Strings.vaultExporting(vi, chosen.size), Toast.LENGTH_SHORT).show()
                         InstantsVault.exportAllToGallery(ctx.applicationContext, chosen)
                         exitSelectionMode()
                     },
@@ -861,9 +841,9 @@ object InstantsVaultDialog {
                 if (count == 0) return@setOnClickListener
                 M3Ui.showExpressiveDialog(
                     ctx = ctx,
-                    title = tr("Delete selected Instants?", "Xóa các Instant đã chọn?"),
-                    message = tr("Delete $count selected item(s) from the vault?", "Xóa $count mục đã chọn khỏi kho?"),
-                    positiveText = tr("Delete", "Xóa"),
+                    title = Strings.vaultDeleteSelectedTitle(vi),
+                    message = Strings.vaultDeleteSelectedMessage(vi, count),
+                    positiveText = Strings.delete(vi),
                     destructive = true,
                     onPositive = {
                         val ids = selectedIds.toList()
@@ -881,7 +861,7 @@ object InstantsVaultDialog {
                             updateExportLabels()
                             adapter.notifyDataSetChanged()
                         }
-                        Toast.makeText(ctx, tr("Deleted $count item(s)", "Đã xóa $count mục"), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, Strings.vaultDeletedCount(vi, count), Toast.LENGTH_SHORT).show()
                     },
                     dark = dark,
                 )
@@ -951,7 +931,6 @@ object InstantsVaultDialog {
         onChanged: (deletedId: String?) -> Unit,
     ) {
         val vi = Strings.isVietnamese(ctx)
-        fun tr(en: String, viStr: String) = Strings.pick(vi, en, viStr)
         val pal = M3Ui.palette(ctx, dark = true)
         fun px(v: Int) = M3Ui.px(ctx, v)
         val fullDateFmt = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
@@ -1059,10 +1038,10 @@ object InstantsVaultDialog {
             val e = entries.getOrNull(idx) ?: return@expressiveOverlayIconButton
             val file = InstantsVault.fileFor(ctx, e)
             if (!file.exists()) {
-                Toast.makeText(ctx, tr("File missing", "Không tìm thấy tệp"), Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, Strings.vaultFileMissing(vi), Toast.LENGTH_SHORT).show()
                 return@expressiveOverlayIconButton
             }
-            Toast.makeText(ctx, tr("Saving to Gallery...", "Đang lưu vào Thư viện..."), Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, Strings.vaultSavingToGallery(vi), Toast.LENGTH_SHORT).show()
             InstantsVault.saveLocalFileToGallery(ctx.applicationContext, file, e.isVideo)
         }
         val delBtn = M3Ui.expressiveOverlayIconButton(
@@ -1075,9 +1054,9 @@ object InstantsVaultDialog {
             val e = entries.getOrNull(idx) ?: return@expressiveOverlayIconButton
             M3Ui.showExpressiveDialog(
                 ctx = ctx,
-                title = tr("Delete this Instant?", "Xóa Instant này?"),
-                message = tr("Remove this Instant from the vault?", "Xóa Instant này khỏi kho lưu trữ?"),
-                positiveText = tr("Delete", "Xóa"),
+                title = Strings.vaultDeleteOneTitle(vi),
+                message = Strings.vaultDeleteOneMessage(vi),
+                positiveText = Strings.delete(vi),
                 destructive = true,
                 onPositive = {
                     InstantsVault.deleteEntry(ctx, e.id)
@@ -1091,7 +1070,7 @@ object InstantsVaultDialog {
                         if (idx >= entries.size) idx = entries.size - 1
                         renderCurrent()
                     }
-                    Toast.makeText(ctx, tr("Deleted from Vault", "Đã xóa khỏi Kho"), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, Strings.vaultDeletedOne(vi), Toast.LENGTH_SHORT).show()
                 },
             )
         }

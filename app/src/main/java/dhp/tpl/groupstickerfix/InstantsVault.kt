@@ -413,12 +413,12 @@ object InstantsVault {
                 insertIntoGallery(appCtx, input, video, name)
 
                 Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(appCtx, "Saved $name", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appCtx, Strings.savedFile(Strings.isVietnamese(appCtx), name), Toast.LENGTH_SHORT).show()
                 }
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: Save to Gallery failed: $t")
                 Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(appCtx, "Download failed: ${t.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appCtx, Strings.downloadFailed(Strings.isVietnamese(appCtx), t.message), Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()
@@ -448,11 +448,7 @@ object InstantsVault {
                 }
             }
             Handler(Looper.getMainLooper()).post {
-                val msg = if (failed == 0) {
-                    "Exported $saved item(s) to Gallery"
-                } else {
-                    "Exported $saved item(s) to Gallery ($failed failed)"
-                }
+                val msg = Strings.vaultExportedResult(Strings.isVietnamese(appCtx), saved, failed)
                 Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
             }
         }.start()
@@ -515,12 +511,12 @@ object InstantsVault {
                     }
                 }
                 Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(appCtx, "Backed up $saved item(s) to Downloads/GroupStickerFix/$zipName", Toast.LENGTH_LONG).show()
+                    Toast.makeText(appCtx, Strings.vaultBackedUp(Strings.isVietnamese(appCtx), saved, zipName), Toast.LENGTH_LONG).show()
                 }
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: exportBackupZip failed: $t")
                 Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(appCtx, "Backup failed: ${t.message ?: t.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(appCtx, Strings.vaultBackupFailed(Strings.isVietnamese(appCtx), t.message ?: t.javaClass.simpleName), Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
@@ -628,18 +624,14 @@ object InstantsVault {
                 }
                 val totalRestored = maxOf(restoredEntries, restoredFiles)
                 Handler(Looper.getMainLooper()).post {
-                    val msg = if (totalRestored > 0) {
-                        "Restored $totalRestored item(s) from backup"
-                    } else {
-                        "Backup restored (all items already present)"
-                    }
+                    val msg = Strings.vaultRestoredResult(Strings.isVietnamese(appCtx), totalRestored)
                     Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
                     onComplete?.invoke(totalRestored)
                 }
             } catch (t: Throwable) {
                 XposedBridge.log("${Resolver.TAG}: importBackupZip failed: $t")
                 Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(appCtx, "Restore failed: ${t.message ?: t.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(appCtx, Strings.vaultRestoreFailed(Strings.isVietnamese(appCtx), t.message ?: t.javaClass.simpleName), Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
