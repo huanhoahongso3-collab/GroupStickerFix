@@ -402,7 +402,7 @@ internal fun MessengerAntiRecall.persistDocTemplateIfNeeded(ctx: Context, json: 
     saveMediaTemplateIfNeeded(ctx, targetFile, b64, msgId, label = "doc")
 }
 
-private val DOC_FILE_EXT_REGEX = Regex(
+internal val DOC_FILE_EXT_REGEX = Regex(
     """\.(pdf|zip|rar|7z|doc|docx|xls|xlsx|ppt|pptx|txt|csv|apk|json|xml|md|rtf|odt|ods|odp|epub)$""",
     RegexOption.IGNORE_CASE,
 )

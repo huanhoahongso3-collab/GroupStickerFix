@@ -762,7 +762,12 @@ object MessengerAntiRecall {
                 if (hasRealRecallSignal) {
                     recalledKeys.addAll(keys)
                 }
-                val cached = keys.firstNotNullOfOrNull { liveCache[it]?.takeIf({ isUsableMessageForCache(it) }) }
+                val preferDiskDoc = keys.any { vaultKeyTypes[hashKey(it)] == TYPE_DOC }
+                val cached = keys.firstNotNullOfOrNull { k ->
+                    liveCache[k]?.takeIf {
+                        isUsableMessageForCache(it) && !(preferDiskDoc && xmaModel?.msgCls?.isInstance(it) == true)
+                    }
+                }
                 if (cached != null) {
                     restoreMirroredMediaIfNeeded(keys)
                     val isPhotoCached = photoModel?.msgCls?.isInstance(cached) == true

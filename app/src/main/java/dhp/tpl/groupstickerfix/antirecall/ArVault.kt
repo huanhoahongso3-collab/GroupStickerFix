@@ -804,6 +804,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             if (xmaDumpedOnce.compareAndSet(false, true)) {
                 XposedBridge.log("$TAG: [msgr-ar] xma-dump cls=${msg.javaClass.name} ${formatXmaFieldsSummary(msg)}")
             }
+            buildOpenDocSnapshotFromXma(msg, msgList, row)?.let { return it }
             val (finalText, urlList) = extractFullXmaSnapshot(msg, msgList, row) ?: return null
             json.put("type", TYPE_XMA)
             json.put("text", finalText)
@@ -815,6 +816,158 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
     }
 
     return MemorySnapshot(json, localPaths.toList(), downloadUris.toList())
+}
+
+internal fun MessengerAntiRecall.buildOpenDocSnapshotFromXma(
+    msg: Any,
+    msgList: Any?,
+    row: Int,
+): MemorySnapshot? {
+    val ctx = resolveAppContext() ?: return null
+    val docUrls = LinkedHashSet<String>()
+    val docNames = LinkedHashSet<String>()
+    var hasDocIcon = false
+    val visited = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+
+    fun scanObj(obj: Any?, depth: Int) {
+        if (obj == null || depth > 5 || !visited.add(obj)) return
+        when (obj) {
+            is String -> {
+                if (obj.startsWith("ls://circleicon?icon=document")) {
+                    hasDocIcon = true
+                } else if (obj.startsWith("https://") || obj.startsWith("http://")) {
+                    val unwrapped = unwrapFacebookRedirectUrl(obj)
+                    val low = unwrapped.lowercase()
+                    if ((low.contains("cdn.fbsbx.com") && !low.contains("rsrc.php")) ||
+                        DOC_FILE_EXT_REGEX.containsMatchIn(unwrapped.substringBefore('?'))
+                    ) {
+                        docUrls.add(unwrapped)
+                    }
+                } else if (!obj.contains('/') && !obj.contains('\\') && obj.length in 3..140 && DOC_FILE_EXT_REGEX.containsMatchIn(obj)) {
+                    docNames.add(obj.trim())
+                }
+                return
+            }
+            is CharSequence -> {
+                val s = obj.toString()
+                if (s.startsWith("ls://circleicon?icon=document")) hasDocIcon = true
+                else if (!s.contains('/') && !s.contains('\\') && s.length in 3..140 && DOC_FILE_EXT_REGEX.containsMatchIn(s)) {
+                    docNames.add(s.trim())
+                }
+                return
+            }
+            is Uri -> {
+                val s = obj.toString()
+                if (s.startsWith("ls://circleicon?icon=document")) hasDocIcon = true
+                else if (s.startsWith("http://") || s.startsWith("https://")) {
+                    val unwrapped = unwrapFacebookRedirectUrl(s)
+                    val low = unwrapped.lowercase()
+                    if ((low.contains("cdn.fbsbx.com") && !low.contains("rsrc.php")) ||
+                        DOC_FILE_EXT_REGEX.containsMatchIn(unwrapped.substringBefore('?'))
+                    ) {
+                        docUrls.add(unwrapped)
+                    }
+                }
+                return
+            }
+            is Iterable<*> -> {
+                var i = 0
+                for (el in obj) {
+                    if (i++ >= 12) break
+                    scanObj(el, depth + 1)
+                }
+                return
+            }
+            is Array<*> -> {
+                for (i in 0 until minOf(obj.size, 12)) scanObj(obj[i], depth + 1)
+                return
+            }
+        }
+        val pkg = obj.javaClass.name
+        if (obj.javaClass.isPrimitive || pkg.startsWith("java.lang.") || pkg.startsWith("android.graphics.") ||
+            pkg.startsWith("android.content.") || pkg.startsWith("android.view.") || pkg.startsWith("android.os.Parcel")
+        ) return
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull() ?: continue
+                scanObj(v, depth + 1)
+            }
+            c = c.superclass
+        }
+    }
+
+    scanObj(msg, 0)
+    var urlSrc = if (docUrls.isNotEmpty()) "xma" else "none"
+
+    // Fallback: pull direct cdn.fbsbx.com URL & ls://circleicon?icon=document from attachment result set
+    if ((!hasDocIcon || docUrls.isEmpty()) && msgList != null && row >= 0) {
+        runCatching {
+            val wrap = coldAttachWrapperMethod ?: return@runCatching
+            val w = wrap.invoke(null, msgList, row) ?: return@runCatching
+            val attRs = findCqlResultSet(w) ?: w
+            val attCls = attRs.javaClass
+            val cnt = (attCls.getMethod("getCount").invoke(attRs) as? Int) ?: 0
+            if (cnt <= 0) return@runCatching
+            val colLimit = runCatching {
+                val f = attCls.getDeclaredField("mColumnCount").apply { isAccessible = true }
+                (f.get(attRs) as? Number)?.toInt()?.coerceIn(1, 320)
+            }.getOrNull() ?: 260
+            val strM = attCls.getMethod("getString", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            for (col in 0 until colLimit) {
+                val s = try {
+                    strM.invoke(attRs, 0, col) as? String
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                when {
+                    s.startsWith("ls://circleicon?icon=document") -> hasDocIcon = true
+                    s.startsWith("https://") || s.startsWith("http://") -> {
+                        val unwrapped = unwrapFacebookRedirectUrl(s)
+                        val low = unwrapped.lowercase()
+                        if ((low.contains("cdn.fbsbx.com") && !low.contains("rsrc.php")) ||
+                            DOC_FILE_EXT_REGEX.containsMatchIn(unwrapped.substringBefore('?'))
+                        ) {
+                            if (docUrls.add(unwrapped) && urlSrc == "none") urlSrc = "att"
+                        }
+                    }
+                    !s.contains('/') && !s.contains('\\') && s.length in 3..140 && DOC_FILE_EXT_REGEX.containsMatchIn(s) -> {
+                        docNames.add(s.trim())
+                    }
+                }
+            }
+        }
+    }
+
+    if (!hasDocIcon || docUrls.isEmpty()) return null
+    val docUrl = docUrls.firstOrNull { it.lowercase().contains("cdn.fbsbx.com") } ?: docUrls.first()
+    val fName = docNames.firstOrNull()
+        ?: docUrl.substringAfterLast('/').substringBefore('?').takeIf { it.contains('.') && it.length <= 120 }
+        ?: "file.bin"
+    val fMime = guessDocMimeFromName(fName)
+    val vaultRoot = File(ctx.filesDir, VAULT_DIR)
+    val cl = docModel?.msgCls?.classLoader ?: return null
+    val dObj = listOf(OPEN_DOC_TEMPLATE_FILE, DOC_TEMPLATE_FILE).firstNotNullOfOrNull { fn ->
+        readTemplateJsonWithBackup(vaultRoot, fn)?.takeIf {
+            it.optLong("ver", -1L) == appVersionCode && it.optString("item").isNotEmpty()
+        }
+    } ?: return null
+    val dItem = unmarshalParcelableBase64(dObj.optString("item"), DOC_CLS, cl) ?: return null
+    rewriteDocTemplateFields(dItem, docUrl, fName, fMime, 0L)
+    val b64 = (dItem as? Parcelable)?.let { marshalParcelableBase64(it) } ?: return null
+    val dJson = JSONObject().apply {
+        put("ver", appVersionCode)
+        put("ts", System.currentTimeMillis())
+        put("type", TYPE_DOC)
+        put("items", JSONArray().put(b64))
+        put("firstFileName", fName)
+        put("summary", Strings.summaryFile(Strings.isVietnamese(resolveAppContext()), fName, 1))
+    }
+    XposedBridge.log(
+        "$TAG: [msgr-ar] open-doc-xma converted src=$urlSrc ext=${fName.substringAfterLast('.', "").take(8)} mime=$fMime"
+    )
+    return MemorySnapshot(dJson, emptyList(), listOf(docUrl))
 }
 
 internal fun MessengerAntiRecall.restoreFromDiskVault(ctx: Context, tombstone: Any, keys: List<String>): Any? {
