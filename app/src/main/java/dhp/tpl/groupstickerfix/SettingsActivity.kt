@@ -93,7 +93,7 @@ class SettingsActivity : Activity() {
         tabViews.forEachIndexed { i, v ->
             v.visibility = if (i == target) View.VISIBLE else View.GONE
         }
-        navBarHandle?.setSelected(target)
+        navBarHandle?.setSelected?.invoke(target)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -631,7 +631,7 @@ class SettingsActivity : Activity() {
                 changelogCard.visibility = View.GONE
                 recentHeaderTv.visibility = View.GONE
                 recentListCol.visibility = View.GONE
-                navBarHandle?.setBadge(1, false)
+                navBarHandle?.setBadge?.invoke(1, false)
                 updateBanner.visibility = View.GONE
                 updStatusTv.text = if (activeChannel == Prefs.UPDATE_CHANNEL_RELEASE) {
                     Strings.updateNoStableReleases(vi)
@@ -644,7 +644,7 @@ class SettingsActivity : Activity() {
                 val newest = filtered.first()
                 val activeRel = preferredTag?.let { pt -> filtered.firstOrNull { it.tag == pt } } ?: newest
                 val hasNewer = AppUpdater.compareVersions(newest.tag, installedVer) > 0
-                navBarHandle?.setBadge(1, hasNewer)
+                navBarHandle?.setBadge?.invoke(1, hasNewer)
                 if (hasNewer) {
                     bannerTextTv.text = Strings.updateAvailable(vi, newest.tag)
                     updateBanner.visibility = View.VISIBLE
