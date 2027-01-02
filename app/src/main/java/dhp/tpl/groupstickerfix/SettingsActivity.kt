@@ -1,45 +1,128 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
+
 package dhp.tpl.groupstickerfix
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.view.WindowInsets
-import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
-class SettingsActivity : Activity() {
+private enum class MainTab { TWEAKS, UPDATES, ABOUT }
+
+class SettingsActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_TAB = "open_tab"
         const val TAB_TWEAKS = "tweaks"
         const val TAB_UPDATES = "updates"
         const val TAB_ABOUT = "about"
-        private const val STATE_TAB = "state_tab"
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var currentTabIndex = 0
-    private var navBarHandle: M3Ui.NavBarHandle? = null
-    private var tabViews: List<View> = emptyList()
+    private var requestedTab by mutableStateOf<MainTab?>(null)
     private val dlCancelled = AtomicBoolean(false)
     private val dlInFlight = AtomicBoolean(false)
-
-    @Volatile
-    private var cachedAllReleases: List<AppUpdater.ReleaseInfo> = emptyList()
 
     @SuppressLint("WorldReadableFiles")
     private fun openPrefs(): Pair<SharedPreferences, Boolean> = try {
@@ -72,36 +155,18 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun tabIdToIndex(id: String?): Int = when (id) {
-        TAB_UPDATES -> 1
-        TAB_ABOUT -> 2
-        else -> 0
+    private fun tabFromExtra(intent: Intent?): MainTab = when (intent?.getStringExtra(EXTRA_OPEN_TAB)) {
+        TAB_UPDATES -> MainTab.UPDATES
+        TAB_ABOUT -> MainTab.ABOUT
+        else -> MainTab.TWEAKS
     }
 
-    private fun indexToTabId(idx: Int): String = when (idx) {
-        1 -> TAB_UPDATES
-        2 -> TAB_ABOUT
-        else -> TAB_TWEAKS
-    }
-
-    private fun selectTab(idx: Int) {
-        val target = idx.coerceIn(0, (tabViews.size - 1).coerceAtLeast(0))
-        currentTabIndex = target
-        tabViews.forEachIndexed { i, v ->
-            v.visibility = if (i == target) View.VISIBLE else View.GONE
-        }
-        navBarHandle?.setSelected?.invoke(target)
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putInt(STATE_TAB, currentTabIndex)
-    }
-
-    override fun onNewIntent(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent?.getStringExtra(EXTRA_OPEN_TAB)?.let { selectTab(tabIdToIndex(it)) }
+        if (intent.hasExtra(EXTRA_OPEN_TAB)) {
+            requestedTab = tabFromExtra(intent)
+        }
     }
 
     override fun onDestroy() {
@@ -110,966 +175,1118 @@ class SettingsActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val (prefs, shared) = openPrefs()
         syncPrefsToTargets(prefs)
-        val themeMode = prefs.getString("theme_mode", "system") ?: "system"
-        val langMode = prefs.getString("language_mode", "system") ?: "system"
-        val vi = Strings.isVietnamese(this, langMode)
-        val dark = M3Ui.isDark(this, themeMode)
-        setTheme(
-            if (dark) android.R.style.Theme_DeviceDefault_NoActionBar
-            else android.R.style.Theme_DeviceDefault_Light_NoActionBar,
-        )
-        super.onCreate(savedInstanceState)
 
-        currentTabIndex = savedInstanceState?.getInt(STATE_TAB)
-            ?: tabIdToIndex(intent?.getStringExtra(EXTRA_OPEN_TAB))
-
-        val pal = M3Ui.palette(this, dark)
-        fun px(v: Int) = M3Ui.px(this, v)
         val (installedVer, installedCode) = AppUpdater.installedVersionInfo(this)
-        val maxContentWidth = minOf(resources.displayMetrics.widthPixels, px(600))
+        val initialTab = tabFromExtra(intent)
+        val appIconBitmap = runCatching {
+            packageManager.getApplicationIcon(packageName).toBitmap().asImageBitmap()
+        }.getOrNull()
 
-        fun wrapTabContent(content: LinearLayout): ScrollView {
-            val wrapper = FrameLayout(this).apply {
-                setBackgroundColor(pal.surface)
-                addView(
-                    content,
-                    FrameLayout.LayoutParams(maxContentWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL),
+        setContent {
+            var themeMode by remember {
+                mutableStateOf(prefs.getString("theme_mode", "system") ?: "system")
+            }
+            var langMode by remember {
+                mutableStateOf(prefs.getString("language_mode", "system") ?: "system")
+            }
+            var activeChannel by remember {
+                mutableStateOf(
+                    prefs.getString(Prefs.UPDATE_CHANNEL, null)
+                        ?: Prefs.defaultUpdateChannel(installedVer),
                 )
             }
-            return ScrollView(this).apply {
-                setBackgroundColor(pal.surface)
-                isVerticalScrollBarEnabled = false
-                addView(wrapper, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            var autoCheck by remember {
+                mutableStateOf(prefs.getBoolean(Prefs.UPDATE_AUTO_CHECK, true))
             }
-        }
-
-        fun makeLargeTopBar(title: String): TextView = TextView(this).apply {
-            text = title
-            textSize = 30f
-            typeface = M3Ui.fontBold
-            setTextColor(pal.onSurface)
-            letterSpacing = -0.025f
-            setPadding(px(4), px(12), px(4), px(6))
-        }
-
-        fun makeSectionLabel(title: String, trailingText: String? = null): LinearLayout {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(px(12), px(18), px(12), px(8))
-            }
-            row.addView(TextView(this).apply {
-                text = title
-                textSize = 13.5f
-                typeface = M3Ui.fontMedium
-                setTextColor(pal.primary)
-                letterSpacing = 0.01f
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            if (trailingText != null) {
-                row.addView(TextView(this).apply {
-                    text = trailingText
-                    textSize = 11.5f
-                    typeface = M3Ui.fontBold
-                    setTextColor(pal.onSurfaceVariant)
-                    setPadding(px(10), px(3), px(10), px(3))
-                    background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
-                })
-            }
-            return row
-        }
-
-        // =====================================================================
-        // TAB 1: TWEAKS
-        // =====================================================================
-        val tweaksCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.surface)
-            setPadding(px(16), px(16), px(16), px(28))
-        }
-        tweaksCol.addView(makeLargeTopBar(Strings.APP_NAME))
-        tweaksCol.addView(TextView(this).apply {
-            val statusText = if (shared) Strings.statusLsposedActive(vi) else Strings.statusLsposedInactive(vi)
-            text = "●  $statusText"
-            textSize = 12f
-            typeface = M3Ui.fontBold
-            setTextColor(if (shared) pal.onTertiaryContainer else pal.onErrorContainer)
-            setPadding(px(12), px(5), px(12), px(5))
-            background = M3Ui.roundedBg(
-                fillColor = if (shared) pal.tertiaryContainer else pal.errorContainer,
-                radiusPx = px(M3Ui.Shape.FULL).toFloat(),
-            )
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = px(4)
-                bottomMargin = px(10)
-            }
-        })
-
-        // Inline update banner (shown ONLY when a newer release exists on the active channel)
-        val bannerTextTv = TextView(this).apply {
-            textSize = 14f
-            typeface = M3Ui.fontMedium
-            setTextColor(pal.onPrimaryContainer)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = px(10)
-            }
-        }
-        val bannerViewBtn = TextView(this).apply {
-            text = Strings.updateBannerAction(vi)
-            textSize = 13f
-            typeface = M3Ui.fontBold
-            minimumHeight = px(40)
-            setPadding(px(16), px(8), px(16), px(8))
-            M3Ui.pillTextStyle(this, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
-            setOnClickListener { selectTab(1) }
-        }
-        val updateBanner = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = M3Ui.roundedBg(pal.primaryContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
-            setPadding(px(18), px(14), px(14), px(14))
-            visibility = View.GONE
-            addView(ImageView(this@SettingsActivity).apply {
-                setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.UPDATE, pal.onPrimaryContainer, 22))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(px(22), px(22)).apply { marginEnd = px(12) })
-            addView(bannerTextTv)
-            addView(bannerViewBtn)
-        }
-        tweaksCol.addView(updateBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(4)
-        })
-
-        val groups = Prefs.TWEAKS.groupBy { it.targetPkg }
-        for ((pkg, tweaks) in groups) {
-            val appName = Prefs.TARGET_APPS[pkg] ?: pkg
-            val secRow = makeSectionLabel(appName, "0/${tweaks.size}")
-            val countPill = secRow.getChildAt(1) as TextView
-            countPill.text = "${tweaks.count { prefs.getBoolean(it.key, Prefs.defaultValue(it.key)) }}/${tweaks.size}"
-            tweaksCol.addView(secRow)
-
-            val groupCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            tweaks.forEachIndexed { idx, t ->
-                val titleStr = Strings.tweakTitle(t.key, vi)
-                val summaryStr = Strings.tweakSummary(t.key, vi)
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    minimumHeight = px(64)
-                    background = M3Ui.segmentedItemBg(this@SettingsActivity, idx, tweaks.size, pal.surfaceContainer, pal.ripple)
-                    setPadding(px(20), px(15), px(16), px(15))
-                    contentDescription = "$titleStr. $summaryStr"
+            var currentTab by remember { mutableStateOf(initialTab) }
+            LaunchedEffect(requestedTab) {
+                requestedTab?.let {
+                    currentTab = it
+                    requestedTab = null
                 }
-                val texts = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginEnd = px(14)
+            }
+
+            val tweakStates = remember {
+                mutableStateMapOf<String, Boolean>().apply {
+                    for (t in Prefs.TWEAKS) {
+                        put(t.key, prefs.getBoolean(t.key, Prefs.defaultValue(t.key)))
                     }
                 }
-                texts.addView(TextView(this).apply {
-                    text = titleStr
-                    textSize = 15.5f
-                    typeface = M3Ui.fontMedium
-                    setTextColor(pal.onSurface)
-                })
-                texts.addView(TextView(this).apply {
-                    text = summaryStr
-                    textSize = 13f
-                    setTextColor(pal.onSurfaceVariant)
-                    setLineSpacing(px(2).toFloat(), 1f)
-                    setPadding(0, px(3), 0, 0)
-                })
-                val sw = M3Ui.createExpressiveSwitch(
-                    ctx = this,
-                    pal = pal,
-                    initialChecked = prefs.getBoolean(t.key, Prefs.defaultValue(t.key)),
-                ) { on ->
-                    prefs.edit().putBoolean(t.key, on).commit()
-                    syncPrefsToTargets(prefs)
-                    countPill.text = "${tweaks.count { prefs.getBoolean(it.key, Prefs.defaultValue(it.key)) }}/${tweaks.size}"
-                    if (t.key == Prefs.MESSENGER_ANTI_RECALL && on) {
-                        M3Ui.showExpressiveDialog(
-                            ctx = this@SettingsActivity,
-                            title = Strings.antiRecallEnableDialogTitle(vi),
-                            message = Strings.antiRecallEnableDialogMessage(vi),
-                            positiveText = Strings.gotIt(vi),
-                            negativeText = null,
-                            dark = dark,
-                        )
-                    }
-                }
-                sw.contentDescription = titleStr
-                row.setOnClickListener { sw.performClick() }
-                row.addView(texts)
-                row.addView(sw)
-                groupCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (idx < tweaks.lastIndex) bottomMargin = px(2)
-                })
             }
-            tweaksCol.addView(groupCol)
-        }
-        val tweaksScroll = wrapTabContent(tweaksCol)
 
-        // =====================================================================
-        // TAB 2: UPDATES (Smart Up-to-Date / Available + All Old Changelogs)
-        // =====================================================================
-        val updatesCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.surface)
-            setPadding(px(16), px(16), px(16), px(28))
-        }
-        updatesCol.addView(makeLargeTopBar(Strings.navUpdates(vi)))
+            var showAntiRecallDialog by remember { mutableStateOf(false) }
 
-        val updHeroCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
-            setPadding(px(20), px(20), px(20), px(20))
-        }
-        val updHeroTop = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val updIconFrame = FrameLayout(this).apply {
-            background = M3Ui.roundedBg(pal.tertiaryContainer, px(M3Ui.Shape.FULL).toFloat())
-        }
-        val updHeroIcon = ImageView(this).apply {
-            setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.CHECK_CIRCLE, pal.onTertiaryContainer, 24))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        updIconFrame.addView(updHeroIcon, FrameLayout.LayoutParams(px(24), px(24), Gravity.CENTER))
-        updHeroTop.addView(updIconFrame, LinearLayout.LayoutParams(px(46), px(46)).apply { marginEnd = px(14) })
+            // Updater state
+            var isChecking by remember { mutableStateOf(false) }
+            var checkError by remember { mutableStateOf<String?>(null) }
+            var cachedAllReleases by remember { mutableStateOf<List<AppUpdater.ReleaseInfo>>(emptyList()) }
+            var channelReleases by remember { mutableStateOf<List<AppUpdater.ReleaseInfo>>(emptyList()) }
+            var isDownloading by remember { mutableStateOf(false) }
+            var dlProgress by remember { mutableFloatStateOf(0f) }
+            var dlText by remember { mutableStateOf("") }
+            var dlError by remember { mutableStateOf<String?>(null) }
 
-        val updHeroTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val updHeadlineTv = TextView(this).apply {
-            text = Strings.updateChecking(vi)
-            textSize = 19f
-            typeface = M3Ui.fontBold
-            setTextColor(pal.onSurface)
-        }
-        val updSubTv = TextView(this).apply {
-            text = Strings.updateInstalledVersion(vi, installedVer, installedCode)
-            textSize = 13f
-            setTextColor(pal.onSurfaceVariant)
-            setPadding(0, px(2), 0, 0)
-        }
-        updHeroTexts.addView(updHeadlineTv)
-        updHeroTexts.addView(updSubTv)
-        updHeroTop.addView(updHeroTexts)
-        updHeroCard.addView(updHeroTop)
+            val vi = Strings.isVietnamese(this@SettingsActivity, langMode)
+            val newestRelease = channelReleases.firstOrNull()
+            val hasNewer = newestRelease != null &&
+                AppUpdater.compareVersions(newestRelease.tag, installedVer) > 0
 
-        val updProgressBar = M3Ui.createExpressiveProgressBar(this, pal).apply {
-            visibility = View.GONE
-        }
-        updHeroCard.addView(updProgressBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = px(16)
-        })
-        val updProgressTv = TextView(this).apply {
-            textSize = 12f
-            setTextColor(pal.onSurfaceVariant)
-            visibility = View.GONE
-            setPadding(0, px(6), 0, 0)
-        }
-        updHeroCard.addView(updProgressTv)
-
-        val updBtnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, px(16), 0, 0)
-        }
-        val updPrimaryBtn = TextView(this).apply {
-            text = Strings.updateCheckAgain(vi)
-            textSize = 13.5f
-            typeface = M3Ui.fontBold
-            minimumHeight = px(46)
-            setPadding(px(20), px(10), px(20), px(10))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
-        }
-        val updCancelBtn = TextView(this).apply {
-            text = Strings.cancel(vi)
-            textSize = 13.5f
-            typeface = M3Ui.fontBold
-            minimumHeight = px(46)
-            setPadding(px(18), px(10), px(18), px(10))
-            M3Ui.pillTextStyle(this, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
-            visibility = View.GONE
-        }
-        updBtnRow.addView(updPrimaryBtn, LinearLayout.LayoutParams(0, px(46), 1f))
-        updBtnRow.addView(updCancelBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(46)).apply {
-            marginStart = px(8)
-        })
-        updHeroCard.addView(updBtnRow)
-        updatesCol.addView(updHeroCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = px(4)
-        })
-
-        // Preferences segmented group
-        updatesCol.addView(makeSectionLabel(Strings.updatePrefsSection(vi)))
-        val updPrefsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        var activeChannel = prefs.getString(Prefs.UPDATE_CHANNEL, Prefs.UPDATE_CHANNEL_RELEASE) ?: Prefs.UPDATE_CHANNEL_RELEASE
-        fun channelLabel(ch: String) =
-            if (ch == Prefs.UPDATE_CHANNEL_BETA) Strings.updateChannelBeta(vi) else Strings.updateChannelRelease(vi)
-
-        val channelRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = M3Ui.segmentedItemBg(this@SettingsActivity, 0, 2, pal.surfaceContainer)
-            setPadding(px(20), px(15), px(20), px(18))
-        }
-        channelRow.addView(TextView(this).apply {
-            text = Strings.updateChannelTitle(vi)
-            textSize = 15.5f
-            typeface = M3Ui.fontMedium
-            setTextColor(pal.onSurface)
-        })
-        channelRow.addView(TextView(this).apply {
-            text = Strings.updateChannelSummary(vi)
-            textSize = 13f
-            setTextColor(pal.onSurfaceVariant)
-            setLineSpacing(px(2).toFloat(), 1f)
-            setPadding(0, px(3), 0, px(12))
-        })
-
-        val allReleasesHeader = makeSectionLabel(Strings.updateAllReleases(vi)).apply {
-            visibility = View.GONE
-        }
-        val allReleasesCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-
-        lateinit var runUpdateCheck: () -> Unit
-        lateinit var renderReleasesForActiveChannel: (List<AppUpdater.ReleaseInfo>) -> Unit
-
-        fun startDownload(rel: AppUpdater.ReleaseInfo) {
-            if (!dlInFlight.compareAndSet(false, true)) return
-            dlCancelled.set(false)
-            updPrimaryBtn.isEnabled = false
-            updPrimaryBtn.alpha = 0.6f
-            updCancelBtn.visibility = View.VISIBLE
-            updCancelBtn.setOnClickListener {
-                dlCancelled.set(true)
-                dlInFlight.set(false)
-                updCancelBtn.visibility = View.GONE
-                updProgressBar.visibility = View.GONE
-                updProgressTv.visibility = View.GONE
-                updPrimaryBtn.isEnabled = true
-                updPrimaryBtn.alpha = 1f
-            }
-            updProgressBar.visibility = View.VISIBLE
-            updProgressBar.setIndeterminate(false)
-            updProgressBar.setProgress(0)
-            updProgressTv.visibility = View.VISIBLE
-            updProgressTv.text = Strings.updateDownloading(vi, 0, "0.0", "?")
-
-            Thread {
-                try {
-                    AppUpdater.downloadApk(applicationContext, rel.apkUrl, dlCancelled) { dl, total ->
-                        mainHandler.post {
-                            if (dlCancelled.get() || isFinishing) return@post
-                            val pct = if (total > 0L) ((dl * 100L) / total).toInt().coerceIn(0, 100) else 0
-                            val dlMb = String.format(Locale.US, "%.1f", dl / (1024.0 * 1024.0))
-                            val totMb = if (total > 0L) String.format(Locale.US, "%.1f", total / (1024.0 * 1024.0)) else "?"
-                            updProgressBar.setIndeterminate(total <= 0L)
-                            updProgressBar.setProgress(pct)
-                            updProgressTv.text = Strings.updateDownloading(vi, pct, dlMb, totMb)
-                        }
-                    }
-                    mainHandler.post {
-                        dlInFlight.set(false)
-                        if (dlCancelled.get() || isFinishing) return@post
-                        updCancelBtn.visibility = View.GONE
-                        updProgressBar.visibility = View.GONE
-                        updProgressTv.visibility = View.GONE
-                        updPrimaryBtn.isEnabled = true
-                        updPrimaryBtn.alpha = 1f
-                        AppUpdater.installApk(this@SettingsActivity, vi)
-                    }
-                } catch (_: InterruptedException) {
-                    dlInFlight.set(false)
-                } catch (t: Throwable) {
-                    dlInFlight.set(false)
-                    mainHandler.post {
-                        if (dlCancelled.get() || isFinishing) return@post
-                        updCancelBtn.visibility = View.GONE
-                        updProgressBar.visibility = View.GONE
-                        updProgressTv.visibility = View.GONE
-                        updPrimaryBtn.isEnabled = true
-                        updPrimaryBtn.alpha = 1f
-                        updHeadlineTv.text = Strings.updateDownloadFailed(vi, t.message)
-                        updPrimaryBtn.text = Strings.retry(vi)
-                        updPrimaryBtn.setOnClickListener { startDownload(rel) }
-                    }
-                }
-            }.start()
-        }
-
-        renderReleasesForActiveChannel = { filtered ->
-            allReleasesCol.removeAllViews()
-            if (filtered.isEmpty()) {
-                navBarHandle?.setBadge?.invoke(1, false)
-                updateBanner.visibility = View.GONE
-                updHeroCard.background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
-                updIconFrame.background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
-                updHeroIcon.setImageDrawable(M3Ui.createIconDrawable(this, M3Ui.IconKind.INFO, pal.onSurfaceVariant, 24))
-                updHeadlineTv.setTextColor(pal.onSurface)
-                updSubTv.setTextColor(pal.onSurfaceVariant)
-                updHeadlineTv.text = if (activeChannel == Prefs.UPDATE_CHANNEL_RELEASE) {
-                    Strings.updateNoStableReleases(vi)
-                } else {
-                    Strings.updateNoReleases(vi)
-                }
-                updSubTv.text = Strings.updateInstalledVersion(vi, installedVer, installedCode)
-                updPrimaryBtn.text = Strings.updateCheckAgain(vi)
-                M3Ui.pillTextStyle(updPrimaryBtn, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
-                updPrimaryBtn.setOnClickListener { runUpdateCheck() }
-                allReleasesHeader.visibility = View.GONE
-                allReleasesCol.visibility = View.GONE
-            } else {
-                val newest = filtered.first()
-                val isNewer = AppUpdater.compareVersions(newest.tag, installedVer) > 0
-                navBarHandle?.setBadge?.invoke(1, isNewer)
-                if (isNewer) {
-                    bannerTextTv.text = Strings.updateAvailable(vi, newest.tag)
-                    updateBanner.visibility = View.VISIBLE
-                    updHeroCard.background = M3Ui.roundedBg(pal.primaryContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
-                    updIconFrame.background = M3Ui.roundedBg(pal.primary, px(M3Ui.Shape.FULL).toFloat())
-                    updHeroIcon.setImageDrawable(M3Ui.createIconDrawable(this, M3Ui.IconKind.UPDATE, pal.onPrimary, 24))
-                    updHeadlineTv.setTextColor(pal.onPrimaryContainer)
-                    updSubTv.setTextColor(M3Ui.withAlpha(pal.onPrimaryContainer, 0xCC))
-                    updHeadlineTv.text = Strings.updateAvailable(vi, newest.tag)
-                    updSubTv.text = "v$installedVer → ${newest.tag} · ${channelLabel(activeChannel)}"
-                    updPrimaryBtn.text = Strings.updateDownloadInstallFull(vi)
-                    M3Ui.pillTextStyle(updPrimaryBtn, pal.primary, pal.onPrimary, rippleColor = pal.ripple)
-                    updPrimaryBtn.setOnClickListener { startDownload(newest) }
-                } else {
-                    updateBanner.visibility = View.GONE
-                    updHeroCard.background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
-                    updIconFrame.background = M3Ui.roundedBg(pal.tertiaryContainer, px(M3Ui.Shape.FULL).toFloat())
-                    updHeroIcon.setImageDrawable(M3Ui.createIconDrawable(this, M3Ui.IconKind.CHECK_CIRCLE, pal.onTertiaryContainer, 24))
-                    updHeadlineTv.setTextColor(pal.onSurface)
-                    updSubTv.setTextColor(pal.onSurfaceVariant)
-                    updHeadlineTv.text = Strings.updateUpToDateHeadline(vi)
-                    updSubTv.text = Strings.updateUpToDateSub(vi, installedVer, channelLabel(activeChannel))
-                    updPrimaryBtn.text = Strings.updateCheckAgain(vi)
-                    M3Ui.pillTextStyle(updPrimaryBtn, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
-                    updPrimaryBtn.setOnClickListener { runUpdateCheck() }
-                }
-
-                // ALL releases + trailing "View all older releases on GitHub" row
-                val totalRows = filtered.size + 1
-                filtered.forEachIndexed { idx, rel ->
-                    val cmp = AppUpdater.compareVersions(rel.tag, installedVer)
-                    val isLatest = idx == 0
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        minimumHeight = px(62)
-                        background = M3Ui.segmentedItemBg(this@SettingsActivity, idx, totalRows, pal.surfaceContainer, pal.ripple)
-                        setPadding(px(16), px(12), px(14), px(12))
-                        M3Ui.applyExpressivePress(this)
-                        setOnClickListener {
-                            val openCl = Intent(this@SettingsActivity, ChangelogActivity::class.java).apply {
-                                putExtra(ChangelogActivity.EXTRA_TAG, rel.tag)
-                                putExtra(ChangelogActivity.EXTRA_DATE, rel.updated)
-                                putExtra(ChangelogActivity.EXTRA_NOTES_HTML, rel.notesHtml)
-                                putExtra(ChangelogActivity.EXTRA_APK_URL, rel.apkUrl)
-                                putExtra(ChangelogActivity.EXTRA_PAGE_URL, rel.pageUrl)
-                                putExtra(ChangelogActivity.EXTRA_IS_PRE, rel.isPreRelease)
-                                putExtra(ChangelogActivity.EXTRA_IS_LATEST, isLatest)
+            fun runUpdateCheck(targetChannel: String = activeChannel) {
+                if (isChecking) return
+                isChecking = true
+                checkError = null
+                dlError = null
+                Thread {
+                    try {
+                        val list = AppUpdater.fetchReleasesForChannel(targetChannel)
+                        runOnUiThread {
+                            if (targetChannel == Prefs.UPDATE_CHANNEL_BETA) {
+                                cachedAllReleases = list
                             }
-                            startActivity(openCl)
+                            if (targetChannel == activeChannel) {
+                                channelReleases = list
+                            }
+                            isChecking = false
+                        }
+                    } catch (t: Throwable) {
+                        runOnUiThread {
+                            checkError = t.message
+                            isChecking = false
                         }
                     }
-                    val iconCircle = FrameLayout(this).apply {
-                        background = M3Ui.roundedBg(
-                            if (isLatest) pal.primaryContainer else pal.surfaceContainerHigh,
-                            px(M3Ui.Shape.FULL).toFloat(),
+                }.start()
+            }
+
+            fun startDownload(rel: AppUpdater.ReleaseInfo) {
+                if (!dlInFlight.compareAndSet(false, true)) return
+                dlCancelled.set(false)
+                isDownloading = true
+                dlProgress = 0f
+                dlError = null
+                dlText = Strings.updateDownloading(vi, 0, "0.0", "?")
+                Thread {
+                    try {
+                        AppUpdater.downloadApk(applicationContext, rel.apkUrl, dlCancelled) { dl, total ->
+                            runOnUiThread {
+                                if (dlCancelled.get() || isFinishing) return@runOnUiThread
+                                val pct = if (total > 0L) ((dl * 100L) / total).toInt().coerceIn(0, 100) else 0
+                                val dlMb = String.format(Locale.US, "%.1f", dl / (1024.0 * 1024.0))
+                                val totMb = if (total > 0L) String.format(Locale.US, "%.1f", total / (1024.0 * 1024.0)) else "?"
+                                dlProgress = if (total > 0L) (dl.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
+                                dlText = Strings.updateDownloading(vi, pct, dlMb, totMb)
+                            }
+                        }
+                        runOnUiThread {
+                            dlInFlight.set(false)
+                            isDownloading = false
+                            if (dlCancelled.get() || isFinishing) return@runOnUiThread
+                            AppUpdater.installApk(this@SettingsActivity, vi)
+                        }
+                    } catch (_: InterruptedException) {
+                        dlInFlight.set(false)
+                        runOnUiThread { isDownloading = false }
+                    } catch (t: Throwable) {
+                        dlInFlight.set(false)
+                        runOnUiThread {
+                            isDownloading = false
+                            dlError = t.message
+                        }
+                    }
+                }.start()
+            }
+
+            LaunchedEffect(Unit) {
+                if (autoCheck) {
+                    runUpdateCheck(activeChannel)
+                }
+            }
+
+            BackHandler(enabled = currentTab != MainTab.TWEAKS) {
+                currentTab = MainTab.TWEAKS
+            }
+
+            GsfExpressiveTheme(themeMode) {
+                val cs = MaterialTheme.colorScheme
+                val useRail = LocalConfiguration.current.screenWidthDp >= 600
+                val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
+                if (showAntiRecallDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showAntiRecallDialog = false },
+                        icon = {
+                            Icon(
+                                Icons.Filled.Info,
+                                contentDescription = null,
+                                tint = cs.primary,
+                            )
+                        },
+                        title = { Text(Strings.antiRecallEnableDialogTitle(vi)) },
+                        text = { Text(Strings.antiRecallEnableDialogMessage(vi)) },
+                        confirmButton = {
+                            Button(
+                                onClick = { showAntiRecallDialog = false },
+                                shape = CircleShape,
+                            ) {
+                                Text(Strings.gotIt(vi))
+                            }
+                        },
+                    )
+                }
+
+                val tabs = listOf(MainTab.TWEAKS, MainTab.UPDATES, MainTab.ABOUT)
+                fun tabLabel(t: MainTab) = when (t) {
+                    MainTab.TWEAKS -> Strings.navTweaks(vi)
+                    MainTab.UPDATES -> Strings.navUpdates(vi)
+                    MainTab.ABOUT -> Strings.navAbout(vi)
+                }
+                fun tabTitle(t: MainTab) = when (t) {
+                    MainTab.TWEAKS -> Strings.APP_NAME
+                    MainTab.UPDATES -> Strings.navUpdates(vi)
+                    MainTab.ABOUT -> Strings.navAbout(vi)
+                }
+                fun tabIcon(t: MainTab, selected: Boolean): ImageVector = when (t) {
+                    MainTab.TWEAKS -> if (selected) Icons.Filled.Tune else Icons.Outlined.Tune
+                    MainTab.UPDATES -> if (selected) Icons.Filled.SystemUpdate else Icons.Outlined.SystemUpdate
+                    MainTab.ABOUT -> if (selected) Icons.Filled.Info else Icons.Outlined.Info
+                }
+
+                Row(Modifier.fillMaxSize()) {
+                    if (useRail) {
+                        NavigationRail(Modifier.fillMaxHeight()) {
+                            Spacer(Modifier.height(12.dp))
+                            tabs.forEach { tab ->
+                                val selected = currentTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { currentTab = tab },
+                                    icon = {
+                                        if (tab == MainTab.UPDATES && hasNewer) {
+                                            BadgedBox(badge = { Badge() }) {
+                                                Icon(tabIcon(tab, selected), tabLabel(tab))
+                                            }
+                                        } else {
+                                            Icon(tabIcon(tab, selected), tabLabel(tab))
+                                        }
+                                    },
+                                    label = { Text(tabLabel(tab), maxLines = 1) },
+                                )
+                            }
+                        }
+                    }
+
+                    Scaffold(
+                        modifier = Modifier
+                            .weight(1f)
+                            .nestedScroll(scrollBehavior.nestedScrollConnection),
+                        containerColor = cs.surface,
+                        topBar = {
+                            LargeTopAppBar(
+                                title = {
+                                    Text(
+                                        tabTitle(currentTab),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                },
+                                actions = {
+                                    if (currentTab == MainTab.UPDATES) {
+                                        IconButton(
+                                            onClick = { runUpdateCheck(activeChannel) },
+                                            enabled = !isChecking,
+                                        ) {
+                                            Icon(Icons.Filled.Refresh, Strings.updateCheckAgain(vi))
+                                        }
+                                    }
+                                },
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = cs.surface,
+                                    scrolledContainerColor = cs.surfaceContainer,
+                                ),
+                                scrollBehavior = scrollBehavior,
+                            )
+                        },
+                        bottomBar = {
+                            if (!useRail) {
+                                NavigationBar {
+                                    tabs.forEach { tab ->
+                                        val selected = currentTab == tab
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { currentTab = tab },
+                                            icon = {
+                                                if (tab == MainTab.UPDATES && hasNewer) {
+                                                    BadgedBox(badge = { Badge() }) {
+                                                        Icon(tabIcon(tab, selected), tabLabel(tab))
+                                                    }
+                                                } else {
+                                                    Icon(tabIcon(tab, selected), tabLabel(tab))
+                                                }
+                                            },
+                                            label = { Text(tabLabel(tab), maxLines = 1) },
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    ) { innerPadding ->
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding),
+                        ) {
+                            Crossfade(targetState = currentTab, label = "tab_fade") { tab ->
+                                when (tab) {
+                                    MainTab.TWEAKS -> TweaksTabContent(
+                                        vi = vi,
+                                        shared = shared,
+                                        installedVer = installedVer,
+                                        installedCode = installedCode,
+                                        appIcon = appIconBitmap,
+                                        updateTag = if (hasNewer) newestRelease?.tag else null,
+                                        onOpenUpdates = { currentTab = MainTab.UPDATES },
+                                        tweakStates = tweakStates,
+                                        onToggle = { key, on ->
+                                            tweakStates[key] = on
+                                            prefs.edit().putBoolean(key, on).commit()
+                                            syncPrefsToTargets(prefs)
+                                            if (key == Prefs.MESSENGER_ANTI_RECALL && on) {
+                                                showAntiRecallDialog = true
+                                            }
+                                        },
+                                    )
+
+                                    MainTab.UPDATES -> UpdatesTabContent(
+                                        vi = vi,
+                                        installedVer = installedVer,
+                                        installedCode = installedCode,
+                                        activeChannel = activeChannel,
+                                        autoCheck = autoCheck,
+                                        isChecking = isChecking,
+                                        checkError = checkError,
+                                        releases = channelReleases,
+                                        isDownloading = isDownloading,
+                                        dlProgress = dlProgress,
+                                        dlText = dlText,
+                                        dlError = dlError,
+                                        onChannelChange = { ch ->
+                                            activeChannel = ch
+                                            prefs.edit().putString(Prefs.UPDATE_CHANNEL, ch).commit()
+                                            syncPrefsToTargets(prefs)
+                                            val cached = cachedAllReleases
+                                            if (cached.isNotEmpty()) {
+                                                val filtered = if (ch == Prefs.UPDATE_CHANNEL_BETA) {
+                                                    cached
+                                                } else {
+                                                    cached.filter { !it.isPreRelease }
+                                                }
+                                                if (filtered.isNotEmpty()) {
+                                                    channelReleases = filtered
+                                                } else {
+                                                    runUpdateCheck(ch)
+                                                }
+                                            } else {
+                                                runUpdateCheck(ch)
+                                            }
+                                        },
+                                        onAutoCheckChange = { on ->
+                                            autoCheck = on
+                                            prefs.edit().putBoolean(Prefs.UPDATE_AUTO_CHECK, on).commit()
+                                            syncPrefsToTargets(prefs)
+                                        },
+                                        onCheckNow = { runUpdateCheck(activeChannel) },
+                                        onDownloadLatest = { rel -> startDownload(rel) },
+                                        onCancelDownload = { dlCancelled.set(true) },
+                                        onOpenChangelog = { rel, isLatest ->
+                                            startActivity(
+                                                Intent(this@SettingsActivity, ChangelogActivity::class.java).apply {
+                                                    putExtra(ChangelogActivity.EXTRA_TAG, rel.tag)
+                                                    putExtra(ChangelogActivity.EXTRA_DATE, rel.updated)
+                                                    putExtra(ChangelogActivity.EXTRA_NOTES_HTML, rel.notesHtml)
+                                                    putExtra(ChangelogActivity.EXTRA_APK_URL, rel.apkUrl)
+                                                    putExtra(ChangelogActivity.EXTRA_PAGE_URL, rel.pageUrl)
+                                                    putExtra(ChangelogActivity.EXTRA_IS_PRE, rel.isPreRelease)
+                                                    putExtra(ChangelogActivity.EXTRA_IS_LATEST, isLatest)
+                                                },
+                                            )
+                                        },
+                                        onOpenUrl = { url ->
+                                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                        },
+                                    )
+
+                                    MainTab.ABOUT -> AboutTabContent(
+                                        vi = vi,
+                                        shared = shared,
+                                        installedVer = installedVer,
+                                        installedCode = installedCode,
+                                        appIcon = appIconBitmap,
+                                        themeMode = themeMode,
+                                        langMode = langMode,
+                                        onThemeChange = { mode ->
+                                            themeMode = mode
+                                            prefs.edit().putString("theme_mode", mode).commit()
+                                            syncPrefsToTargets(prefs)
+                                        },
+                                        onLangChange = { mode ->
+                                            langMode = mode
+                                            prefs.edit().putString("language_mode", mode).commit()
+                                            syncPrefsToTargets(prefs)
+                                        },
+                                        onOpenUrl = { url ->
+                                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TweaksTabContent(
+    vi: Boolean,
+    shared: Boolean,
+    installedVer: String,
+    installedCode: Long,
+    appIcon: androidx.compose.ui.graphics.ImageBitmap?,
+    updateTag: String?,
+    onOpenUpdates: () -> Unit,
+    tweakStates: Map<String, Boolean>,
+    onToggle: (String, Boolean) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val groups = remember { Prefs.TWEAKS.groupBy { it.targetPkg } }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "hero") {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = cs.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (appIcon != null) {
+                        Image(
+                            bitmap = appIcon,
+                            contentDescription = Strings.APP_NAME,
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(16.dp)),
                         )
                     }
-                    iconCircle.addView(
-                        ImageView(this).apply {
-                            setImageDrawable(
-                                M3Ui.createIconDrawable(
-                                    this@SettingsActivity,
-                                    M3Ui.IconKind.RELEASE_TAG,
-                                    if (isLatest) pal.onPrimaryContainer else pal.onSurfaceVariant,
-                                    18,
-                                ),
-                            )
-                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                        },
-                        FrameLayout.LayoutParams(px(18), px(18), Gravity.CENTER),
-                    )
-                    row.addView(iconCircle, LinearLayout.LayoutParams(px(38), px(38)).apply { marginEnd = px(14) })
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "v$installedVer ($installedCode)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                        )
+                        StatusChip(
+                            text = if (shared) Strings.statusLsposedActive(vi) else Strings.statusLsposedInactive(vi),
+                            icon = if (shared) Icons.Filled.Verified else Icons.Filled.ErrorOutline,
+                            bg = if (shared) cs.tertiaryContainer else cs.errorContainer,
+                            fg = if (shared) cs.onTertiaryContainer else cs.onErrorContainer,
+                        )
+                    }
+                }
+            }
+        }
 
-                    val tc = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            marginEnd = px(8)
+        if (updateTag != null) {
+            item(key = "update_banner") {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = cs.primaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, null, tint = cs.onPrimaryContainer)
+                        Text(
+                            Strings.updateAvailable(vi, updateTag),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onPrimaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = onOpenUpdates,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(Strings.updateBannerAction(vi))
                         }
                     }
-                    val topLine = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
+                }
+            }
+        }
+
+        for ((pkg, tweaks) in groups) {
+            item(key = "app_$pkg") {
+                val appName = Prefs.TARGET_APPS[pkg] ?: pkg
+                val activeCount = tweaks.count { tweakStates[it.key] ?: Prefs.defaultValue(it.key) }
+                val icon = when (pkg) {
+                    Prefs.PKG_FACEBOOK -> Icons.Filled.Forum
+                    Prefs.PKG_MESSENGER -> Icons.Filled.Chat
+                    Prefs.PKG_INSTAGRAM -> Icons.Filled.PhotoCamera
+                    else -> Icons.Filled.Extension
+                }
+                SettingsCard(
+                    icon = icon,
+                    title = appName,
+                    trailingPill = "$activeCount/${tweaks.size}",
+                ) {
+                    tweaks.forEachIndexed { idx, t ->
+                        if (idx > 0) {
+                            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+                        }
+                        val checked = tweakStates[t.key] ?: Prefs.defaultValue(t.key)
+                        SwitchRow(
+                            title = Strings.tweakTitle(t.key, vi),
+                            sub = Strings.tweakSummary(t.key, vi),
+                            checked = checked,
+                            onChange = { onToggle(t.key, it) },
+                        )
                     }
-                    topLine.addView(TextView(this).apply {
-                        text = rel.tag
-                        textSize = 15.5f
-                        typeface = M3Ui.fontMedium
-                        setTextColor(pal.onSurface)
-                    })
-                    val pillText = when {
-                        cmp == 0 -> Strings.updateInstalledBadge(vi)
-                        isLatest -> Strings.updateLatestBadge(vi)
-                        rel.isPreRelease -> Strings.updatePreReleaseBadge(vi)
-                        else -> null
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdatesTabContent(
+    vi: Boolean,
+    installedVer: String,
+    installedCode: Long,
+    activeChannel: String,
+    autoCheck: Boolean,
+    isChecking: Boolean,
+    checkError: String?,
+    releases: List<AppUpdater.ReleaseInfo>,
+    isDownloading: Boolean,
+    dlProgress: Float,
+    dlText: String,
+    dlError: String?,
+    onChannelChange: (String) -> Unit,
+    onAutoCheckChange: (Boolean) -> Unit,
+    onCheckNow: () -> Unit,
+    onDownloadLatest: (AppUpdater.ReleaseInfo) -> Unit,
+    onCancelDownload: () -> Unit,
+    onOpenChangelog: (AppUpdater.ReleaseInfo, Boolean) -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val newest = releases.firstOrNull()
+    val isNewer = newest != null && AppUpdater.compareVersions(newest.tag, installedVer) > 0
+    val channelLabel = if (activeChannel == Prefs.UPDATE_CHANNEL_BETA) {
+        Strings.updateChannelBeta(vi)
+    } else {
+        Strings.updateChannelRelease(vi)
+    }
+
+    PullToRefreshBox(
+        isRefreshing = isChecking,
+        onRefresh = onCheckNow,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item(key = "update_hero") {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = if (isNewer) cs.primaryContainer else cs.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            when {
+                                isChecking -> LoadingIndicator(modifier = Modifier.size(48.dp))
+                                isNewer -> Surface(
+                                    shape = CircleShape,
+                                    color = cs.primary,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.SystemUpdate, null, tint = cs.onPrimary)
+                                    }
+                                }
+                                checkError != null -> Surface(
+                                    shape = CircleShape,
+                                    color = cs.errorContainer,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.ErrorOutline, null, tint = cs.onErrorContainer)
+                                    }
+                                }
+                                else -> Surface(
+                                    shape = CircleShape,
+                                    color = cs.secondaryContainer,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.CheckCircle, null, tint = cs.onSecondaryContainer)
+                                    }
+                                }
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        isChecking -> Strings.updateChecking(vi)
+                                        checkError != null -> Strings.updateDownloadFailed(vi, checkError)
+                                        isNewer -> Strings.updateAvailable(vi, newest!!.tag)
+                                        else -> Strings.updateUpToDateHeadline(vi)
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isNewer) cs.onPrimaryContainer else cs.onSurface,
+                                )
+                                Text(
+                                    text = when {
+                                        isNewer -> "v$installedVer → ${newest!!.tag} · $channelLabel"
+                                        else -> Strings.updateUpToDateSub(vi, installedVer, channelLabel) + " ($installedCode)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isNewer) {
+                                        cs.onPrimaryContainer.copy(alpha = 0.85f)
+                                    } else {
+                                        cs.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
+
+                        if (isDownloading) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (dlProgress >= 0f) {
+                                    LinearWavyProgressIndicator(
+                                        progress = { dlProgress },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                Text(
+                                    dlText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isNewer) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        if (dlError != null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.errorContainer,
+                            ) {
+                                Text(
+                                    Strings.updateDownloadFailed(vi, dlError),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onErrorContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (isNewer && newest != null) {
+                                Button(
+                                    onClick = { onDownloadLatest(newest) },
+                                    enabled = !isDownloading,
+                                    shape = CircleShape,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(Strings.updateDownloadInstallFull(vi))
+                                }
+                                if (isDownloading) {
+                                    OutlinedButton(onClick = onCancelDownload, shape = CircleShape) {
+                                        Text(Strings.cancel(vi))
+                                    }
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = onCheckNow,
+                                    enabled = !isChecking,
+                                    shape = CircleShape,
+                                ) {
+                                    Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(Strings.updateCheckAgain(vi))
+                                }
+                            }
+                        }
                     }
-                    if (pillText != null) {
-                        topLine.addView(TextView(this).apply {
-                            text = pillText
-                            textSize = 10.5f
-                            typeface = M3Ui.fontBold
-                            setTextColor(if (cmp == 0) pal.onTertiaryContainer else pal.onSecondaryContainer)
-                            setPadding(px(8), px(2), px(8), px(2))
-                            background = M3Ui.roundedBg(
-                                if (cmp == 0) pal.tertiaryContainer else pal.secondaryContainer,
-                                px(M3Ui.Shape.FULL).toFloat(),
+                }
+            }
+
+            item(key = "update_prefs") {
+                SettingsCard(Icons.Filled.Autorenew, Strings.updatePrefsSection(vi)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            Strings.updateChannelTitle(vi),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            Strings.updateChannelSummary(vi),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                        val channels = listOf(
+                            Prefs.UPDATE_CHANNEL_RELEASE to Strings.updateChannelRelease(vi),
+                            Prefs.UPDATE_CHANNEL_BETA to Strings.updateChannelBeta(vi),
+                        )
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            channels.forEachIndexed { idx, (ch, label) ->
+                                SegmentedButton(
+                                    selected = activeChannel == ch,
+                                    onClick = { onChannelChange(ch) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, channels.size),
+                                ) {
+                                    Text(label, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+                    SwitchRow(
+                        leadingIcon = Icons.Filled.RocketLaunch,
+                        title = Strings.updateAutoCheckTitle(vi),
+                        sub = Strings.updateAutoCheckSummary(vi),
+                        checked = autoCheck,
+                        onChange = onAutoCheckChange,
+                    )
+                }
+            }
+
+            item(key = "all_releases") {
+                SettingsCard(Icons.Filled.NewReleases, Strings.updateAllReleases(vi)) {
+                    if (releases.isEmpty()) {
+                        Text(
+                            if (activeChannel == Prefs.UPDATE_CHANNEL_RELEASE) {
+                                Strings.updateNoStableReleases(vi)
+                            } else {
+                                Strings.updateNoReleases(vi)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    } else {
+                        releases.forEachIndexed { idx, rel ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+                            }
+                            val cmp = AppUpdater.compareVersions(rel.tag, installedVer)
+                            val isLatest = idx == 0
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenChangelog(rel, isLatest) }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            rel.tag,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            color = cs.onSurface,
+                                        )
+                                        val pillLabel = when {
+                                            cmp == 0 -> Strings.updateInstalledBadge(vi)
+                                            isLatest -> Strings.updateLatestBadge(vi)
+                                            rel.isPreRelease -> Strings.updatePreReleaseBadge(vi)
+                                            else -> null
+                                        }
+                                        if (pillLabel != null) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (cmp == 0) cs.tertiaryContainer else cs.secondaryContainer,
+                                            ) {
+                                                Text(
+                                                    pillLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (cmp == 0) cs.onTertiaryContainer else cs.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (rel.updated.isNotEmpty()) {
+                                        Text(
+                                            rel.updated,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onOpenUrl(AppUpdater.RELEASES_URL) }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                Strings.updateViewOlderGithub(vi),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.primary,
+                                modifier = Modifier.weight(1f),
                             )
-                        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                            marginStart = px(8)
-                        })
-                    }
-                    tc.addView(topLine)
-                    if (rel.updated.isNotEmpty()) {
-                        tc.addView(TextView(this).apply {
-                            text = rel.updated
-                            textSize = 12.5f
-                            setTextColor(pal.onSurfaceVariant)
-                            setPadding(0, px(2), 0, 0)
-                        })
-                    }
-                    row.addView(tc)
-                    row.addView(ImageView(this).apply {
-                        setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.CHEVRON_RIGHT, pal.onSurfaceVariant, 18))
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams(px(18), px(18)))
-                    allReleasesCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = px(2)
-                    })
-                }
-
-                // Trailing row: view all older releases on GitHub
-                val olderRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    minimumHeight = px(56)
-                    background = M3Ui.segmentedItemBg(this@SettingsActivity, filtered.size, totalRows, pal.surfaceContainer, pal.ripple)
-                    setPadding(px(18), px(12), px(16), px(12))
-                    M3Ui.applyExpressivePress(this)
-                    setOnClickListener {
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.RELEASES_URL))) }
+                            Icon(
+                                Icons.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
-                olderRow.addView(TextView(this).apply {
-                    text = Strings.updateViewOlderGithub(vi)
-                    textSize = 14f
-                    typeface = M3Ui.fontMedium
-                    setTextColor(pal.primary)
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                olderRow.addView(ImageView(this).apply {
-                    setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.OPEN_EXTERNAL, pal.primary, 18))
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(px(18), px(18)))
-                allReleasesCol.addView(olderRow)
+            }
+        }
+    }
+}
 
-                allReleasesHeader.visibility = View.VISIBLE
-                allReleasesCol.visibility = View.VISIBLE
+@Composable
+private fun AboutTabContent(
+    vi: Boolean,
+    shared: Boolean,
+    installedVer: String,
+    installedCode: Long,
+    appIcon: androidx.compose.ui.graphics.ImageBitmap?,
+    themeMode: String,
+    langMode: String,
+    onThemeChange: (String) -> Unit,
+    onLangChange: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "about_hero") {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = cs.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (appIcon != null) {
+                        Image(
+                            bitmap = appIcon,
+                            contentDescription = Strings.APP_NAME,
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(RoundedCornerShape(22.dp)),
+                        )
+                    }
+                    Text(
+                        Strings.APP_NAME,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(shape = CircleShape, color = cs.secondaryContainer) {
+                            Text(
+                                "v$installedVer ($installedCode)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (shared) cs.tertiaryContainer else cs.errorContainer,
+                        ) {
+                            Text(
+                                if (shared) "LSPosed" else "Inactive",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (shared) cs.onTertiaryContainer else cs.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        Strings.aboutTagline(vi),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
 
-        runUpdateCheck = {
-            updProgressBar.visibility = View.VISIBLE
-            updProgressBar.setIndeterminate(true)
-            updHeadlineTv.text = Strings.updateChecking(vi)
-            updPrimaryBtn.isEnabled = false
-            updPrimaryBtn.alpha = 0.6f
-            val ch = activeChannel
-            Thread {
-                try {
-                    val filtered = AppUpdater.fetchReleasesForChannel(ch)
-                    if (ch == Prefs.UPDATE_CHANNEL_BETA) cachedAllReleases = filtered
-                    mainHandler.post {
-                        if (isFinishing) return@post
-                        updProgressBar.visibility = View.GONE
-                        updPrimaryBtn.isEnabled = true
-                        updPrimaryBtn.alpha = 1f
-                        if (ch == activeChannel) renderReleasesForActiveChannel(filtered)
-                    }
-                } catch (t: Throwable) {
-                    mainHandler.post {
-                        if (isFinishing) return@post
-                        updProgressBar.visibility = View.GONE
-                        updPrimaryBtn.isEnabled = true
-                        updPrimaryBtn.alpha = 1f
-                        updHeadlineTv.text = Strings.updateDownloadFailed(vi, t.message)
-                        updPrimaryBtn.text = Strings.retry(vi)
-                        M3Ui.pillTextStyle(updPrimaryBtn, pal.surfaceContainerHighest, pal.onSurface, rippleColor = pal.ripple)
-                        updPrimaryBtn.setOnClickListener { runUpdateCheck() }
+        item(key = "appearance") {
+            SettingsCard(Icons.Filled.Palette, Strings.aboutAppearance(vi)) {
+                Text(
+                    Strings.themeLabel(vi),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.onSurfaceVariant,
+                )
+                val themes = listOf(
+                    "system" to Strings.system(vi),
+                    "light" to Strings.themeLight(vi),
+                    "dark" to Strings.themeDark(vi),
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    themes.forEachIndexed { idx, (mode, label) ->
+                        SegmentedButton(
+                            selected = themeMode == mode,
+                            onClick = { onThemeChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(idx, themes.size),
+                        ) { Text(label, maxLines = 1) }
                     }
                 }
-            }.start()
-        }
-        updPrimaryBtn.setOnClickListener { runUpdateCheck() }
-
-        val channelOptions = listOf(Strings.updateChannelRelease(vi), Strings.updateChannelBeta(vi))
-        val channelIdx = if (activeChannel == Prefs.UPDATE_CHANNEL_BETA) 1 else 0
-        channelRow.addView(M3Ui.createSegmentedButtons(this, pal, channelOptions, channelIdx) { which ->
-            activeChannel = if (which == 1) Prefs.UPDATE_CHANNEL_BETA else Prefs.UPDATE_CHANNEL_RELEASE
-            prefs.edit().putString(Prefs.UPDATE_CHANNEL, activeChannel).commit()
-            syncPrefsToTargets(prefs)
-            val cached = cachedAllReleases
-            if (cached.isNotEmpty()) {
-                val filtered = if (activeChannel == Prefs.UPDATE_CHANNEL_BETA) cached else cached.filter { !it.isPreRelease }
-                if (filtered.isNotEmpty()) renderReleasesForActiveChannel(filtered) else runUpdateCheck()
-            } else {
-                runUpdateCheck()
-            }
-        })
-        updPrefsCol.addView(channelRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(2)
-        })
-
-        val autoCheckRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = px(64)
-            background = M3Ui.segmentedItemBg(this@SettingsActivity, 1, 2, pal.surfaceContainer, pal.ripple)
-            setPadding(px(20), px(15), px(16), px(15))
-        }
-        val autoCheckTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = px(14)
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.Language, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Text(
+                        Strings.languageLabel(vi),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                val langs = listOf(
+                    "system" to Strings.system(vi),
+                    "en" to Strings.LANG_ENGLISH,
+                    "vi" to Strings.LANG_VIETNAMESE,
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    langs.forEachIndexed { idx, (mode, label) ->
+                        SegmentedButton(
+                            selected = langMode == mode,
+                            onClick = { onLangChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(idx, langs.size),
+                        ) { Text(label, maxLines = 1) }
+                    }
+                }
             }
         }
-        autoCheckTexts.addView(TextView(this).apply {
-            text = Strings.updateAutoCheckTitle(vi)
-            textSize = 15.5f
-            typeface = M3Ui.fontMedium
-            setTextColor(pal.onSurface)
-        })
-        autoCheckTexts.addView(TextView(this).apply {
-            text = Strings.updateAutoCheckSummary(vi)
-            textSize = 13f
-            setTextColor(pal.onSurfaceVariant)
-            setLineSpacing(px(2).toFloat(), 1f)
-            setPadding(0, px(3), 0, 0)
-        })
-        val autoSw = M3Ui.createExpressiveSwitch(
-            ctx = this,
-            pal = pal,
-            initialChecked = prefs.getBoolean(Prefs.UPDATE_AUTO_CHECK, true),
-        ) { on ->
-            prefs.edit().putBoolean(Prefs.UPDATE_AUTO_CHECK, on).commit()
-            syncPrefsToTargets(prefs)
-        }
-        autoCheckRow.setOnClickListener { autoSw.performClick() }
-        autoCheckRow.addView(autoCheckTexts)
-        autoCheckRow.addView(autoSw)
-        updPrefsCol.addView(autoCheckRow)
 
-        updatesCol.addView(updPrefsCol)
-        updatesCol.addView(allReleasesHeader)
-        updatesCol.addView(allReleasesCol)
-        val updatesScroll = wrapTabContent(updatesCol)
+        item(key = "links") {
+            SettingsCard(Icons.Filled.MenuBook, Strings.aboutLinksSection(vi)) {
+                val links = listOf(
+                    Triple(Strings.aboutGithubRepo(vi), Strings.aboutGithubRepoSub(vi), AppUpdater.REPO_URL),
+                    Triple(Strings.aboutReadme(vi), Strings.aboutReadmeSub(vi), AppUpdater.README_URL),
+                    Triple(Strings.aboutTutorial(vi), Strings.aboutTutorialSub(vi), AppUpdater.TUTORIAL_URL),
+                    Triple(Strings.aboutReleases(vi), Strings.aboutReleasesSub(vi), AppUpdater.RELEASES_URL),
+                )
+                links.forEachIndexed { idx, (title, sub, url) ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onOpenUrl(url) }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                sub,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            Icons.Filled.OpenInNew,
+                            contentDescription = null,
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
 
-        // =====================================================================
-        // TAB 3: ABOUT (Properly Centered Hero + Tonal M3 Expressive Lists)
-        // =====================================================================
-        val aboutCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.surface)
-            setPadding(px(16), px(16), px(16), px(28))
+        item(key = "credits") {
+            SettingsCard(Icons.Filled.Shield, Strings.aboutCreditsSection(vi)) {
+                Text(
+                    Strings.aboutCreditsBody(vi),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
         }
-        aboutCol.addView(makeLargeTopBar(Strings.navAbout(vi)))
+    }
+}
 
-        val brandCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
-            setPadding(px(24), px(28), px(24), px(24))
+@Composable
+private fun SettingsCard(
+    icon: ImageVector,
+    title: String,
+    trailingPill: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = cs.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.primaryContainer,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            icon,
+                            null,
+                            tint = cs.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (trailingPill != null) {
+                    Surface(shape = CircleShape, color = cs.surfaceContainerHigh) {
+                        Text(
+                            trailingPill,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+            content()
         }
-        val appIconIv = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            runCatching { setImageDrawable(packageManager.getApplicationIcon(packageName)) }
-            M3Ui.clipRounded(this, px(22).toFloat())
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    sub: String,
+    checked: Boolean,
+    leadingIcon: ImageVector? = null,
+    onChange: (Boolean) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (leadingIcon != null) {
+            Icon(leadingIcon, null, tint = cs.onSurfaceVariant)
         }
-        brandCard.addView(
-            appIconIv,
-            LinearLayout.LayoutParams(px(72), px(72)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = px(14)
-            },
-        )
-        brandCard.addView(
-            TextView(this).apply {
-                text = Strings.APP_NAME
-                textSize = 22f
-                typeface = M3Ui.fontBold
-                setTextColor(pal.onSurface)
-                gravity = Gravity.CENTER
-                letterSpacing = -0.015f
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            },
-        )
-        val badgeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
-        badgeRow.addView(TextView(this).apply {
-            text = "v$installedVer ($installedCode)"
-            textSize = 12f
-            typeface = M3Ui.fontBold
-            setTextColor(pal.onSecondaryContainer)
-            setPadding(px(12), px(4), px(12), px(4))
-            background = M3Ui.roundedBg(pal.secondaryContainer, px(M3Ui.Shape.FULL).toFloat())
-        })
-        badgeRow.addView(TextView(this).apply {
-            text = if (shared) "● LSPosed" else "● Inactive"
-            textSize = 12f
-            typeface = M3Ui.fontBold
-            setTextColor(if (shared) pal.onTertiaryContainer else pal.onErrorContainer)
-            setPadding(px(12), px(4), px(12), px(4))
-            background = M3Ui.roundedBg(
-                if (shared) pal.tertiaryContainer else pal.errorContainer,
-                px(M3Ui.Shape.FULL).toFloat(),
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun StatusChip(text: String, icon: ImageVector, bg: Color, fg: Color) {
+    Surface(shape = CircleShape, color = bg) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(icon, null, tint = fg, modifier = Modifier.size(14.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginStart = px(8)
-        })
-        brandCard.addView(
-            badgeRow,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = px(10)
-            },
-        )
-        brandCard.addView(
-            TextView(this).apply {
-                text = Strings.aboutTagline(vi)
-                textSize = 13.5f
-                setTextColor(pal.onSurfaceVariant)
-                gravity = Gravity.CENTER
-                setLineSpacing(px(3).toFloat(), 1f)
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = px(12)
-            },
-        )
-        aboutCol.addView(brandCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = px(4)
-        })
-
-        // Appearance
-        aboutCol.addView(makeSectionLabel(Strings.aboutAppearance(vi)))
-        val appearanceCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val themeModes = listOf("system", "light", "dark")
-        val themeLabels = listOf(Strings.system(vi), Strings.themeLight(vi), Strings.themeDark(vi))
-        val themeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = M3Ui.segmentedItemBg(this@SettingsActivity, 0, 2, pal.surfaceContainer)
-            setPadding(px(20), px(15), px(20), px(18))
-        }
-        val themeHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, px(12))
-        }
-        themeHeader.addView(ImageView(this).apply {
-            setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.PALETTE, pal.primary, 20))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(px(20), px(20)).apply { marginEnd = px(10) })
-        themeHeader.addView(TextView(this).apply {
-            text = Strings.themeLabel(vi)
-            textSize = 15.5f
-            typeface = M3Ui.fontMedium
-            setTextColor(pal.onSurface)
-        })
-        themeRow.addView(themeHeader)
-        themeRow.addView(M3Ui.createSegmentedButtons(this, pal, themeLabels, themeModes.indexOf(themeMode).coerceAtLeast(0)) { which ->
-            prefs.edit().putString("theme_mode", themeModes[which]).commit()
-            syncPrefsToTargets(prefs)
-            intent.putExtra(EXTRA_OPEN_TAB, indexToTabId(currentTabIndex))
-            recreate()
-        })
-        appearanceCol.addView(themeRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = px(2)
-        })
-
-        val langModes = listOf("system", "en", "vi")
-        val langLabels = listOf(Strings.system(vi), Strings.LANG_ENGLISH, Strings.LANG_VIETNAMESE)
-        val langRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = M3Ui.segmentedItemBg(this@SettingsActivity, 1, 2, pal.surfaceContainer)
-            setPadding(px(20), px(15), px(20), px(18))
-        }
-        val langHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, px(12))
-        }
-        langHeader.addView(ImageView(this).apply {
-            setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.LANGUAGE, pal.primary, 20))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(px(20), px(20)).apply { marginEnd = px(10) })
-        langHeader.addView(TextView(this).apply {
-            text = Strings.languageLabel(vi)
-            textSize = 15.5f
-            typeface = M3Ui.fontMedium
-            setTextColor(pal.onSurface)
-        })
-        langRow.addView(langHeader)
-        langRow.addView(M3Ui.createSegmentedButtons(this, pal, langLabels, langModes.indexOf(langMode).coerceAtLeast(0)) { which ->
-            prefs.edit().putString("language_mode", langModes[which]).commit()
-            syncPrefsToTargets(prefs)
-            intent.putExtra(EXTRA_OPEN_TAB, indexToTabId(currentTabIndex))
-            recreate()
-        })
-        appearanceCol.addView(langRow)
-        aboutCol.addView(appearanceCol)
-
-        // Project & Documentation links
-        aboutCol.addView(makeSectionLabel(Strings.aboutLinksSection(vi)))
-        val links = listOf(
-            Triple(M3Ui.IconKind.CODE, Strings.aboutGithubRepo(vi) to Strings.aboutGithubRepoSub(vi), AppUpdater.REPO_URL),
-            Triple(M3Ui.IconKind.BOOK, Strings.aboutReadme(vi) to Strings.aboutReadmeSub(vi), AppUpdater.README_URL),
-            Triple(M3Ui.IconKind.INFO, Strings.aboutTutorial(vi) to Strings.aboutTutorialSub(vi), AppUpdater.TUTORIAL_URL),
-            Triple(M3Ui.IconKind.RELEASE_TAG, Strings.aboutReleases(vi) to Strings.aboutReleasesSub(vi), AppUpdater.RELEASES_URL),
-        )
-        val linksCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        links.forEachIndexed { idx, (iconKind, labels, url) ->
-            val (tStr, sStr) = labels
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = px(64)
-                background = M3Ui.segmentedItemBg(this@SettingsActivity, idx, links.size, pal.surfaceContainer, pal.ripple)
-                setPadding(px(16), px(12), px(16), px(12))
-                M3Ui.applyExpressivePress(this)
-                setOnClickListener {
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                }
-            }
-            val iconCircle = FrameLayout(this).apply {
-                background = M3Ui.roundedBg(pal.surfaceContainerHigh, px(M3Ui.Shape.FULL).toFloat())
-            }
-            iconCircle.addView(
-                ImageView(this).apply {
-                    setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, iconKind, pal.primary, 18))
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                },
-                FrameLayout.LayoutParams(px(18), px(18), Gravity.CENTER),
-            )
-            row.addView(iconCircle, LinearLayout.LayoutParams(px(38), px(38)).apply { marginEnd = px(14) })
-            val tc = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = px(10)
-                }
-            }
-            tc.addView(TextView(this).apply {
-                text = tStr
-                textSize = 15.5f
-                typeface = M3Ui.fontMedium
-                setTextColor(pal.onSurface)
-            })
-            tc.addView(TextView(this).apply {
-                text = sStr
-                textSize = 12.5f
-                setTextColor(pal.onSurfaceVariant)
-                setPadding(0, px(2), 0, 0)
-            })
-            row.addView(tc)
-            row.addView(ImageView(this).apply {
-                setImageDrawable(M3Ui.createIconDrawable(this@SettingsActivity, M3Ui.IconKind.OPEN_EXTERNAL, pal.onSurfaceVariant, 18))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(px(18), px(18)))
-            linksCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                if (idx < links.lastIndex) bottomMargin = px(2)
-            })
-        }
-        aboutCol.addView(linksCol)
-
-        // Architecture & Credits
-        aboutCol.addView(makeSectionLabel(Strings.aboutCreditsSection(vi)))
-        aboutCol.addView(TextView(this).apply {
-            text = Strings.aboutCreditsBody(vi)
-            textSize = 13.5f
-            setTextColor(pal.onSurfaceVariant)
-            setLineSpacing(px(3).toFloat(), 1f)
-            setPadding(px(20), px(18), px(20), px(18))
-            background = M3Ui.roundedBg(pal.surfaceContainer, px(M3Ui.Shape.EXTRA_LARGE).toFloat())
-        })
-        val aboutScroll = wrapTabContent(aboutCol)
-
-        // =====================================================================
-        // ROOT SHELL + BORDERLESS TONAL M3 EXPRESSIVE NAVIGATION BAR
-        // =====================================================================
-        tabViews = listOf(tweaksScroll, updatesScroll, aboutScroll)
-        val contentHost = FrameLayout(this).apply {
-            setBackgroundColor(pal.surface)
-            tabViews.forEach { v ->
-                addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            }
-        }
-        val navHandle = M3Ui.createNavigationBar(
-            ctx = this,
-            pal = pal,
-            tabs = listOf(
-                M3Ui.NavTab(TAB_TWEAKS, Strings.navTweaks(vi), M3Ui.IconKind.TUNE),
-                M3Ui.NavTab(TAB_UPDATES, Strings.navUpdates(vi), M3Ui.IconKind.UPDATE),
-                M3Ui.NavTab(TAB_ABOUT, Strings.navAbout(vi), M3Ui.IconKind.INFO),
-            ),
-            initialIndex = currentTabIndex,
-        ) { idx ->
-            selectTab(idx)
-        }
-        navBarHandle = navHandle
-
-        val rootShell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.surface)
-            addView(contentHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            addView(navHandle.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        rootShell.setOnApplyWindowInsetsListener { _, insets ->
-            val (topInset, botInset) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val sb = insets.getInsets(WindowInsets.Type.systemBars())
-                sb.top to sb.bottom
-            } else {
-                @Suppress("DEPRECATION")
-                insets.systemWindowInsetTop to insets.systemWindowInsetBottom
-            }
-            tweaksCol.setPadding(px(16), px(12) + topInset, px(16), px(28))
-            updatesCol.setPadding(px(16), px(12) + topInset, px(16), px(28))
-            aboutCol.setPadding(px(16), px(12) + topInset, px(16), px(28))
-            navHandle.view.setPadding(0, 0, 0, botInset)
-            insets
-        }
-        setContentView(rootShell)
-        selectTab(currentTabIndex)
-        M3Ui.applySystemBars(window, pal.surface, dark)
-
-        // Auto-check updates on Settings startup if enabled (default true)
-        if (prefs.getBoolean(Prefs.UPDATE_AUTO_CHECK, true)) {
-            runUpdateCheck()
         }
     }
 }

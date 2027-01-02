@@ -94,6 +94,9 @@ object Prefs {
         key != MESSENGER_INSTANTS_VIDEO_UPLOAD &&
             key != MESSENGER_ANTI_RECALL &&
             key != MESSENGER_ANTI_RECALL_BORDER
+
+    fun defaultUpdateChannel(installedVer: String?): String =
+        if (!installedVer.isNullOrBlank() && installedVer.contains("-")) UPDATE_CHANNEL_BETA else UPDATE_CHANNEL_RELEASE
 }
 
 /**

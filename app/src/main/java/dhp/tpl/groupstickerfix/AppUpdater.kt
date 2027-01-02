@@ -164,7 +164,8 @@ object AppUpdater {
             Thread({
                 runCatching {
                     val installedVer = installedModuleVersion(appCtx, modulePath) ?: return@runCatching
-                    val channel = HookPrefs.string(Prefs.UPDATE_CHANNEL, Prefs.UPDATE_CHANNEL_RELEASE, appCtx)
+                    val defaultChannel = Prefs.defaultUpdateChannel(installedVer)
+                    val channel = HookPrefs.string(Prefs.UPDATE_CHANNEL, defaultChannel, appCtx)
                     val metaFile = File(appCtx.cacheDir, AUTO_CHECK_META_FILE)
                     val now = System.currentTimeMillis()
                     val meta = runCatching {
