@@ -914,7 +914,7 @@ private fun AntiRecallSeedPanel(
         if (seedStatusJson.isNullOrBlank()) null
         else runCatching {
             val obj = org.json.JSONObject(seedStatusJson).optJSONObject("seeds") ?: return@runCatching null
-            buildMap {
+            buildMap<String, Boolean> {
                 val keys = obj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
