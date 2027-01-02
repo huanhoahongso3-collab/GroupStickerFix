@@ -440,8 +440,8 @@ object Strings {
         )
         Prefs.MESSENGER_ANTI_RECALL_SKIP_OWN -> pick(
             vi,
-            "(OFF by default) Do not store or display recalled/edited history for messages sent by you (requires Keep recalled messages)",
-            "(Mặc định tắt) Không lưu hoặc hiển thị tin nhắn thu hồi / lịch sử chỉnh sửa cho tin nhắn do chính bạn gửi (cần bật Giữ tin nhắn đã thu hồi)",
+            "Do not store or display recalled/edited history for messages sent by you (requires Keep recalled messages)",
+            "Không lưu hoặc hiển thị tin nhắn thu hồi / lịch sử chỉnh sửa cho tin nhắn do chính bạn gửi (cần bật Giữ tin nhắn đã thu hồi)",
         )
         Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> pick(
             vi,
@@ -802,6 +802,21 @@ object Strings {
 
     fun recalledPrefix(vi: Boolean) = pick(vi, "[Recalled] ", "[Đã thu hồi] ")
     fun editHistoryHeader(vi: Boolean) = pick(vi, "[Original]", "[Chưa chỉnh sửa]")
+
+    fun configBackupTitle(vi: Boolean) = pick(vi, "Configuration", "Cấu hình")
+    fun configBackupSubtitle(vi: Boolean) = pick(
+        vi,
+        "Export or restore your tweak toggles, theme, language, and update preferences as JSON.",
+        "Xuất hoặc khôi phục các tùy chọn tinh chỉnh, giao diện, ngôn ngữ và cập nhật dưới dạng JSON.",
+    )
+    fun configExportBtn(vi: Boolean) = pick(vi, "Backup config", "Sao lưu cấu hình")
+    fun configImportBtn(vi: Boolean) = pick(vi, "Restore config", "Khôi phục cấu hình")
+    fun configExportSuccess(vi: Boolean) = pick(vi, "Configuration backed up", "Đã sao lưu cấu hình")
+    fun configImportSuccess(vi: Boolean) = pick(vi, "Configuration restored", "Đã khôi phục cấu hình")
+    fun configBackupError(vi: Boolean, err: String?) =
+        pick(vi, "Backup failed: ${err ?: "unknown"}", "Sao lưu thất bại: ${err ?: "không rõ"}")
+    fun configRestoreError(vi: Boolean, err: String?) =
+        pick(vi, "Restore failed: ${err ?: "invalid file"}", "Khôi phục thất bại: ${err ?: "tệp không hợp lệ"}")
     fun antiRecallTitle(vi: Boolean) = pick(vi, "Anti-Recall", "Chống thu hồi")
     fun antiRecallEnableDialogTitle(vi: Boolean) = pick(
         vi,

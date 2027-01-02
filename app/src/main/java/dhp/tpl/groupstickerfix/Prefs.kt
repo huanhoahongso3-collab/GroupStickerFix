@@ -103,8 +103,18 @@ object Prefs {
         key != MESSENGER_INSTANTS_VIDEO_UPLOAD &&
             key != MESSENGER_ANTI_RECALL &&
             key != MESSENGER_ANTI_RECALL_BORDER &&
-            key != MESSENGER_ANTI_RECALL_NOTIFY &&
-            key != MESSENGER_ANTI_RECALL_SKIP_OWN
+            key != MESSENGER_ANTI_RECALL_NOTIFY
+
+    fun requiredParent(key: String): String? = when (key) {
+        MESSENGER_ANTI_RECALL_BORDER,
+        MESSENGER_ANTI_RECALL_BG_PUMP,
+        MESSENGER_ANTI_RECALL_NOTIFY,
+        MESSENGER_ANTI_RECALL_EDITS,
+        MESSENGER_ANTI_RECALL_SKIP_OWN -> MESSENGER_ANTI_RECALL
+        MESSENGER_INSTANTS_VIDEO_UPLOAD -> MESSENGER_INSTANTS_UPLOAD
+        ZALO_PICKER_ORIGINAL -> ZALO_NATIVE_PICKER
+        else -> null
+    }
 
     fun defaultUpdateChannel(installedVer: String?): String =
         if (!installedVer.isNullOrBlank() && installedVer.contains("-")) UPDATE_CHANNEL_BETA else UPDATE_CHANNEL_RELEASE

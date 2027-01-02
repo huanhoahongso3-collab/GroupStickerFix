@@ -3,9 +3,11 @@
 package dhp.tpl.groupstickerfix
 
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -13,9 +15,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,17 +83,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -99,11 +111,114 @@ class SettingsActivity : ComponentActivity() {
         const val TAB_TWEAKS = "tweaks"
         const val TAB_UPDATES = "updates"
         const val TAB_ABOUT = "about"
+        private const val KEY_ALT_ICON = "alt_icon_active"
+        private const val KEY_ALT_ICON_VER = "alt_icon_ver_code"
     }
 
     private var requestedTab by mutableStateOf<MainTab?>(null)
+    private var configReloadTick by mutableStateOf(0)
     private val dlCancelled = AtomicBoolean(false)
     private val dlInFlight = AtomicBoolean(false)
+
+    private val exportConfigLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val (prefs, _) = openPrefs()
+        val vi = Strings.isVietnamese(this, prefs.getString("language_mode", "system") ?: "system")
+        runCatching {
+            val (ver, _) = AppUpdater.installedVersionInfo(this)
+            val tweaksJson = JSONObject()
+            for (t in Prefs.TWEAKS) {
+                tweaksJson.put(t.key, prefs.getBoolean(t.key, Prefs.defaultValue(t.key)))
+            }
+            val uiJson = JSONObject().apply {
+                put("theme_mode", prefs.getString("theme_mode", "system") ?: "system")
+                put("language_mode", prefs.getString("language_mode", "system") ?: "system")
+                prefs.getString(Prefs.UPDATE_CHANNEL, null)?.let { put(Prefs.UPDATE_CHANNEL, it) }
+                put(Prefs.UPDATE_AUTO_CHECK, prefs.getBoolean(Prefs.UPDATE_AUTO_CHECK, true))
+            }
+            val root = JSONObject().apply {
+                put("format", 1)
+                put("app", Prefs.MODULE_PKG)
+                put("versionName", ver)
+                put("exportedAt", System.currentTimeMillis())
+                put("tweaks", tweaksJson)
+                put("ui", uiJson)
+            }
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(root.toString(2).toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: error("unable to open output stream")
+            Toast.makeText(this, Strings.configExportSuccess(vi), Toast.LENGTH_SHORT).show()
+        }.onFailure { t ->
+            Toast.makeText(this, Strings.configBackupError(vi, t.message), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val importConfigLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val (prefs, _) = openPrefs()
+        val vi = Strings.isVietnamese(this, prefs.getString("language_mode", "system") ?: "system")
+        runCatching {
+            val raw = contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                ?: error("unable to read file")
+            val root = JSONObject(raw)
+            val tweaksJson = root.optJSONObject("tweaks") ?: error("missing tweaks object")
+            val knownKeys = Prefs.TWEAKS.map { it.key }.toHashSet()
+            val editor = prefs.edit()
+            val tkIt = tweaksJson.keys()
+            while (tkIt.hasNext()) {
+                val k = tkIt.next()
+                if (k in knownKeys && tweaksJson.opt(k) is Boolean) {
+                    editor.putBoolean(k, tweaksJson.getBoolean(k))
+                }
+            }
+            root.optJSONObject("ui")?.let { ui ->
+                ui.optString("theme_mode").takeIf { it in setOf("system", "light", "dark") }?.let {
+                    editor.putString("theme_mode", it)
+                }
+                ui.optString("language_mode").takeIf { it in setOf("system", "en", "vi") }?.let {
+                    editor.putString("language_mode", it)
+                }
+                ui.optString(Prefs.UPDATE_CHANNEL)
+                    .takeIf { it == Prefs.UPDATE_CHANNEL_RELEASE || it == Prefs.UPDATE_CHANNEL_BETA }
+                    ?.let { editor.putString(Prefs.UPDATE_CHANNEL, it) }
+                if (ui.has(Prefs.UPDATE_AUTO_CHECK) && ui.opt(Prefs.UPDATE_AUTO_CHECK) is Boolean) {
+                    editor.putBoolean(Prefs.UPDATE_AUTO_CHECK, ui.getBoolean(Prefs.UPDATE_AUTO_CHECK))
+                }
+            }
+            editor.commit()
+            syncPrefsToTargets(prefs)
+            configReloadTick++
+            val newVi = Strings.isVietnamese(this, prefs.getString("language_mode", "system") ?: "system")
+            Toast.makeText(this, Strings.configImportSuccess(newVi), Toast.LENGTH_SHORT).show()
+        }.onFailure { t ->
+            Toast.makeText(this, Strings.configRestoreError(vi, t.message), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun applyLauncherIcon(prefs: SharedPreferences, alt: Boolean, versionCode: Long) {
+        val defComp = ComponentName(this, "$packageName.LauncherDefault")
+        val altComp = ComponentName(this, "$packageName.LauncherAlt")
+        val pm = packageManager
+        pm.setComponentEnabledSetting(
+            defComp,
+            if (alt) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+        pm.setComponentEnabledSetting(
+            altComp,
+            if (alt) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+        prefs.edit()
+            .putBoolean(KEY_ALT_ICON, alt)
+            .putLong(KEY_ALT_ICON_VER, if (alt) versionCode else -1L)
+            .commit()
+    }
 
     @SuppressLint("WorldReadableFiles")
     private fun openPrefs(): Pair<SharedPreferences, Boolean> = try {
@@ -184,6 +299,10 @@ class SettingsActivity : ComponentActivity() {
         syncPrefsToTargets(prefs)
 
         val (installedVer, installedCode) = AppUpdater.installedVersionInfo(this)
+        if (prefs.getBoolean(KEY_ALT_ICON, false) && prefs.getLong(KEY_ALT_ICON_VER, -1L) != installedCode) {
+            runCatching { applyLauncherIcon(prefs, alt = false, versionCode = installedCode) }
+        }
+        val initialAltIcon = prefs.getBoolean(KEY_ALT_ICON, false)
         val initialTab = tabFromExtra(intent)
         val appIconBitmap = runCatching {
             packageManager.getApplicationIcon(packageName).toBitmap().asImageBitmap()
@@ -205,6 +324,14 @@ class SettingsActivity : ComponentActivity() {
         }
 
         setContent {
+            var altIconActive by remember { mutableStateOf(initialAltIcon) }
+            val appIconBitmap = remember(altIconActive) {
+                runCatching {
+                    getDrawable(if (altIconActive) R.mipmap.ic_launcher_alt else R.mipmap.ic_launcher)
+                        ?.toBitmap()
+                        ?.asImageBitmap()
+                }.getOrNull()
+            }
             var themeMode by remember {
                 mutableStateOf(prefs.getString("theme_mode", "system") ?: "system")
             }
@@ -219,6 +346,15 @@ class SettingsActivity : ComponentActivity() {
             }
             var autoCheck by remember {
                 mutableStateOf(prefs.getBoolean(Prefs.UPDATE_AUTO_CHECK, true))
+            }
+            LaunchedEffect(configReloadTick) {
+                if (configReloadTick > 0) {
+                    themeMode = prefs.getString("theme_mode", "system") ?: "system"
+                    langMode = prefs.getString("language_mode", "system") ?: "system"
+                    activeChannel = prefs.getString(Prefs.UPDATE_CHANNEL, null)
+                        ?: Prefs.defaultUpdateChannel(installedVer)
+                    autoCheck = prefs.getBoolean(Prefs.UPDATE_AUTO_CHECK, true)
+                }
             }
             var currentTab by remember { mutableStateOf(initialTab) }
             LaunchedEffect(requestedTab) {
@@ -745,6 +881,19 @@ class SettingsActivity : ComponentActivity() {
                                         onOpenUrl = { url ->
                                             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                                         },
+                                        onExportConfig = {
+                                            exportConfigLauncher.launch("groupstickerfix-config.json")
+                                        },
+                                        onImportConfig = {
+                                            importConfigLauncher.launch(arrayOf("application/json", "*/*"))
+                                        },
+                                        onToggleAltIcon = {
+                                            val next = !altIconActive
+                                            runCatching {
+                                                applyLauncherIcon(prefs, alt = next, versionCode = installedCode)
+                                                altIconActive = next
+                                            }
+                                        },
                                     )
 
                                     MainTab.ABOUT -> AboutTabContent(
@@ -767,6 +916,19 @@ class SettingsActivity : ComponentActivity() {
                                         },
                                         onOpenUrl = { url ->
                                             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                        },
+                                        onExportConfig = {
+                                            exportConfigLauncher.launch("groupstickerfix-config.json")
+                                        },
+                                        onImportConfig = {
+                                            importConfigLauncher.launch(arrayOf("application/json", "*/*"))
+                                        },
+                                        onToggleAltIcon = {
+                                            val next = !altIconActive
+                                            runCatching {
+                                                applyLauncherIcon(prefs, alt = next, versionCode = installedCode)
+                                                altIconActive = next
+                                            }
                                         },
                                     )
                                 }
@@ -875,7 +1037,11 @@ private fun TweaksTabContent(
         for ((pkg, tweaks) in groups) {
             item(key = "app_$pkg") {
                 val appName = Prefs.TARGET_APPS[pkg] ?: pkg
-                val activeCount = tweaks.count { tweakStates[it.key] ?: Prefs.defaultValue(it.key) }
+                val activeCount = tweaks.count {
+                    val parent = Prefs.requiredParent(it.key)
+                    val parentOn = parent == null || (tweakStates[parent] ?: Prefs.defaultValue(parent))
+                    parentOn && (tweakStates[it.key] ?: Prefs.defaultValue(it.key))
+                }
                 val icon = when (pkg) {
                     Prefs.PKG_FACEBOOK -> ComposeIcons.Forum
                     Prefs.PKG_MESSENGER -> ComposeIcons.Chat
@@ -893,10 +1059,13 @@ private fun TweaksTabContent(
                             HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
                         }
                         val checked = tweakStates[t.key] ?: Prefs.defaultValue(t.key)
+                        val parentKey = Prefs.requiredParent(t.key)
+                        val parentEnabled = parentKey == null || (tweakStates[parentKey] ?: Prefs.defaultValue(parentKey))
                         SwitchRow(
                             title = Strings.tweakTitle(t.key, vi),
                             sub = Strings.tweakSummary(t.key, vi),
                             checked = checked,
+                            enabled = parentEnabled,
                             onChange = { onToggle(t.key, it) },
                         )
                         if (t.key == Prefs.MESSENGER_ANTI_RECALL && checked) {
@@ -1407,8 +1576,12 @@ private fun AboutTabContent(
     onThemeChange: (String) -> Unit,
     onLangChange: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onExportConfig: () -> Unit,
+    onImportConfig: () -> Unit,
+    onToggleAltIcon: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -1434,7 +1607,19 @@ private fun AboutTabContent(
                             contentDescription = Strings.APP_NAME,
                             modifier = Modifier
                                 .size(76.dp)
-                                .clip(RoundedCornerShape(22.dp)),
+                                .clip(RoundedCornerShape(22.dp))
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        val up = withTimeoutOrNull(3000L) {
+                                            waitForUpOrCancellation()
+                                        }
+                                        if (up == null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onToggleAltIcon()
+                                        }
+                                    }
+                                },
                         )
                     }
                     Text(
@@ -1539,6 +1724,47 @@ private fun AboutTabContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        item(key = "config_backup") {
+            SettingsCard(ComposeIcons.Download, Strings.configBackupTitle(vi)) {
+                Text(
+                    Strings.configBackupSubtitle(vi),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onExportConfig,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(ComposeIcons.Upload, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            Strings.configExportBtn(vi),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onImportConfig,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(ComposeIcons.Download, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            Strings.configImportBtn(vi),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -1672,6 +1898,7 @@ private fun SwitchRow(
     title: String,
     sub: String,
     checked: Boolean,
+    enabled: Boolean = true,
     leadingIcon: ImageVector? = null,
     onChange: (Boolean) -> Unit,
 ) {
@@ -1679,8 +1906,9 @@ private fun SwitchRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable { onChange(!checked) }
+            .clickable(enabled = enabled) { onChange(!checked) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1692,7 +1920,7 @@ private fun SwitchRow(
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Text(sub, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
 }
 
