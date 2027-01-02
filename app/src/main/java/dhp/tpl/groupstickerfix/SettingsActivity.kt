@@ -1645,7 +1645,7 @@ private fun AboutTabContent(
                                             val now = System.currentTimeMillis()
                                             iconTapCount = if (now - lastIconTapMs <= 1200L) iconTapCount + 1 else 1
                                             lastIconTapMs = now
-                                            if (iconTapCount >= 5) {
+                                            if (iconTapCount >= 10) {
                                                 iconTapCount = 0
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 onToggleAltIcon()
