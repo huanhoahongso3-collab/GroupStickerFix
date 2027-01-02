@@ -13,6 +13,8 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
@@ -259,6 +261,8 @@ object MessengerAntiRecall {
         }
     )
     internal val recalledKeys = ConcurrentHashMap.newKeySet<String>()
+    internal val editHistoryByKey = ConcurrentHashMap<String, List<String>>()
+    internal val editHistoryLoadedKeys = ConcurrentHashMap.newKeySet<String>()
     internal val recalledMsgQueue = ReferenceQueue<Any>()
     internal val recalledMsgInstances = ConcurrentHashMap<WeakIdentityKey, Boolean>()
     internal val inBaseMsgEqualsHook = object : ThreadLocal<Boolean>() {
@@ -726,6 +730,16 @@ object MessengerAntiRecall {
                         recalledKeys.removeAll(keys.toSet())
                     }
                     if (!hasRealRecallSignal) {
+                        var editHist: List<String>? = null
+                        if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_EDITS) &&
+                            textModel?.msgCls?.isInstance(msg) == true &&
+                            !isEmojiOnlyText(msg)
+                        ) {
+                            val rawText = runCatching { (textMsgCharField?.get(msg) as? CharSequence)?.toString() }.getOrNull()
+                            if (!rawText.isNullOrEmpty()) {
+                                editHist = recordAndResolveEditHistory(resolveAppContext(), keys, rawText)
+                            }
+                        }
                         cacheLive(keys, msg)
                         if (photoModel?.msgCls?.isInstance(msg) == true && photoDumpedLive.compareAndSet(false, true)) {
                             runCatching {
@@ -740,6 +754,9 @@ object MessengerAntiRecall {
                         logAttachSignatureIfNeeded(msg, msgList, row, keys, cType, cSubType)
                         resolveAppContext()?.let { ctx ->
                             archiveMessageAsync(ctx, msg, keys, msgList, row)
+                        }
+                        if (editHist != null && editHist.size >= 2) {
+                            param.result = withEditHistory(msg, editHist)
                         }
                     } else {
                         resolveAppContext()?.let { ctx ->
@@ -949,12 +966,174 @@ object MessengerAntiRecall {
         return recalledPrefix() + s
     }
 
-    internal fun withRecalledPrefix(textMsg: Any): Any {
+    internal fun stripEditHistoryFormat(raw: String): String {
+        var s = raw
+        if (s.startsWith("[Recalled] ")) s = s.removePrefix("[Recalled] ")
+        else if (s.startsWith("[Đã thu hồi] ")) s = s.removePrefix("[Đã thu hồi] ")
+        else if (s.startsWith("[unsent] ")) s = s.removePrefix("[unsent] ")
+        val enMarker = "\n\n[Original]\n"
+        val viMarker = "\n\n[Chưa chỉnh sửa]\n"
+        val enIdx = s.indexOf(enMarker)
+        val viIdx = s.indexOf(viMarker)
+        val cut = when {
+            enIdx >= 0 && viIdx >= 0 -> minOf(enIdx, viIdx)
+            enIdx >= 0 -> enIdx
+            viIdx >= 0 -> viIdx
+            else -> -1
+        }
+        return if (cut >= 0) s.substring(0, cut) else s
+    }
+
+    internal fun formatTextWithEditHistory(currentText: String, history: List<String>, vi: Boolean): String {
+        val cleanCur = stripEditHistoryFormat(currentText)
+        val prior = if (history.isNotEmpty() && history.last() == cleanCur) {
+            history.dropLast(1)
+        } else {
+            history.filter { it != cleanCur }
+        }
+        if (prior.isEmpty()) return cleanCur
+        val header = Strings.editHistoryHeader(vi)
+        return if (prior.size == 1) {
+            "$cleanCur\n\n$header\n${prior[0]}"
+        } else {
+            "$cleanCur\n\n$header\n" + prior.mapIndexed { i, v -> "${i + 1}. $v" }.joinToString("\n")
+        }
+    }
+
+    internal fun loadEditHistoryFromDisk(ctx: Context, keys: List<String>): List<String>? {
+        val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+        for (k in keys) {
+            val rf = File(recDir, "${hashKey(k)}.json")
+            if (!rf.isFile) continue
+            val obj = runCatching { JSONObject(rf.readText(Charsets.UTF_8)) }.getOrNull() ?: continue
+            if (obj.optString("type") != TYPE_TEXT) continue
+            val arr = obj.optJSONArray("edits")
+            if (arr != null && arr.length() > 0) {
+                val list = ArrayList<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i)
+                    if (v.isNotBlank() && !isPlaceholderTombstoneText(v)) {
+                        list.add(stripEditHistoryFormat(v))
+                    }
+                }
+                if (list.isNotEmpty()) return list
+            }
+            val text = obj.optString("text")
+            if (text.isNotBlank() && !isPlaceholderTombstoneText(text)) {
+                return listOf(stripEditHistoryFormat(text))
+            }
+        }
+        return null
+    }
+
+    internal fun recordAndResolveEditHistory(ctx: Context?, keys: List<String>, rawText: String): List<String>? {
+        if (rawText.isBlank() || isPlaceholderTombstoneText(rawText)) return null
+        val clean = stripEditHistoryFormat(rawText)
+        if (clean.isBlank()) return null
+
+        var existing: List<String>? = keys.firstNotNullOfOrNull { editHistoryByKey[it] }
+        if (existing == null) {
+            val shouldLoad = keys.any { editHistoryLoadedKeys.add(it) }
+            if (shouldLoad) {
+                val fromCache = keys.firstNotNullOfOrNull { k ->
+                    val cached = liveCache[k] ?: return@firstNotNullOfOrNull null
+                    if (textModel?.msgCls?.isInstance(cached) == true && !isEmojiOnlyText(cached)) {
+                        (textMsgCharField?.get(cached) as? CharSequence)?.toString()
+                            ?.takeIf { it.isNotBlank() && !isPlaceholderTombstoneText(it) }
+                            ?.let(::stripEditHistoryFormat)
+                    } else null
+                }
+                existing = (ctx?.let { loadEditHistoryFromDisk(it, keys) })
+                    ?: fromCache?.let { listOf(it) }
+                    ?: keys.firstNotNullOfOrNull { notifTextFallback[it] }
+                        ?.takeIf { it.isNotBlank() && !isPlaceholderTombstoneText(it) }
+                        ?.let { listOf(stripEditHistoryFormat(it)) }
+            }
+        }
+
+        if (existing == null || existing.isEmpty()) {
+            val init = listOf(clean)
+            for (k in keys) editHistoryByKey[k] = init
+            return null
+        }
+
+        if (existing.lastOrNull() == clean) {
+            for (k in keys) editHistoryByKey[k] = existing
+            return existing.takeIf { it.size >= 2 }
+        }
+
+        val updated = if (existing.size >= 20) {
+            listOf(existing.first()) + existing.takeLast(18) + clean
+        } else {
+            existing + clean
+        }
+        for (k in keys) editHistoryByKey[k] = updated
+        if (ctx != null) {
+            val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR)
+            val snapshot = ArrayList(updated)
+            recordIoExecutor.execute {
+                runCatching {
+                    recDir.mkdirs()
+                    val editsJson = JSONArray(snapshot)
+                    for (k in keys) {
+                        val h = hashKey(k)
+                        val rf = File(recDir, "$h.json")
+                        val obj = if (rf.isFile) {
+                            runCatching { JSONObject(rf.readText(Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
+                        } else {
+                            JSONObject()
+                        }
+                        if (obj.optString("type").let { it.isNotEmpty() && it != TYPE_TEXT }) continue
+                        obj.put("type", TYPE_TEXT)
+                        obj.put("ver", appVersionCode)
+                        obj.put("ts", System.currentTimeMillis())
+                        obj.put("text", clean)
+                        obj.put("edits", editsJson)
+                        rf.writeBytes(obj.toString().toByteArray(Charsets.UTF_8))
+                        vaultKeyTypes[h] = TYPE_TEXT
+                    }
+                }
+            }
+        }
+        XposedBridge.log("$TAG: [msgr-ar] text-edit k=${keys.firstOrNull()} versions=${updated.size}")
+        return updated
+    }
+
+    internal fun withEditHistory(textMsg: Any, history: List<String>): Any {
         return runCatching {
             val charField = textMsgCharField ?: return textMsg
             val raw = charField.get(textMsg) as? CharSequence ?: return textMsg
-            val prefixed = applyPrefix(raw)
-            if (prefixed == raw.toString()) return textMsg
+            val formatted = formatTextWithEditHistory(raw.toString(), history, Strings.isVietnamese(resolveAppContext()))
+            if (formatted == raw.toString()) return textMsg
+            val builder = toBuilderMethod?.invoke(textMsg) ?: return textMsg
+            val bCharField = textBuilderCharField ?: return textMsg
+            bCharField.set(builder, formatted)
+            val buildM = textModel?.buildMethod ?: return textMsg
+            buildM.invoke(builder) ?: textMsg
+        }.getOrDefault(textMsg)
+    }
+
+    internal fun withRecalledPrefix(textMsg: Any, keys: List<String> = emptyList()): Any {
+        return runCatching {
+            val charField = textMsgCharField ?: return textMsg
+            val raw = charField.get(textMsg) as? CharSequence ?: return textMsg
+            val vi = Strings.isVietnamese(resolveAppContext())
+            val rawStr = raw.toString()
+            val body = if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_EDITS) && keys.isNotEmpty()) {
+                val hist = keys.firstNotNullOfOrNull { editHistoryByKey[it] }
+                    ?: resolveAppContext()?.let { loadEditHistoryFromDisk(it, keys) }?.also { loaded ->
+                        for (k in keys) editHistoryByKey[k] = loaded
+                    }
+                if (hist != null && hist.size >= 2) {
+                    formatTextWithEditHistory(stripEditHistoryFormat(rawStr), hist, vi)
+                } else {
+                    rawStr
+                }
+            } else {
+                rawStr
+            }
+            val prefixed = applyPrefix(body)
+            if (prefixed == rawStr) return textMsg
             val builder = toBuilderMethod?.invoke(textMsg) ?: return textMsg
             val bCharField = textBuilderCharField ?: return textMsg
             bCharField.set(builder, prefixed)
@@ -1006,7 +1185,7 @@ object MessengerAntiRecall {
 
     internal fun prepareRecalledMessage(msg: Any, forceClone: Boolean, keys: List<String> = emptyList()): Any {
         if (textModel?.msgCls?.isInstance(msg) == true && !isEmojiOnlyText(msg)) {
-            return withRecalledPrefix(msg)
+            return withRecalledPrefix(msg, keys)
         }
         val out = if (forceClone || !isRecalledInstance(msg)) {
             cloneRecalledMessage(msg)

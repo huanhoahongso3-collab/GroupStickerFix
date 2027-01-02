@@ -36,6 +36,7 @@ object Prefs {
     const val MESSENGER_ANTI_RECALL_BORDER = "messenger_anti_recall_border"
     const val MESSENGER_ANTI_RECALL_BG_PUMP = "messenger_anti_recall_bg_pump"
     const val MESSENGER_ANTI_RECALL_NOTIFY = "messenger_anti_recall_notify"
+    const val MESSENGER_ANTI_RECALL_EDITS = "messenger_anti_recall_edits"
     const val INSTAGRAM_INSTANTS_DOWNLOAD = "instagram_instants_download"
     const val INSTAGRAM_INSTANTS_UPLOAD = "instagram_instants_upload"
     const val INSTAGRAM_INSTANTS_VAULT = "instagram_instants_vault"
@@ -85,6 +86,7 @@ object Prefs {
         Tweak(MESSENGER_ANTI_RECALL_BORDER, PKG_MESSENGER),
         Tweak(MESSENGER_ANTI_RECALL_BG_PUMP, PKG_MESSENGER),
         Tweak(MESSENGER_ANTI_RECALL_NOTIFY, PKG_MESSENGER),
+        Tweak(MESSENGER_ANTI_RECALL_EDITS, PKG_MESSENGER),
         Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_UPLOAD, PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_VAULT, PKG_INSTAGRAM),

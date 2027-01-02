@@ -322,6 +322,11 @@ object Strings {
             "Notify when a message is recalled",
             "Thông báo khi có tin nhắn bị thu hồi",
         )
+        Prefs.MESSENGER_ANTI_RECALL_EDITS -> pick(
+            vi,
+            "Keep edited message history",
+            "Lưu lịch sử tin nhắn đã chỉnh sửa",
+        )
         Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> pick(vi, "Download Instants", "Tải xuống Instant")
         Prefs.INSTAGRAM_INSTANTS_UPLOAD -> pick(vi, "Upload Instant from gallery", "Đăng Instant từ thư viện")
         Prefs.INSTAGRAM_INSTANTS_VAULT -> pick(
@@ -422,6 +427,11 @@ object Strings {
             vi,
             "(OFF by default) Show a notification and toast alert whenever someone unsends a message (requires Keep recalled messages)",
             "(Mặc định tắt) Hiển thị thông báo và toast mỗi khi có người thu hồi tin nhắn (cần bật Giữ tin nhắn đã thu hồi)",
+        )
+        Prefs.MESSENGER_ANTI_RECALL_EDITS -> pick(
+            vi,
+            "Show both the current text and original unedited version(s) when a text message is edited (requires Keep recalled messages)",
+            "Hiển thị cả nội dung hiện tại và (các) bản gốc chưa chỉnh sửa khi tin nhắn văn bản bị sửa (cần bật Giữ tin nhắn đã thu hồi)",
         )
         Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> pick(
             vi,
@@ -781,6 +791,7 @@ object Strings {
     // -------------------------------------------------------------------------
 
     fun recalledPrefix(vi: Boolean) = pick(vi, "[Recalled] ", "[Đã thu hồi] ")
+    fun editHistoryHeader(vi: Boolean) = pick(vi, "[Original]", "[Chưa chỉnh sửa]")
     fun antiRecallTitle(vi: Boolean) = pick(vi, "Anti-Recall", "Chống thu hồi")
     fun antiRecallEnableDialogTitle(vi: Boolean) = pick(
         vi,

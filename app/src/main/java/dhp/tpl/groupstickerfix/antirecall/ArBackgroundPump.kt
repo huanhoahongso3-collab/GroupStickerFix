@@ -853,13 +853,49 @@ internal fun MessengerAntiRecall.archiveFromObserverCallback(args: Array<out Any
     if (toWrite.isEmpty()) return true
     XposedBridge.log("$TAG: [msgr-ar] observer archiving ${toWrite.size}/$count row(s)")
     val ctx = resolveAppContext() ?: return true
+    val editsEnabled = HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_EDITS)
     recordIoExecutor.execute {
         runCatching {
             val recDir = File(File(ctx.filesDir, VAULT_DIR), RECORDS_DIR).apply { mkdirs() }
             for ((keys, text) in toWrite) {
                 val hashes = keys.map { hashKey(it) }
+                val existingFile = hashes.map { File(recDir, "$it.json") }.firstOrNull { it.isFile }
+                if (existingFile != null) {
+                    if (!editsEnabled) continue
+                    val prevObj = runCatching { JSONObject(existingFile.readText(Charsets.UTF_8)) }.getOrNull() ?: continue
+                    if (prevObj.optString("type") != TYPE_TEXT) continue
+                    val clean = stripEditHistoryFormat(text)
+                    val prevText = prevObj.optString("text")
+                    if (clean.isBlank() || isPlaceholderTombstoneText(clean) || clean == prevText) continue
+                    val merged = ArrayList<String>()
+                    prevObj.optJSONArray("edits")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val v = arr.optString(i)
+                            if (v.isNotBlank() && !isPlaceholderTombstoneText(v)) merged.add(stripEditHistoryFormat(v))
+                        }
+                    }
+                    if (prevText.isNotBlank() && !isPlaceholderTombstoneText(prevText) &&
+                        (merged.isEmpty() || merged.last() != stripEditHistoryFormat(prevText))
+                    ) {
+                        merged.add(stripEditHistoryFormat(prevText))
+                    }
+                    if (merged.isEmpty() || merged.last() == clean) continue
+                    merged.add(clean)
+                    val trimmed = if (merged.size > 20) listOf(merged.first()) + merged.takeLast(19) else merged
+                    prevObj.put("text", clean)
+                    prevObj.put("edits", JSONArray(trimmed))
+                    prevObj.put("ver", appVersionCode)
+                    prevObj.put("ts", System.currentTimeMillis())
+                    val bytes = prevObj.toString().toByteArray(Charsets.UTF_8)
+                    for (h in hashes) {
+                        File(recDir, "$h.json").writeBytes(bytes)
+                        vaultKeyTypes[h] = TYPE_TEXT
+                    }
+                    for (k in keys) editHistoryByKey[k] = trimmed
+                    XposedBridge.log("$TAG: [msgr-ar] pump text-edit k=${keys.firstOrNull()} versions=${trimmed.size}")
+                    continue
+                }
                 if (hashes.any { vaultKeyTypes.containsKey(it) }) continue
-                if (hashes.any { File(recDir, "$it.json").exists() }) continue
                 val obj = JSONObject().apply {
                     put("type", TYPE_TEXT)
                     put("ver", appVersionCode)

@@ -81,12 +81,48 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                 val existingTxt = runCatching { target.readText(Charsets.UTF_8) }.getOrDefault("")
                 if (existingTxt.contains("\"media\":{")) continue
             }
-            if (isText && cachedType == null && target.exists()) {
-                val existingType = runCatching {
-                    JSONObject(target.readText(Charsets.UTF_8)).optString("type")
-                }.getOrDefault("")
-                vaultKeyTypes[h] = existingType
+            if (isText && target.exists()) {
+                val existingObj = runCatching { JSONObject(target.readText(Charsets.UTF_8)) }.getOrNull()
+                val existingType = existingObj?.optString("type").orEmpty()
+                if (existingType.isNotEmpty()) vaultKeyTypes[h] = existingType
                 if (existingType in RICHER_RECORD_TYPES) continue
+                if (existingObj != null && existingType == TYPE_TEXT) {
+                    val incomingText = record.json.optString("text")
+                    val prevEdits = existingObj.optJSONArray("edits")
+                    val merged = ArrayList<String>()
+                    if (prevEdits != null) {
+                        for (i in 0 until prevEdits.length()) {
+                            val v = prevEdits.optString(i)
+                            if (v.isNotBlank() && !isPlaceholderTombstoneText(v)) merged.add(v)
+                        }
+                    }
+                    val prevText = existingObj.optString("text")
+                    if (prevText.isNotBlank() && !isPlaceholderTombstoneText(prevText) &&
+                        (merged.isEmpty() || merged.last() != prevText)
+                    ) {
+                        merged.add(prevText)
+                    }
+                    if (incomingText.isNotBlank() && !isPlaceholderTombstoneText(incomingText)) {
+                        val cleanIn = stripEditHistoryFormat(incomingText)
+                        if (merged.isEmpty() || merged.last() != cleanIn) merged.add(cleanIn)
+                        if (merged.size >= 2) {
+                            val trimmed = if (merged.size > 20) {
+                                listOf(merged.first()) + merged.takeLast(19)
+                            } else {
+                                merged
+                            }
+                            existingObj.put("text", cleanIn)
+                            existingObj.put("edits", JSONArray(trimmed))
+                            existingObj.put("ver", appVersionCode)
+                            existingObj.put("ts", System.currentTimeMillis())
+                            target.writeBytes(existingObj.toString().toByteArray(Charsets.UTF_8))
+                            for (mk in keys) editHistoryByKey[mk] = trimmed
+                            vaultKeyTypes[h] = TYPE_TEXT
+                            continue
+                        }
+                    }
+                    if (prevEdits != null && prevEdits.length() >= 2) continue
+                }
             }
             val bytes = if (!includeMedia || (mediaConcurrent.isEmpty() && tamConcurrent.isEmpty())) {
                 baseJsonStr.toByteArray(Charsets.UTF_8)
@@ -1069,6 +1105,19 @@ internal fun MessengerAntiRecall.restoreFromDiskVault(ctx: Context, tombstone: A
                     missingUrls.isEmpty() -> baseText
                     baseText.isEmpty() -> missingUrls.joinToString("\n")
                     else -> baseText + "\n" + missingUrls.joinToString("\n")
+                }
+                val editsArr = json.optJSONArray("edits")
+                if (editsArr != null && editsArr.length() >= 2) {
+                    val hist = ArrayList<String>(editsArr.length())
+                    for (i in 0 until editsArr.length()) {
+                        val v = editsArr.optString(i)
+                        if (v.isNotBlank() && !isPlaceholderTombstoneText(v)) {
+                            hist.add(stripEditHistoryFormat(v))
+                        }
+                    }
+                    if (hist.size >= 2) {
+                        for (k in keys) editHistoryByKey[k] = hist
+                    }
                 }
                 if (text.isNotEmpty() && !isPlaceholderTombstoneText(text)) buildTextMessageFromTombstone(tombstone, text, json) else null
             }
