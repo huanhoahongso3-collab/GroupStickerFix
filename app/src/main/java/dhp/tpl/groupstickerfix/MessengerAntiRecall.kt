@@ -291,6 +291,9 @@ object MessengerAntiRecall {
     internal val photoWaitWindowSpentMs = object : ThreadLocal<Long>() { override fun initialValue() = 0L }
     internal val photoDumpedRecalled = AtomicBoolean(false)
     internal val photoDumpedLive = AtomicBoolean(false)
+    internal val docDumpedOnce = AtomicBoolean(false)
+    internal val docUriToCacheKeys = ConcurrentHashMap<String, MutableSet<String>>()
+    internal val pendingE2eeDocUris = ConcurrentHashMap<String, Pair<String, String?>>()
     internal val exoDirLastSig = ConcurrentHashMap<String, String>()
     internal val exoAssemblyLocks = ConcurrentHashMap<String, Any>()
     internal val activeExoRefreshKeys = ConcurrentHashMap.newKeySet<String>()

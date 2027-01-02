@@ -164,11 +164,18 @@ internal fun MessengerAntiRecall.installE2eeVideoDlHooks(
             override fun afterHookedMethod(param: MethodHookParam) {
                 val args = param.args
                 if (args != null && args.size == 7 && args[0] != null && args[1] != null) {
-                    if (e2eeDsTemplateArgs == null) {
-                        e2eeDsTemplateArgs = args.clone()
+                    val wasNull = e2eeDsTemplateArgs == null
+                    e2eeDsTemplateArgs = args.clone()
+                    if (wasNull) {
                         XposedBridge.log("$TAG: [msgr-ar] e2ee-full-dl captured template (${dsCls.simpleName})")
-                    } else {
-                        e2eeDsTemplateArgs = args.clone()
+                        val ctx = resolveAppContext()
+                        if (ctx != null && pendingE2eeDocUris.isNotEmpty()) {
+                            val queued = pendingE2eeDocUris.values.toList()
+                            pendingE2eeDocUris.clear()
+                            for ((qUri, qExt) in queued) {
+                                scheduleE2eeFullDownload(ctx, qUri, delayMs = 1_500L, isDoc = true, docExt = qExt)
+                            }
+                        }
                     }
                 }
             }
@@ -208,6 +215,8 @@ internal fun MessengerAntiRecall.scheduleE2eeFullDownload(
     ctx: Context,
     rawUriStr: String,
     delayMs: Long = 4_000L,
+    isDoc: Boolean = false,
+    docExt: String? = null,
 ) {
     if (e2eeDsCtor == null || e2eeDsOpenMethod == null || e2eeDsReadMethod == null || e2eeDsCloseMethod == null) return
     val (pk, uuid) = extractTamParts(rawUriStr) ?: return
@@ -216,7 +225,14 @@ internal fun MessengerAntiRecall.scheduleE2eeFullDownload(
         e2eeCanonicalMsysUriByUuid.putIfAbsent(uuid, rawUriStr)
     }
     if (uuid in e2eeFullDlDone || uuid in e2eeFullDlFailed) return
-    if (e2eeDsTemplateArgs == null) return
+    if (e2eeDsTemplateArgs == null) {
+        if (isDoc && pendingE2eeDocUris.size < 32) {
+            if (pendingE2eeDocUris.putIfAbsent(uuid, canonicalUri to docExt) == null) {
+                XposedBridge.log("$TAG: [msgr-ar] e2ee-doc-dl queued (awaiting DataSource template) uuid=${uuid.take(8)}")
+            }
+        }
+        return
+    }
     if (!e2eeFullDlInFlight.add(uuid)) return
 
     pumpExecutor.schedule({
@@ -227,6 +243,91 @@ internal fun MessengerAntiRecall.scheduleE2eeFullDownload(
             try {
                 val mediaDir = File(File(ctx.filesDir, VAULT_DIR), MEDIA_DIR)
                 mediaDir.mkdirs()
+
+                if (isDoc) {
+                    val baseHash = hashKey(canonicalUri).take(24)
+                    val safeExt = docExt?.lowercase()
+                        ?.replace(Regex("[^a-z0-9]"), "")
+                        ?.take(12)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { ".$it" }
+                        ?: ".bin"
+                    val docName = "${baseHash}_doc$safeExt"
+                    val docDst = File(mediaDir, docName)
+                    if (docDst.isFile && docDst.length() > 0L) {
+                        e2eeFullDlDone.add(uuid)
+                        val linked = collectLinkedKeysForVideo(canonicalUri, uuid)
+                        updateVaultVideoRecordMedia(ctx, canonicalUri, docName, linked)
+                        return@execute
+                    }
+                    val args = e2eeDsTemplateArgs?.clone() ?: return@execute
+                    val ctor = e2eeDsCtor ?: return@execute
+                    val openM = e2eeDsOpenMethod ?: return@execute
+                    val readM = e2eeDsReadMethod ?: return@execute
+                    val closeM = e2eeDsCloseMethod ?: return@execute
+                    val posLenCtor = e2eeDataSpecKeyPosLenCtor
+                    val uriCtor = e2eeDataSpecUriCtor
+                    val targetUri = e2eeSampleUriByUuid[uuid] ?: Uri.parse(canonicalUri)
+                    val spec = when {
+                        posLenCtor != null -> posLenCtor.newInstance(targetUri, null, 0L, -1L)
+                        uriCtor != null -> uriCtor.newInstance(targetUri)
+                        else -> return@execute
+                    }
+                    val tempDl = File(mediaDir, "$docName.dl-${Thread.currentThread().id}")
+                    dlFile = tempDl
+                    if (tempDl.exists()) tempDl.delete()
+
+                    inE2eeFullDl.set(true)
+                    val openLen: Long
+                    try {
+                        ds = ctor.newInstance(*args)
+                        openLen = (openM.invoke(ds, spec) as? Long) ?: -1L
+                    } finally {
+                        inE2eeFullDl.set(false)
+                    }
+                    if (openLen > MAX_SINGLE_MEDIA_BYTES) {
+                        XposedBridge.log("$TAG: [msgr-ar] e2ee-doc-dl skip oversize uuid=${uuid.take(8)} expected=$openLen")
+                        return@execute
+                    }
+                    val buf = ByteArray(64 * 1024)
+                    var bytesRead = 0L
+                    FileOutputStream(tempDl, false).use { outs ->
+                        while (!Thread.currentThread().isInterrupted) {
+                            val n = (readM.invoke(ds, buf, 0, buf.size) as? Int) ?: -1
+                            if (n <= 0) break
+                            if (bytesRead + n > MAX_SINGLE_MEDIA_BYTES) {
+                                XposedBridge.log("$TAG: [msgr-ar] e2ee-doc-dl hit cap uuid=${uuid.take(8)} bytes=$bytesRead")
+                                tempDl.delete()
+                                return@execute
+                            }
+                            outs.write(buf, 0, n)
+                            bytesRead += n
+                        }
+                    }
+                    val finalLen = tempDl.length()
+                    val lengthOk = finalLen > 0L && (openLen <= 0L || bytesRead >= openLen)
+                    if (lengthOk) {
+                        if (!tempDl.renameTo(docDst)) {
+                            tempDl.copyTo(docDst, overwrite = true)
+                            tempDl.delete()
+                        }
+                        dlFile = null
+                        e2eeFullDlDone.add(uuid)
+                        mirroredUriPathCache[canonicalUri] = docDst.absolutePath
+                        val linked = collectLinkedKeysForVideo(canonicalUri, uuid)
+                        updateVaultVideoRecordMedia(ctx, canonicalUri, docName, linked)
+                        if (linked.isNotEmpty()) evictLiveCache(linked)
+                        XposedBridge.log(
+                            "$TAG: [msgr-ar] e2ee-doc-dl ok uuid=${uuid.take(8)} bytes=$finalLen ext=$safeExt ms=${System.currentTimeMillis() - t0}"
+                        )
+                    } else {
+                        if (bytesRead == 0L) e2eeFullDlFailed.add(uuid)
+                        XposedBridge.log(
+                            "$TAG: [msgr-ar] e2ee-doc-dl incomplete uuid=${uuid.take(8)} openLen=$openLen read=$bytesRead"
+                        )
+                    }
+                    return@execute
+                }
 
                 // Wait until ExoPlayer stops actively growing .v3.exo chunks so short videos
                 // complete inside ExoPlayer for free without duplicate network traffic.
@@ -402,6 +503,7 @@ internal fun MessengerAntiRecall.scheduleE2eeFullDownload(
 internal fun MessengerAntiRecall.collectLinkedKeysForVideo(canonicalUri: String, uuid: String): List<String> {
     val out = LinkedHashSet<String>()
     videoUriToCacheKeys[canonicalUri]?.let(out::addAll)
+    docUriToCacheKeys[canonicalUri]?.let(out::addAll)
     e2eeUriToCacheKeys[uuid]?.let(out::addAll)
     return out.toList()
 }

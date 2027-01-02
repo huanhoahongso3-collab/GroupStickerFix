@@ -174,11 +174,20 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
         else -> longArrayOf(250L, 600L, 1200L, 2500L, 5000L, 8_000L, 12_000L)
     }
 
+    val docExtHints = HashMap<String, String>()
+    if (recType == TYPE_DOC) {
+        val hintName = record.json.optString("firstFileName")
+        val ext = hintName.substringAfterLast('.', "").lowercase().takeIf { it.isNotEmpty() && it.length <= 12 }
+        if (ext != null) {
+            for (u in record.downloadUris) docExtHints[u] = ext
+        }
+    }
+
     // Fan out every URI in parallel: msys:// -> fast local pool (deduplicated retries while
     // screen-off Doze finishes downloading full-res att.* over prev.*), https/http -> HTTP pool.
     for (uriStr in record.downloadUris) {
         if (uriStr.startsWith("msys://")) {
-            if (recType == TYPE_VIDEO && uriStr.contains(".tam-attachment/")) {
+            if ((recType == TYPE_VIDEO || recType == TYPE_DOC) && uriStr.contains(".tam-attachment/")) {
                 extractTamVideoUuid(uriStr)?.let { uuid ->
                     e2eeCanonicalMsysUriByUuid.putIfAbsent(uuid, uriStr)
                     if (keys.isNotEmpty()) {
@@ -304,6 +313,9 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                                 scheduleE2eeFullDownload(ctx, uriStr, delayMs = 4_000L)
                             }
                         }
+                        if (recType == TYPE_DOC && !gotFull && uriStr.contains(".tam-attachment/")) {
+                            scheduleE2eeFullDownload(ctx, uriStr, delayMs = 1_500L, isDoc = true, docExt = docExtHints[uriStr])
+                        }
                     } catch (_: Throwable) {
                     } finally {
                         if (attemptIdx == 0) onItemDone()
@@ -347,15 +359,22 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
             attemptTamMirror(0)
         } else {
             val isVidHttp = recType == TYPE_VIDEO && isLikelyVideoCdnUrl(uriStr)
+            val isDocHttp = recType == TYPE_DOC
             httpMediaExecutor.execute {
                 try {
                     mediaDir.mkdirs()
                     if (!mediaConcurrent.containsKey(uriStr)) {
-                        val retryDelays = if (isVidHttp) longArrayOf(0L, 2_000L, 5_000L, 12_000L) else longArrayOf(0L)
+                        val retryDelays = if (isVidHttp || isDocHttp) longArrayOf(0L, 2_000L, 5_000L, 12_000L) else longArrayOf(0L)
                         var mirroredName: String? = null
                         for (delay in retryDelays) {
                             if (delay > 0L) Thread.sleep(delay)
-                            mirroredName = mirrorUriToVault(ctx, mediaDir, uriStr, isVideo = isVidHttp)
+                            mirroredName = mirrorUriToVault(
+                                ctx,
+                                mediaDir,
+                                uriStr,
+                                isVideo = isVidHttp || isDocHttp,
+                                docExt = if (isDocHttp) docExtHints[uriStr] else null,
+                            )
                             if (mirroredName != null) break
                         }
                         if (mirroredName != null) {
@@ -370,6 +389,13 @@ internal fun MessengerAntiRecall.archiveSnapshotAsync(
                                 }
                                 XposedBridge.log(
                                     "$TAG: [msgr-ar] open-video mirrored k=${keys.firstOrNull()} bytes=${File(mediaDir, mirroredName).length()}"
+                                )
+                            } else if (isDocHttp) {
+                                val linked = docUriToCacheKeys.remove(uriStr)?.toList().orEmpty()
+                                val allEvict = if (linked.isEmpty()) keys else (keys + linked).distinct()
+                                evictLiveCache(allEvict)
+                                XposedBridge.log(
+                                    "$TAG: [msgr-ar] open-doc mirrored k=${keys.firstOrNull()} bytes=${File(mediaDir, mirroredName).length()}"
                                 )
                             } else if (recType == TYPE_PHOTO || recType == TYPE_STICKER_ASSET) {
                                 val linked = photoUriToCacheKeys.remove(uriStr)?.toList().orEmpty()
@@ -702,6 +728,25 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             for (item in list) {
                 if (item is Parcelable) {
                     collectLocalPaths(item, localPaths)
+                    collectDownloadUris(item, downloadUris)
+                    if (docDumpedOnce.compareAndSet(false, true)) {
+                        val summaryFields = item.javaClass.declaredFields
+                            .filter { !Modifier.isStatic(it.modifiers) }
+                            .joinToString(" ") { f ->
+                                runCatching {
+                                    f.isAccessible = true
+                                    when (val v = f.get(item)) {
+                                        is Uri -> "${f.name}:Uri(${v.scheme ?: "none"},len=${v.toString().length})"
+                                        is String -> "${f.name}:Str(len=${v.length},ext=${v.substringAfterLast('.', "").take(8)})"
+                                        is Long -> "${f.name}:L=$v"
+                                        is Int -> "${f.name}:I=$v"
+                                        null -> "${f.name}:null"
+                                        else -> "${f.name}:${v.javaClass.simpleName}"
+                                    }
+                                }.getOrDefault("${f.name}:err")
+                            }
+                        XposedBridge.log("$TAG: [msgr-ar] doc-dump $summaryFields local=${localPaths.size} dl=${downloadUris.size}")
+                    }
                     if (firstName.isEmpty()) {
                         firstName = runCatching {
                             item.javaClass.declaredFields
@@ -720,6 +765,7 @@ internal fun MessengerAntiRecall.buildSnapshotInMemory(msg: Any, msgList: Any? =
             if (arr.length() == 0) return null
             json.put("type", TYPE_DOC)
             json.put("items", arr)
+            if (firstName.isNotEmpty()) json.put("firstFileName", firstName)
             json.put("summary", Strings.summaryFile(Strings.isVietnamese(resolveAppContext()), firstName, arr.length()))
         }
         stickerModel?.msgCls?.isInstance(msg) == true -> {
@@ -882,7 +928,7 @@ internal fun MessengerAntiRecall.restoreFromDiskVault(ctx: Context, tombstone: A
                 rebuildAudioMessage(tombstone, json, remappedPaths) ?: fallbackText(tombstone, fallbackSummary)
             } else fallbackText(tombstone, fallbackSummary)
             TYPE_DOC -> if (sameVersion) {
-                rebuildDocMessage(tombstone, json) ?: fallbackText(tombstone, fallbackSummary)
+                rebuildDocMessage(tombstone, json, remappedPaths, keys) ?: fallbackText(tombstone, fallbackSummary)
             } else fallbackText(tombstone, fallbackSummary)
             TYPE_STICKER -> rebuildStickerMessage(tombstone, json, sameVersion) ?: fallbackText(tombstone, fallbackSummary)
             TYPE_STICKER_ASSET -> if (sameVersion) {
@@ -1214,7 +1260,12 @@ internal fun MessengerAntiRecall.rebuildAudioMessage(
     }.getOrNull()
 }
 
-internal fun MessengerAntiRecall.rebuildDocMessage(tombstone: Any, json: JSONObject): Any? {
+internal fun MessengerAntiRecall.rebuildDocMessage(
+    tombstone: Any,
+    json: JSONObject,
+    remappedPaths: Map<String, String>,
+    cacheKeys: List<String> = emptyList(),
+): Any? {
     val model = docModel ?: return null
     val bList = docBuilderListField ?: return null
     val buildM = model.buildMethod ?: return null
@@ -1222,8 +1273,43 @@ internal fun MessengerAntiRecall.rebuildDocMessage(tombstone: Any, json: JSONObj
     val cl = model.msgCls.classLoader ?: return null
     val arr = json.optJSONArray("items") ?: return null
     val items = ArrayList<Any>(arr.length())
+    val hintExt = json.optString("firstFileName")
+        .substringAfterLast('.', "")
+        .lowercase()
+        .takeIf { it.isNotEmpty() && it.length <= 12 }
+    var rwCount = 0
     for (i in 0 until arr.length()) {
-        unmarshalParcelableBase64(arr.optString(i), DOC_CLS, cl)?.let(items::add)
+        unmarshalParcelableBase64(arr.optString(i), DOC_CLS, cl)?.let { item ->
+            for (f in item.javaClass.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                val s = runCatching {
+                    f.isAccessible = true
+                    when (val v = f.get(item)) {
+                        is String -> v
+                        is Uri -> v.toString()
+                        else -> null
+                    }
+                }.getOrNull() ?: continue
+                if (s.contains(".tam-attachment/") || s.startsWith("https://") || s.startsWith("http://")) {
+                    if (cacheKeys.isNotEmpty()) {
+                        docUriToCacheKeys.getOrPut(s) { ConcurrentHashMap.newKeySet() }.addAll(cacheKeys)
+                    }
+                    if (s.contains(".tam-attachment/") && !remappedPaths.containsKey(s)) {
+                        resolveAppContext()?.let { ctx ->
+                            scheduleE2eeFullDownload(ctx, s, delayMs = 1_000L, isDoc = true, docExt = hintExt)
+                        }
+                    }
+                }
+            }
+            if (remappedPaths.isNotEmpty()) {
+                remapMediaUrisOnObject(item, remappedPaths)
+                rwCount++
+            }
+            items.add(item)
+        }
+    }
+    if (rwCount > 0) {
+        XposedBridge.log("$TAG: [msgr-ar] doc-fix k=${cacheKeys.firstOrNull()} remapped=$rwCount/${items.size}")
     }
     if (items.isEmpty()) return null
     val builder = runCatching { model.builderNoArgCtor?.newInstance() }.getOrNull() ?: return null
@@ -1358,30 +1444,39 @@ internal fun MessengerAntiRecall.collectDownloadUris(obj: Any, out: MutableSet<S
     }
 }
 
-internal fun MessengerAntiRecall.mirrorUriToVault(ctx: Context, mediaDir: File, uriStr: String, isVideo: Boolean = false): String? {
+internal fun MessengerAntiRecall.mirrorUriToVault(
+    ctx: Context,
+    mediaDir: File,
+    uriStr: String,
+    isVideo: Boolean = false,
+    docExt: String? = null,
+): String? {
     var httpConn: HttpURLConnection? = null
     return runCatching {
         val hash = hashKey(uriStr).take(24)
-        val safeTail = uriStr.substringAfterLast('/').substringBefore('?')
+        val rawTail = uriStr.substringAfterLast('/').substringBefore('?')
             .replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(40).ifEmpty { "bin" }
+        val safeDocExt = docExt?.lowercase()?.replace(Regex("[^a-z0-9]"), "")?.take(12)?.takeIf { it.isNotEmpty() }
+        val safeTail = if (safeDocExt != null && !rawTail.contains('.')) "${rawTail}.$safeDocExt" else rawTail
         val dstName = "${hash}_$safeTail"
         val dst = File(mediaDir, dstName)
         if (dst.isFile && dst.length() > 0L) return@runCatching dstName
         val tmp = File(mediaDir, "$dstName.tmp")
         val isHttp = uriStr.startsWith("https://") || uriStr.startsWith("http://")
-        var existing = if (isHttp && isVideo && tmp.isFile) tmp.length() else 0L
+        val isLarge = isVideo || safeDocExt != null
+        var existing = if (isHttp && isLarge && tmp.isFile) tmp.length() else 0L
         if (existing > MAX_SINGLE_MEDIA_BYTES) {
             tmp.delete()
             existing = 0L
         }
         var total = existing
         var expectedTotal = -1L
-        val buf = ByteArray(if (isVideo) 64 * 1024 else 16 * 1024)
+        val buf = ByteArray(if (isLarge) 64 * 1024 else 16 * 1024)
         var append = false
         val input = if (isHttp) {
             val conn = (URL(uriStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10_000
-                readTimeout = if (isVideo) 45_000 else 20_000
+                readTimeout = if (isLarge) 45_000 else 20_000
                 instanceFollowRedirects = true
                 if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
             }
@@ -1426,8 +1521,8 @@ internal fun MessengerAntiRecall.mirrorUriToVault(ctx: Context, mediaDir: File, 
         if (total > 0L && lengthOk && tmp.renameTo(dst)) {
             dstName
         } else {
-            // Keep .tmp for Range resume on large HTTP videos; remove on non-video or complete failure
-            if (!isHttp || !isVideo) tmp.delete()
+            // Keep .tmp for Range resume on large HTTP videos/docs; remove on non-large or complete failure
+            if (!isHttp || !isLarge) tmp.delete()
             null
         }
     }.also {
