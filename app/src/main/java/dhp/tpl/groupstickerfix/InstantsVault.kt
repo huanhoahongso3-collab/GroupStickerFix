@@ -226,8 +226,16 @@ object InstantsVault {
                 val dir = internalDir(appCtx)
                 val ext = if (isVideo) "mp4" else "jpg"
                 val finalFile = File(dir, "$id.$ext")
-                if (finalFile.exists() && finalFile.length() >= 8192L) {
-                    ensureInIndex(dir, Entry(id, finalFile.name, isVideo, finalFile.lastModified(), finalFile.length(), sender))
+                val existingLen = if (finalFile.exists()) finalFile.length() else 0L
+                val upgradingLowRes = if (!isVideo && existingLen in 8192L until 65_536L) {
+                    val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    runCatching { android.graphics.BitmapFactory.decodeFile(finalFile.absolutePath, opts) }
+                    opts.outWidth in 1 until 720 && opts.outHeight in 1 until 720
+                } else {
+                    false
+                }
+                if (existingLen >= 8192L && !upgradingLowRes) {
+                    ensureInIndex(dir, Entry(id, finalFile.name, isVideo, finalFile.lastModified(), existingLen, sender))
                     return@execute
                 }
 
@@ -260,8 +268,11 @@ object InstantsVault {
                 }
 
                 // Skip tiny blur/grid thumbnails (< 8 KB) so only full Instants are vaulted
-                if (tmpFile.length() < 8192L) {
+                if (tmpFile.length() < 8192L || (upgradingLowRes && tmpFile.length() <= existingLen)) {
                     tmpFile.delete()
+                    if (upgradingLowRes) {
+                        ensureInIndex(dir, Entry(id, finalFile.name, isVideo, finalFile.lastModified(), existingLen, sender))
+                    }
                     return@execute
                 }
 

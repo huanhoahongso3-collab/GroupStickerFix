@@ -899,8 +899,8 @@ object InstagramInstants {
                                     return
                                 }
                                 val orig = param.args.getOrNull(bmpIdx) as? Bitmap ?: return
-                                val targetW = orig.width.coerceAtLeast(360)
-                                val targetH = orig.height.coerceAtLeast(360)
+                                val targetW = orig.width.coerceAtLeast(1080)
+                                val targetH = orig.height.coerceAtLeast(1080)
                                 val replacement = decodeCroppedBitmap(file, targetW, targetH) ?: return
                                 param.args[bmpIdx] = replacement
                                 photoSwappedInShutter = true
@@ -1120,8 +1120,8 @@ object InstagramInstants {
                     // caption onto it — preserve that caption-burned cover bitmap!
                     val orig = param.args.getOrNull(bmpIdx) as? Bitmap
                     if (!videoSwappedInCtor || orig == null) {
-                        val tw = (orig?.width ?: 984).coerceAtLeast(360)
-                        val th = (orig?.height ?: 984).coerceAtLeast(360)
+                        val tw = (orig?.width ?: 1080).coerceAtLeast(1080)
+                        val th = (orig?.height ?: 1080).coerceAtLeast(1080)
                         extractVideoFirstFrame(file, tw, th)?.let { param.args[bmpIdx] = it }
                     }
                 }
@@ -1178,8 +1178,8 @@ object InstagramInstants {
                     return
                 }
                 val orig = param.args.getOrNull(bmpIdx) as? Bitmap ?: return
-                val targetW = orig.width.coerceAtLeast(360)
-                val targetH = orig.height.coerceAtLeast(360)
+                val targetW = orig.width.coerceAtLeast(1080)
+                val targetH = orig.height.coerceAtLeast(1080)
                 val replacement = decodeCroppedBitmap(file, targetW, targetH)
                 if (replacement != null) {
                     param.args[bmpIdx] = replacement
@@ -1561,9 +1561,12 @@ object InstagramInstants {
         }
     }
 
-    private val dimTokenRegex = Regex("[sp](\\d{2,4})x(\\d{2,4})")
+    private val dimTokenRegex = Regex("[sp_](\\d{2,4})x(\\d{2,4})")
 
     private fun scoreImageUrl(imgUrlObj: Any?, url: String): Long {
+        if (url.contains("/t51.2885-19/") || url.contains("profile_pic", ignoreCase = true)) {
+            return -1L
+        }
         if (imgUrlObj != null) {
             val w = runCatching { XposedHelpers.callMethod(imgUrlObj, "getWidth") as? Int }.getOrNull() ?: 0
             val h = runCatching { XposedHelpers.callMethod(imgUrlObj, "getHeight") as? Int }.getOrNull() ?: 0
@@ -1575,7 +1578,7 @@ object InstagramInstants {
             val h = m.groupValues[2].toLongOrNull() ?: 0L
             if (w > 0L && h > 0L) return w * h
         }
-        return 10_000_000L
+        return if (url.contains("stp=", ignoreCase = true)) 50_000L else 2_000_000L
     }
 
     private fun findBestImageUrl(root: Any): Pair<String, Long>? {
@@ -1591,6 +1594,7 @@ object InstagramInstants {
             val low = url.lowercase()
             if (low.substringBefore('?').contains(".mp4")) return
             val score = scoreImageUrl(imgUrlObj, url)
+            if (score < 0L) return
             if (score > bestScore) {
                 bestScore = score
                 bestUrl = url
