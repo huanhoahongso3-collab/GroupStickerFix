@@ -2,30 +2,30 @@
 
 This document explains how [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) implements Messenger Anti-Recall (pure Kotlin + **100% pure DexKit**, zero hardcoded obfuscated names, zero bundled third-party `.so` libraries) and how to diagnose or redo any piece of it on future Messenger versions.
 
-> **Branch note:** `main` uses pure Kotlin/DexKit only. All references below correspond to `main` at **`v2.6.4-rc2`**.
+> **Branch note:** `main` uses pure Kotlin/DexKit only (`0` hardcoded `X.*` literals, `0` `R.string.*` usages). All references below correspond to `main` (through `b4dfa10`, post-`v2.6.4-rc2`).
 > **Testing note:** Verified live after `kill -9` cold starts on:
-> - **E2EE 1:1 chats (`e2ee=true`):** text, full-res photos (multi-photo deep-clone, no blur/spinner hang), locally saved videos (including **full 100% proactive download past ExoPlayer's ~50s / ~4.2 MB buffer cap** via `ArE2eeVideoDl.kt` — verified live on `k=410808642` / `7544934243319885529`, `16,695,998 / 16,695,998 B` in `21.7s` while `.v3.exo` stopped at `4,186,430 B`; plus `_play.mp4` clamped fallback & `_play.mp4` → `_video.mp4` rescue after restart), voice/audio (`410808079`), custom **stickers (`STICKER_ASSET` / `5nd`, `66,072 B` PNG)**, **GIFs (`PHOTO` / `5na`, `1,119,780 B` & `270,637 B` `.gif`)**, and **shared links / Facebook posts (`XMA` / `5nh`)** with full URL & caption capture.
-> - **Open/Group chats (`e2ee=false`):** text, full-res photos (multi-photo unique deterministic 16-digit IDs so photo 2/3 open properly), locally saved videos (`13.57s` / `1.92s` duration fix & HTTP `Range` resume), voice/audio (`4,242,513 B`), store **stickers (`STICKER` / `5nc`)**, warm/live **GIFs** (`242,472 B` animated WebP `ANIM`/`ANMF`), and **shared links / XMA**.
+> - **E2EE 1:1 chats (`e2ee=true`):** text, full-res photos (multi-photo deep-clone, no blur/spinner hang), locally saved videos (including **full 100% proactive download past ExoPlayer's ~50s / ~4.2 MB buffer cap** via `ArE2eeVideoDl.kt` — verified live on `k=410808642` / `7544934243319885529`, `16,695,998 / 16,695,998 B` in `21.7s` while `.v3.exo` stopped at `4,186,430 B`; plus `_play.mp4` clamped fallback & `_play.mp4` → `_video.mp4` rescue after restart), **documents/files (`DOC` / `5ng`)** (proactive `e2ee-doc-dl` download verified live on `.pdf` `3,167,705 B` in `244 ms`, `437,505 B` in `105 ms`, and cold-start `.docx` `48,409 B` in `158 ms`, with `doc-fix remapped=1/1 size=<bytes>`), voice/audio (`410808079`), custom **stickers (`STICKER_ASSET` / `5nd`, `66,072 B` PNG)**, **GIFs (`PHOTO` / `5na`, `1,119,780 B` & `270,637 B` `.gif`)**, and **shared links / Facebook posts (`XMA` / `5nh`)** with full URL & caption capture.
+> - **Open/Group chats (`e2ee=false`):** text, full-res photos (multi-photo unique deterministic 16-digit IDs so photo 2/3 open properly), locally saved videos (`13.57s` / `1.92s` duration fix & HTTP `Range` resume), **documents/files** (recalled `XMA` `5nh` links converted to native `DOC` `5ng` backed by local `file://` with real byte size from disk; verified live on recalled `.pdf` `437,505 B` and cold-start `.docx` `48,409 B`), voice/audio (`4,242,513 B`), store **stickers (`STICKER` / `5nc`)**, warm/live **GIFs** (`242,472 B` animated WebP `ANIM`/`ANMF`), and **shared links / XMA**.
 > - **View-Once isolation (`MessengerInstants.kt`):** `MediaViewFragment` is strictly gated via `isViewOnceMediaViewer(frag)` (`arguments`, `message_key`, `media_message_items_key`, `MediaMessageItem`, `EphemeralMediaData`/`EphemeralMediaType`/`EphemeralMediaState`) so normal photos and videos never show the View-Once button or copy to `gsf_vo_video.mp4`.
 > - **Background stability:** Fixed the `libstartup.so` `UtilityContext` 93–100% CPU deadlock (`EXCESSIVE CPU USAGE` / fake "no network" stalls) by switching the background pump to passive `addObserver` delivery (at most 1 fallback `reqFetch(0)` at `600 ms` only when `obsDelivered == false` and network is validated) with Messenger's real `args[3]` executor. Verified across 11 consecutive background pumps: `UtilityContext = 0:00.06 (0.0% CPU)`.
 > - **Known partial issue:** Some cold-start Open/Group GIF rows (`cTypeCol=3`, `exts=[mp4, webp, webp]` on `cdn.fbsbx.com/v/t59.2708-21/`) still get archived as `VIDEO` (`5nf`) when an earlier `video/` MIME column sets `isVideo = true` before the learned `isGifByCol` check runs.
 
 ---
 
-## Module Layout (`v2.6.4-rc2`)
+## Module Layout (`main`, post-`v2.6.4-rc2`)
 
 All files share `package dhp.tpl.groupstickerfix` using `internal` extension functions on `MessengerAntiRecall` (zero behavior change on split, 100% pure DexKit):
 
 | File | Lines | Responsibility |
 | --- | ---: | --- |
-| [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) | 1,003 | Core constants, shared state, `install()`, context hook, `isUnsentHook`, `adapterHook`, live cache, prefix/clone helpers |
+| [MessengerAntiRecall.kt](app/src/main/java/dhp/tpl/groupstickerfix/MessengerAntiRecall.kt) | 1,027 | Core constants, shared state, `install()`, context hook, `isUnsentHook`, `adapterHook` (incl. `preferDiskDoc` & transient `6sP` `recalledKeys` guard), live cache, prefix/clone helpers |
 | [ArResolvers.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArResolvers.kt) | 891 | Pure-DexKit resolvers (getters, models, adapter, poison metadata, deleted flags) |
 | [ArBackgroundPump.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBackgroundPump.kt) | 1,116 | Notification hooks, recall alerts, passive headless `MailboxThreadDataSource` pump |
-| [ArColdStart.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArColdStart.kt) | 1,350 | `.bak`-backed template persistence, `attach_type_meta.json` learning, cold-start extractors |
+| [ArColdStart.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArColdStart.kt) | 1,519 | `.bak`-backed template persistence (incl. `doc_template.json` & `open_doc_template.json`), `rewriteDocTemplateFields()`, `DOC_FILE_EXT_REGEX`, `attach_type_meta.json` learning, cold-start extractors |
 | [ArPhotoHelper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArPhotoHelper.kt) | 648 | Photo quality scoring, TAM resolution/backfill, `promoteThumbnailToFullRes()` |
 | [ArMp4Helper.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArMp4Helper.kt) | 969 | MP4 box parser & `clampPartialMp4()`, locked `.v3.exo` assembly, duration/DASH helpers |
-| [ArE2eeVideoDl.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArE2eeVideoDl.kt) | 407 | Proactive full E2EE video downloader via DexKit-resolved `E2EEStreamingDataSourceInternal` (`DataSpec` range resume past ~50s ExoPlayer buffer cap) |
-| [ArVault.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArVault.kt) | 1,514 | `XMA`/link capture & filtering, snapshots, disk vault, media mirroring, pruning, `updateVaultVideoRecordMedia()`, `rebuild*Message()` |
+| [ArE2eeVideoDl.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArE2eeVideoDl.kt) | 509 | Proactive full E2EE video & document (`isDoc`) downloader via DexKit-resolved `E2EEStreamingDataSourceInternal` (`DataSpec` range resume past ~50s ExoPlayer buffer cap; `<hash>_doc.<ext>` queue) |
+| [ArVault.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArVault.kt) | 1,786 | `XMA`/link capture & filtering, `buildOpenDocSnapshotFromXma()`, snapshots, disk vault, media mirroring (`64 KB` buffer, HTTP `Range` resume, `45s` timeout), pruning, `updateVaultVideoRecordMedia()`, `rebuild*Message()` (incl. `Doc` byte-size sync from local file) |
 | [ArBorderHooks.kt](app/src/main/java/dhp/tpl/groupstickerfix/antirecall/ArBorderHooks.kt) | 1,217 | Recalled borders, corner-radius matching, Litho/DiffUtil/`equals` hooks |
 
 > **Localization:** All user-facing Anti-Recall strings (cold-start tip, notification channel/title/body, `[Recalled]` prefix, and fallback summaries) are centralized in pure Kotlin [Strings.kt](app/src/main/java/dhp/tpl/groupstickerfix/Strings.kt) so EN/VI switching works identically on both root LSPosed and non-root LSPatch.
@@ -42,7 +42,7 @@ All files share `package dhp.tpl.groupstickerfix` using `internal` extension fun
 | **Voice / Audio** | `AUDIO` (`5nZ`) | Verified live | Verified live | Template-free cold-start capture + `remappedPaths[uriStr]` local remap |
 | **Stickers** | `STICKER` (`5nc`) & `STICKER_ASSET` (`5nd`) | Verified live (`5nd` custom PNG/WebP + `5nc`) | Verified live (`5nc` store/thumbs-up) | Dedicated `sticker_asset_template.json` / `open_sticker_asset_template.json` seeds + `attach_type_meta.json` |
 | **GIFs** | `PHOTO` (`5na`) | Verified live | Warm verified live; cold-start *partial* | Dedicated `gif_template.json` / `open_gif_template.json` seeds; some Open cold-start GIFs with `video/` MIME + `.mp4` + `.webp` still archive as `VIDEO` |
-| **Docs / Files** | `DOC` (`5ng`) | Supported | Supported | Parcelable snapshot restore |
+| **Docs / Files** | `DOC` (`5ng`) | Verified live (`.pdf`, cold-start `.docx`) | Verified live (recalled `XMA` → `DOC` `.pdf`, cold-start `.docx`) | Proactive E2EE `e2ee-doc-dl` (`<hash>_doc.<ext>`, bypasses `YsG` video/MP4 logic); cold-start `doc_template.json` & `open_doc_template.json` with structural `rewriteDocTemplateFields()`; Open/Group `buildOpenDocSnapshotFromXma()` + `preferDiskDoc` converts recalled `XMA` (`5nh`) links to native `DOC` (`5ng`) (non-recalled live files stay `5nh`); `rebuildDocMessage()` populates `Doc`'s primitive `long` byte size from the local mirrored file (prevents `0 bytes` display) |
 | **XMA / Links** | `XMA` (`5nh`) | Verified live | Verified live | Recursive `String`/`CharSequence`/`Uri`/`Iterable`/`Array` + `msgList` row URL/text capture, `l.facebook.com`/`lm.facebook.com`/`l.messenger.com` `/l.php?u=` unwrapping, `RICHER_RECORD_TYPES` protection, internal metadata & `access_token=` filtering |
 
 ---
@@ -67,8 +67,8 @@ Incoming Message (Foreground or Background)
   │         └─ Phase 2 (coalesced on recordIoExecutor): MERGE media + tam maps into JSON
   │
   └─ Case B (Tombstone / E2EE-wiped / recalled)
-       ├─ recalledKeys.addAll(keys)
-       ├─ 1) liveCache[keys] (only if isUsableMessageForCache == true)
+       ├─ if (hasRealRecallSignal) recalledKeys.addAll(keys)   // ignores transient 6sP placeholders
+       ├─ 1) liveCache[keys] (only if isUsableMessageForCache == true; skips stale XMA when preferDiskDoc)
        ├─ 2) restoreFromDiskVault(ctx, msg, keys)
        ├─ 3) notifTextFallback[keys] (pre-open notification text)
        └─ prepareRecalledMessage(msg, forceClone = true, keys)
