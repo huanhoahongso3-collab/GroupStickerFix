@@ -2,6 +2,7 @@ package dhp.tpl.groupstickerfix
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Looper
 import android.os.Parcel
@@ -522,36 +523,105 @@ internal fun MessengerAntiRecall.isAlreadyPromotedPhoto(msg: Any): Boolean {
     return true
 }
 
+private data class PhotoDimFields(
+    val photoHeight: Field?,
+    val photoWidth: Field?,
+    val thumbHeight: Field?,
+    val thumbWidth: Field?,
+    val aspectRatio: Field?,
+)
+
+private val photoDimFieldsCache = java.util.concurrent.ConcurrentHashMap<Class<*>, PhotoDimFields>()
+
+private fun resolvePhotoDimFields(item: Any): PhotoDimFields {
+    val cls = item.javaClass
+    photoDimFieldsCache[cls]?.let { return it }
+
+    var photoH: Field? = null
+    var photoW: Field? = null
+    var thumbH: Field? = null
+    var thumbW: Field? = null
+    val sentinel = 7654321
+
+    for (f in cls.declaredFields) {
+        if (Modifier.isStatic(f.modifiers) || f.type != Int::class.javaPrimitiveType) continue
+        runCatching {
+            f.isAccessible = true
+            val orig = f.getInt(item)
+            try {
+                f.setInt(item, sentinel)
+                val s = item.toString()
+                when {
+                    s.contains("photoHeightPx=$sentinel") -> photoH = f
+                    s.contains("photoWidthPx=$sentinel") -> photoW = f
+                    s.contains("thumbnailHeightPx=$sentinel") -> thumbH = f
+                    s.contains("thumbnailWidthPx=$sentinel") -> thumbW = f
+                    photoH == null && s.contains("height=$sentinel") -> photoH = f
+                    photoW == null && s.contains("width=$sentinel") -> photoW = f
+                }
+            } finally {
+                f.setInt(item, orig)
+            }
+        }
+    }
+
+    val aspectField = runCatching {
+        if (!item.toString().contains("aspectRatio=")) return@runCatching null
+        val floats = cls.declaredFields.filter {
+            !Modifier.isStatic(it.modifiers) &&
+                (it.type == java.lang.Float::class.java || it.type == Float::class.javaPrimitiveType)
+        }
+        floats.singleOrNull()?.apply { isAccessible = true }
+    }.getOrNull()
+
+    return PhotoDimFields(photoH, photoW, thumbH, thumbW, aspectField).also {
+        photoDimFieldsCache[cls] = it
+    }
+}
+
 internal fun MessengerAntiRecall.applyRealPhotoBoundsIfTemplate(item: Any, localFileUri: String) {
     val path = extractLocalFilePath(localFileUri) ?: return
-    val dimFields = item.javaClass.declaredFields
-        .filter { !Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
-        .sortedBy { it.name }
-        .mapNotNull { f ->
-            runCatching {
-                f.isAccessible = true
-                val v = f.getInt(item)
-                if (v > 50) f to v else null
-            }.getOrNull()
-        }
-    // Expect (fullW, fullH, thumbW, thumbH) where pair 0..1 matches pair 2..3 (or 2 fields W, H).
-    val isQuad = dimFields.size == 4 &&
-        dimFields[0].second == dimFields[2].second &&
-        dimFields[1].second == dimFields[3].second
-    val isPair = dimFields.size == 2
-    if (!isQuad && !isPair) return
     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     runCatching { BitmapFactory.decodeFile(path, opts) }
-    val rw = opts.outWidth
-    val rh = opts.outHeight
+    var rw = opts.outWidth
+    var rh = opts.outHeight
     if (rw <= 0 || rh <= 0) return
-    if (dimFields[0].second == rw && dimFields[1].second == rh) return
+
+    val orientation = runCatching {
+        ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    if (orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+        orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+        orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+        orientation == ExifInterface.ORIENTATION_TRANSVERSE
+    ) {
+        val tmp = rw; rw = rh; rh = tmp
+    }
+
+    val fields = resolvePhotoDimFields(item)
+    val hasAny = fields.photoHeight != null || fields.photoWidth != null ||
+        fields.thumbHeight != null || fields.thumbWidth != null
+    if (!hasAny) return
+
     runCatching {
-        dimFields[0].first.setInt(item, rw)
-        dimFields[1].first.setInt(item, rh)
-        if (isQuad) {
-            dimFields[2].first.setInt(item, rw)
-            dimFields[3].first.setInt(item, rh)
+        var changed = false
+        fields.photoHeight?.let { f -> if (f.getInt(item) != rh) { f.setInt(item, rh); changed = true } }
+        fields.photoWidth?.let { f -> if (f.getInt(item) != rw) { f.setInt(item, rw); changed = true } }
+        fields.thumbHeight?.let { f -> if (f.getInt(item) != rh) { f.setInt(item, rh); changed = true } }
+        fields.thumbWidth?.let { f -> if (f.getInt(item) != rw) { f.setInt(item, rw); changed = true } }
+        fields.aspectRatio?.let { f ->
+            if (f.get(item) != null) {
+                val ratio = rw.toFloat() / rh.toFloat()
+                if (f.get(item) != ratio) {
+                    f.set(item, ratio)
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            XposedBridge.log(
+                "$TAG: [msgr-ar] photo-bounds fixed ${item.javaClass.simpleName} -> ${rw}x$rh (exif=$orientation)"
+            )
         }
     }
 }
