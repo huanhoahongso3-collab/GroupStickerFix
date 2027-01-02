@@ -210,6 +210,8 @@ object MessengerAntiRecall {
     internal const val OPEN_PHOTO_TEMPLATE_FILE = "open_photo_template.json"
     internal const val VIDEO_TEMPLATE_FILE = "video_template.json"
     internal const val OPEN_VIDEO_TEMPLATE_FILE = "open_video_template.json"
+    internal const val DOC_TEMPLATE_FILE = "doc_template.json"
+    internal const val OPEN_DOC_TEMPLATE_FILE = "open_doc_template.json"
     internal const val STICKER_ASSET_TEMPLATE_FILE = "sticker_asset_template.json"
     internal const val OPEN_STICKER_ASSET_TEMPLATE_FILE = "open_sticker_asset_template.json"
     internal const val GIF_TEMPLATE_FILE = "gif_template.json"

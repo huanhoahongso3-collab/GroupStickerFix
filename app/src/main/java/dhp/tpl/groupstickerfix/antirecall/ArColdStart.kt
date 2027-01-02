@@ -386,6 +386,76 @@ internal fun MessengerAntiRecall.persistVideoTemplateIfNeeded(ctx: Context, json
     saveMediaTemplateIfNeeded(ctx, targetFile, b64, msgId)
 }
 
+internal fun MessengerAntiRecall.persistDocTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
+    val arr = json.optJSONArray("items") ?: return
+    val b64 = arr.optString(0).takeIf { it.isNotEmpty() } ?: return
+    val raw = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
+    val ascii = raw.replace(0.toByte()).decodeToString()
+    if (ascii.contains("file://")) return
+    val isTam = ascii.contains(".tam-attachment/")
+    val isOpen = !isTam && (ascii.contains("https://") || ascii.contains("http://"))
+    val targetFile: String = when {
+        isTam -> DOC_TEMPLATE_FILE
+        isOpen -> OPEN_DOC_TEMPLATE_FILE
+        else -> return
+    }
+    saveMediaTemplateIfNeeded(ctx, targetFile, b64, msgId, label = "doc")
+}
+
+private val DOC_FILE_EXT_REGEX = Regex(
+    """\.(pdf|zip|rar|7z|doc|docx|xls|xlsx|ppt|pptx|txt|csv|apk|json|xml|md|rtf|odt|ods|odp|epub)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun MessengerAntiRecall.guessDocMimeFromName(fileName: String): String {
+    return when (fileName.substringAfterLast('.', "").lowercase()) {
+        "pdf" -> "application/pdf"
+        "zip" -> "application/zip"
+        "rar" -> "application/x-rar-compressed"
+        "7z" -> "application/x-7z-compressed"
+        "doc" -> "application/msword"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "xls" -> "application/vnd.ms-excel"
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "ppt" -> "application/vnd.ms-powerpoint"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "txt", "md", "log" -> "text/plain"
+        "csv" -> "text/csv"
+        "json" -> "application/json"
+        "xml" -> "application/xml"
+        "apk" -> "application/vnd.android.package-archive"
+        else -> "application/octet-stream"
+    }
+}
+
+internal fun MessengerAntiRecall.rewriteDocTemplateFields(
+    docItem: Any,
+    newUri: String,
+    fileName: String,
+    mimeType: String,
+    fileSize: Long,
+) {
+    val newUuid = java.util.UUID.randomUUID().toString().uppercase()
+    for (f in docItem.javaClass.declaredFields) {
+        if (Modifier.isStatic(f.modifiers)) continue
+        runCatching {
+            f.isAccessible = true
+            when {
+                Uri::class.java.isAssignableFrom(f.type) -> f.set(docItem, Uri.parse(newUri))
+                f.type == Long::class.javaPrimitiveType -> if (fileSize >= 0L) f.setLong(docItem, fileSize)
+                f.type == String::class.java -> {
+                    val cur = (f.get(docItem) as? String).orEmpty()
+                    when {
+                        cur.contains('/') -> f.set(docItem, mimeType)
+                        UUID_REGEX.matches(cur) -> f.set(docItem, newUuid)
+                        cur.contains('.') || cur.isNotEmpty() -> if (fileName.isNotEmpty()) f.set(docItem, fileName)
+                    }
+                }
+            }
+        }
+    }
+}
+
 internal fun MessengerAntiRecall.persistStickerAssetTemplateIfNeeded(ctx: Context, json: JSONObject, msgId: String?) {
     val b64 = json.optString("item").takeIf { it.isNotEmpty() } ?: return
     val raw = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
@@ -802,7 +872,11 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
         }
     }
     val loadValidTemplate: (String) -> JSONObject? = { fname ->
-        val expectedCls = if (fname == VIDEO_TEMPLATE_FILE || fname == OPEN_VIDEO_TEMPLATE_FILE) VIDEO_CLS else PHOTO_CLS
+        val expectedCls = when (fname) {
+            VIDEO_TEMPLATE_FILE, OPEN_VIDEO_TEMPLATE_FILE -> VIDEO_CLS
+            DOC_TEMPLATE_FILE, OPEN_DOC_TEMPLATE_FILE -> DOC_CLS
+            else -> PHOTO_CLS
+        }
         val o = readTemplateJsonWithBackup(vaultRoot, fname)
         if (o != null && o.optLong("ver", -1L) == appVersionCode && o.optString("item").isNotEmpty()) {
             val ok = unmarshalParcelableBase64(o.optString("item"), expectedCls, cl) != null
@@ -844,6 +918,9 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
         val rowPks = LinkedHashSet<Long>()
         var isVideo = false
         var isAudio = false
+        var isDoc = false
+        var docMime: String? = null
+        var docFileName: String? = null
         var skipNonPhoto = false
 
         for (col in 0 until colLimit) {
@@ -869,6 +946,15 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                 if (s.startsWith("audio/")) isAudio = true
                 skipNonPhoto = true
                 if (diagTokens.size < 16) diagTokens.add("c$col:$s")
+            } else if (s.startsWith("ls://circleicon?icon=document")) {
+                isDoc = true
+                skipNonPhoto = true
+                if (diagTokens.size < 16) diagTokens.add("c$col:ls://circleicon?icon=document")
+            } else if (s.startsWith("application/") || s == "text/plain" || s == "text/csv") {
+                isDoc = true
+                if (docMime == null) docMime = s
+                skipNonPhoto = true
+                if (diagTokens.size < 16) diagTokens.add("c$col:$s")
             } else if (s.startsWith("image/") && mime == null) {
                 mime = s
                 if (diagTokens.size < 16) diagTokens.add("c$col:$s")
@@ -892,15 +978,26 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
             } else if (isUuidStr(s)) {
                 rowUuids.add(s.uppercase())
                 if (diagTokens.size < 16) diagTokens.add("c$col:uuid")
-            } else if (diagTokens.size < 16 &&
-                (s.contains("tam") || s.contains("://") || s.contains("/") || s.startsWith("att.") || s.startsWith("prev.") || s.length in 32..64)
-            ) {
-                val tag = when {
-                    s.contains("://") -> s.substringBefore("://") + "://" + s.substringAfter("://").substringBefore('/').take(24)
-                    s.startsWith("tam-") -> s.substringBefore(':').take(20)
-                    else -> "str(len=${s.length})"
+            } else {
+                if (docFileName == null && !s.contains('/') && !s.contains('\\') && s.length in 3..120 && DOC_FILE_EXT_REGEX.containsMatchIn(s)) {
+                    docFileName = s
                 }
-                diagTokens.add("c$col:$tag")
+                if (diagTokens.size < 16 &&
+                    (s.contains("tam") || s.contains("://") || s.contains("/") || s.startsWith("att.") || s.startsWith("prev.") || s.length in 32..64)
+                ) {
+                    val tag = when {
+                        s.contains("://") -> s.substringBefore("://") + "://" + s.substringAfter("://").substringBefore('/').take(24)
+                        s.startsWith("tam-") -> s.substringBefore(':').take(20)
+                        else -> "str(len=${s.length})"
+                    }
+                    diagTokens.add("c$col:$tag")
+                }
+            }
+        }
+        if (!isDoc && !isVideo && !isAudio && mime == null) {
+            if (rowHttpUrls.any { DOC_FILE_EXT_REGEX.containsMatchIn(it.substringBefore('?')) }) {
+                isDoc = true
+                skipNonPhoto = true
             }
         }
         if (rowUris.isEmpty() && !skipNonPhoto && mime != null && rowPks.isNotEmpty() && rowUuids.isNotEmpty()) {
@@ -1181,6 +1278,78 @@ internal fun MessengerAntiRecall.extractColdStartPhotosFromRow(ctx: Context, msg
                 )
                 continue
             }
+        }
+        if (isDoc) {
+            val isOpenDoc = rowHttpUrls.isNotEmpty() && rowPks.isEmpty()
+            val directUrl = if (rowHttpUrls.isNotEmpty()) {
+                rowHttpUrls.firstOrNull { u ->
+                    val low = u.lowercase()
+                    low.contains("cdn.fbsbx.com") && !low.contains("rsrc.php")
+                } ?: rowHttpUrls.firstOrNull { u ->
+                    val low = u.lowercase()
+                    !low.contains("l.facebook.com") && !low.contains("lm.facebook.com") && !low.contains("l.messenger.com")
+                } ?: unwrapFacebookRedirectUrl(rowHttpUrls.first())
+            } else null
+            val resolvedUri = when {
+                isOpenDoc && directUrl != null -> directUrl
+                rowUris.isNotEmpty() -> fullUri ?: rowUris.first()
+                rowPks.isNotEmpty() && rowUuids.isNotEmpty() ->
+                    "msys://com.facebook.orca.tam-attachment/${rowPks.first()}/${rowUuids.first()}?content_type=1&is_decouple_tam=true"
+                directUrl != null -> directUrl
+                else -> null
+            }
+            if (resolvedUri != null) {
+                val fName = docFileName?.takeIf { it.isNotEmpty() }
+                    ?: resolvedUri.substringAfterLast('/').substringBefore('?').takeIf { it.contains('.') && it.length <= 120 }
+                    ?: "file.bin"
+                val fMime = docMime ?: guessDocMimeFromName(fName)
+                val dObj = if (resolvedUri.startsWith("msys://")) {
+                    loadValidTemplate(DOC_TEMPLATE_FILE)
+                } else {
+                    loadValidTemplate(OPEN_DOC_TEMPLATE_FILE) ?: loadValidTemplate(DOC_TEMPLATE_FILE)
+                }
+                if (dObj != null) {
+                    val dItem = unmarshalParcelableBase64(dObj.optString("item"), DOC_CLS, cl)
+                    if (dItem != null) {
+                        rewriteDocTemplateFields(dItem, resolvedUri, fName, fMime, 0L)
+                        val b64 = (dItem as? Parcelable)?.let { marshalParcelableBase64(it) }
+                        if (b64 != null) {
+                            val dJson = JSONObject().apply {
+                                put("ver", appVersionCode)
+                                put("ts", System.currentTimeMillis())
+                                put("type", TYPE_DOC)
+                                put("items", JSONArray().put(b64))
+                                put("firstFileName", fName)
+                                put("summary", Strings.summaryFile(Strings.isVietnamese(resolveAppContext()), fName, 1))
+                            }
+                            archiveSnapshotAsync(ctx, MemorySnapshot(dJson, emptyList(), listOf(resolvedUri)), keys)
+                            XposedBridge.log(
+                                "$TAG: [msgr-ar] cold-start archived DOC k=$primaryKey open=${!resolvedUri.startsWith("msys://")} " +
+                                    "ext=${fName.substringAfterLast('.', "").take(8)} mime=$fMime"
+                            )
+                            return true
+                        }
+                    }
+                } else if (!resolvedUri.startsWith("msys://")) {
+                    // Fallback without doc template yet: save XMA/link AND immediately download the file bytes!
+                    val xJson = JSONObject().apply {
+                        put("ver", appVersionCode)
+                        put("ts", System.currentTimeMillis())
+                        put("type", TYPE_XMA)
+                        put("text", "${Strings.summaryFile(Strings.isVietnamese(resolveAppContext()), fName, 1)}\n$resolvedUri")
+                        put("urls", JSONArray().put(resolvedUri))
+                        put("firstFileName", fName)
+                    }
+                    archiveSnapshotAsync(ctx, MemorySnapshot(xJson, emptyList(), listOf(resolvedUri)), keys)
+                    XposedBridge.log(
+                        "$TAG: [msgr-ar] cold-start archived DOC-LINK k=$primaryKey ext=${fName.substringAfterLast('.', "").take(8)} (no doc template yet)"
+                    )
+                    return true
+                } else {
+                    XposedBridge.log("$TAG: [msgr-ar] cold-start doc skip k=$primaryKey (no doc_template yet)")
+                }
+            }
+            continue
         }
         if (rowUris.isEmpty() || (skipNonPhoto && mime == null)) {
             XposedBridge.log(

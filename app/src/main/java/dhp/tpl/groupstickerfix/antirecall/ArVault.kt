@@ -47,6 +47,7 @@ internal fun MessengerAntiRecall.archiveMessageAsync(
     when (record.json.optString("type")) {
         TYPE_PHOTO -> persistPhotoTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
         TYPE_VIDEO -> persistVideoTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
+        TYPE_DOC -> persistDocTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
         TYPE_STICKER_ASSET -> persistStickerAssetTemplateIfNeeded(ctx, record.json, keys.firstOrNull())
     }
     archiveSnapshotAsync(ctx, record, keys)
@@ -1272,6 +1273,7 @@ internal fun MessengerAntiRecall.rebuildDocMessage(
     val copyOf = immutableListCopyOf ?: return null
     val cl = model.msgCls.classLoader ?: return null
     val arr = json.optJSONArray("items") ?: return null
+    resolveAppContext()?.let { ctx -> persistDocTemplateIfNeeded(ctx, json, cacheKeys.firstOrNull()) }
     val items = ArrayList<Any>(arr.length())
     val hintExt = json.optString("firstFileName")
         .substringAfterLast('.', "")
