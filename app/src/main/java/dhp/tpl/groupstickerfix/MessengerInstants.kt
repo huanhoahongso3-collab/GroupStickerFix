@@ -1544,37 +1544,86 @@ object MessengerInstants {
         val cl = lp.classLoader
         var hookedCount = 0
 
-        // 1) E2EE MSYS TAM mutation (runTamClientThreadUpdateEphemeralMediaStatus)
+        // 1) SDK View-Once Action Sender (SdkViewOnceActionSendBinder)
         runCatching {
-            val tamMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_view_once_tam_v2") { bridge ->
+            val sdkMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_vo_sdk_binder_v1") { bridge ->
                 bridge.findMethod(
                     org.luckypray.dexkit.query.FindMethod.create().matcher(
                         org.luckypray.dexkit.query.matchers.MethodMatcher.create()
-                            .usingStrings("runTamClientThreadUpdateEphemeralMediaStatus")
+                            .usingStrings("SdkViewOnceActionSendBinder", "openedViewOnceMessage: type=VIEW_ONCE_ACTION otid=")
+                            .returnType(Void.TYPE)
                     )
                 ).ifEmpty { null }
             }
-            if (!tamMethods.isNullOrEmpty()) {
-                for (m in tamMethods) {
-                    if (Modifier.isAbstract(m.modifiers) || m.isSynthetic || m.returnType == String::class.java) continue
+            if (!sdkMethods.isNullOrEmpty()) {
+                for (m in sdkMethods) {
+                    if (Modifier.isAbstract(m.modifiers) || m.isSynthetic) continue
+                    if (runCatching { m.declaringClass.getDeclaredField("\$t") }.isSuccess) continue
                     XposedBridge.hookMethod(m, object : XC_MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_INFINITE)) return
-                            param.result = when (m.returnType) {
-                                Boolean::class.javaPrimitiveType -> false
-                                else -> null
-                            }
-                            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] blocked TAM ephemeral status update (${m.declaringClass.simpleName}.${m.name})")
+                            param.result = null
+                            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] blocked SdkViewOnceActionSendBinder (${m.declaringClass.simpleName}.${m.name})")
                         }
                     })
                     hookedCount++
                 }
             }
         }.onFailure {
-            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] TAM hook failed: $it")
+            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] SdkViewOnceActionSendBinder hook failed: $it")
         }
 
-        // 2) Open Chat / Broadcast SDK state update remote data source & coroutine
+        // 2) MDCore View-Once Action Sender (MDCoreViewOnceActionSendBinder)
+        runCatching {
+            val mdCoreMethods = Resolver.resolve(lp, modulePath, Resolver.ANY, "msgr_vo_mdcore_binder_v1") { bridge ->
+                bridge.findMethod(
+                    org.luckypray.dexkit.query.FindMethod.create().matcher(
+                        org.luckypray.dexkit.query.matchers.MethodMatcher.create()
+                            .usingStrings("MDCoreViewOnceActionSendBinder", "raven_view_non_otid_target")
+                            .returnType(Void.TYPE)
+                    )
+                ).ifEmpty { null }
+            }
+            if (!mdCoreMethods.isNullOrEmpty()) {
+                for (m in mdCoreMethods) {
+                    if (Modifier.isAbstract(m.modifiers) || m.isSynthetic) continue
+                    if (runCatching { m.declaringClass.getDeclaredField("\$t") }.isSuccess) continue
+                    XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_INFINITE)) return
+                            param.result = null
+                            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] blocked MDCoreViewOnceActionSendBinder (${m.declaringClass.simpleName}.${m.name})")
+                        }
+                    })
+                    hookedCount++
+                }
+            }
+        }.onFailure {
+            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] MDCoreViewOnceActionSendBinder hook failed: $it")
+        }
+
+        // 3) MSYS TAM safeDispatchToDbConnectionAndResolve ("TamClientThreadUpdateEphemeralMediaStatus")
+        runCatching {
+            val featureCls = XposedHelpers.findClass("com.facebook.msys.mca.MailboxFeature", cl)
+            val hooks = XposedBridge.hookAllMethods(
+                featureCls,
+                "safeDispatchToDbConnectionAndResolve",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_VIEW_ONCE_INFINITE)) return
+                        if (param.args?.any { it == "TamClientThreadUpdateEphemeralMediaStatus" } == true) {
+                            param.result = null
+                            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] blocked TAM safeDispatch (TamClientThreadUpdateEphemeralMediaStatus)")
+                        }
+                    }
+                },
+            )
+            hookedCount += hooks.size
+        }.onFailure {
+            XposedBridge.log("${Resolver.TAG}: [msgr-vo-inf] TAM safeDispatch hook failed: $it")
+        }
+
+        // 4) Open Chat / Broadcast SDK state update remote data source & coroutine
         for (clsName in listOf(
             "com.facebook.xapp.messaging.composer.broadcast.sdk.sender.viewonce.repo.remote.UpdateEphemeralMediaStateRemoteDataSource",
             "com.facebook.xapp.messaging.composer.broadcast.sdk.sender.viewonce.repo.UpdateEphemeralMediaStateRepository\$updateEphemeralMediaState\$1",
