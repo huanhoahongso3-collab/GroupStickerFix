@@ -881,19 +881,6 @@ class SettingsActivity : ComponentActivity() {
                                         onOpenUrl = { url ->
                                             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                                         },
-                                        onExportConfig = {
-                                            exportConfigLauncher.launch("groupstickerfix-config.json")
-                                        },
-                                        onImportConfig = {
-                                            importConfigLauncher.launch(arrayOf("application/json", "*/*"))
-                                        },
-                                        onToggleAltIcon = {
-                                            val next = !altIconActive
-                                            runCatching {
-                                                applyLauncherIcon(prefs, alt = next, versionCode = installedCode)
-                                                altIconActive = next
-                                            }
-                                        },
                                     )
 
                                     MainTab.ABOUT -> AboutTabContent(
@@ -1730,7 +1717,7 @@ private fun AboutTabContent(
         }
 
         item(key = "config_backup") {
-            SettingsCard(ComposeIcons.Download, Strings.configBackupTitle(vi)) {
+            SettingsCard(ComposeIcons.Tune, Strings.configBackupTitle(vi)) {
                 Text(
                     Strings.configBackupSubtitle(vi),
                     style = MaterialTheme.typography.bodySmall,
@@ -1744,7 +1731,7 @@ private fun AboutTabContent(
                         onClick = onExportConfig,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(ComposeIcons.Upload, null, modifier = Modifier.size(18.dp))
+                        Icon(ComposeIcons.OpenInNew, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
                             Strings.configExportBtn(vi),
@@ -1757,7 +1744,7 @@ private fun AboutTabContent(
                         onClick = onImportConfig,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(ComposeIcons.Download, null, modifier = Modifier.size(18.dp))
+                        Icon(ComposeIcons.SystemUpdate, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
                             Strings.configImportBtn(vi),
