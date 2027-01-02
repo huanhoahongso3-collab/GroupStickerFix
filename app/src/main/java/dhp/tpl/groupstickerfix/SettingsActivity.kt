@@ -38,6 +38,8 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -235,6 +237,7 @@ class SettingsActivity : ComponentActivity() {
 
             var showAntiRecallDialog by remember { mutableStateOf(false) }
             var showForceStopDialog by remember { mutableStateOf(false) }
+            var showThemeMenu by remember { mutableStateOf(false) }
 
             // Updater state
             var isChecking by remember { mutableStateOf(false) }
@@ -542,6 +545,50 @@ class SettingsActivity : ComponentActivity() {
                                     )
                                 },
                                 actions = {
+                                    if (currentTab == MainTab.TWEAKS) {
+                                        Box {
+                                            IconButton(onClick = { showThemeMenu = true }) {
+                                                Icon(ComposeIcons.Palette, Strings.themeLabel(vi))
+                                            }
+                                            DropdownMenu(
+                                                expanded = showThemeMenu,
+                                                onDismissRequest = { showThemeMenu = false },
+                                            ) {
+                                                val themes = listOf(
+                                                    "system" to Strings.system(vi),
+                                                    "light" to Strings.themeLight(vi),
+                                                    "dark" to Strings.themeDark(vi),
+                                                )
+                                                themes.forEach { (mode, label) ->
+                                                    val selected = themeMode == mode
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                label,
+                                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                            )
+                                                        },
+                                                        trailingIcon = if (selected) {
+                                                            {
+                                                                Icon(
+                                                                    ComposeIcons.CheckCircle,
+                                                                    null,
+                                                                    tint = cs.primary,
+                                                                    modifier = Modifier.size(18.dp),
+                                                                )
+                                                            }
+                                                        } else null,
+                                                        onClick = {
+                                                            themeMode = mode
+                                                            prefs.edit().putString("theme_mode", mode).commit()
+                                                            syncPrefsToTargets(prefs)
+                                                            showThemeMenu = false
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     if (currentTab == MainTab.UPDATES) {
                                         IconButton(
                                             onClick = { runUpdateCheck(activeChannel) },
