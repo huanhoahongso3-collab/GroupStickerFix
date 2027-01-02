@@ -1070,24 +1070,26 @@ internal fun MessengerAntiRecall.rebuildVideoMessage(
                 if (!isComplete) {
                     val ageMs = latestExoChunkAgeMs(ctx, k)
                     val activeWindowMs = 20_000L
-                    val isOnline = hasValidatedNetwork(ctx)
-                    // Keep msys:// live whenever chunks are still actively growing OR the device is
-                    // online, so 30s+ videos (or videos with seek gaps in .v3.exo) never get cut off
-                    // to a truncated 500 KB / 2 MiB (31s) _play.mp4 after restart. Only fall back to
-                    // the clamped _play.mp4 when offline.
-                    if ((ageMs != null && ageMs < activeWindowMs) || isOnline) {
+                    // Keep msys:// live only while ExoPlayer is actively downloading chunks (<20s idle).
+                    // After restart/idle on a recalled E2EE video, MSYS deletes the attachment metadata
+                    // (MCAMailboxAdvancedCryptoTransportMediaErrorDomain Code=3), so we must fall back
+                    // to the clamped local _play.mp4 instead of leaving a dead msys:// URI.
+                    if (ageMs != null && ageMs < activeWindowMs) {
                         updated.remove(k)
-                        if (ageMs != null && ageMs < activeWindowMs && activeExoRefreshKeys.add(k)) {
+                        if (activeExoRefreshKeys.add(k)) {
                             val waitMs = (activeWindowMs - ageMs + 1_000L).coerceIn(2_000L, activeWindowMs)
                             pumpExecutor.schedule({
                                 ioExecutor.execute {
                                     try {
                                         val next = tryAssembleExoVideoToVault(ctx, mediaDir, k)
-                                        if (next != null && next.second) {
-                                            videoUriToCacheKeys.remove(k)?.let { linked ->
-                                                evictLiveCache(linked.toList())
+                                        if (next != null) {
+                                            val nf = File(mediaDir, next.first)
+                                            if (next.second || nf.length() > f.length() || (latestExoChunkAgeMs(ctx, k) ?: activeWindowMs) >= activeWindowMs) {
+                                                videoUriToCacheKeys.remove(k)?.let { linked ->
+                                                    evictLiveCache(linked.toList())
+                                                }
+                                                evictLiveCache(cacheKeys)
                                             }
-                                            evictLiveCache(cacheKeys)
                                         }
                                     } finally {
                                         activeExoRefreshKeys.remove(k)
