@@ -327,6 +327,11 @@ object Strings {
             "Keep edited message history",
             "Lưu lịch sử tin nhắn đã chỉnh sửa",
         )
+        Prefs.MESSENGER_ANTI_RECALL_SKIP_OWN -> pick(
+            vi,
+            "Ignore my own recalled & edited messages",
+            "Bỏ qua tin nhắn thu hồi & chỉnh sửa của chính mình",
+        )
         Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> pick(vi, "Download Instants", "Tải xuống Instant")
         Prefs.INSTAGRAM_INSTANTS_UPLOAD -> pick(vi, "Upload Instant from gallery", "Đăng Instant từ thư viện")
         Prefs.INSTAGRAM_INSTANTS_VAULT -> pick(
@@ -432,6 +437,11 @@ object Strings {
             vi,
             "Show both the current text and original unedited version(s) when a text message is edited (requires Keep recalled messages)",
             "Hiển thị cả nội dung hiện tại và (các) bản gốc chưa chỉnh sửa khi tin nhắn văn bản bị sửa (cần bật Giữ tin nhắn đã thu hồi)",
+        )
+        Prefs.MESSENGER_ANTI_RECALL_SKIP_OWN -> pick(
+            vi,
+            "(OFF by default) Do not store or display recalled/edited history for messages sent by you (requires Keep recalled messages)",
+            "(Mặc định tắt) Không lưu hoặc hiển thị tin nhắn thu hồi / lịch sử chỉnh sửa cho tin nhắn do chính bạn gửi (cần bật Giữ tin nhắn đã thu hồi)",
         )
         Prefs.INSTAGRAM_INSTANTS_DOWNLOAD -> pick(
             vi,

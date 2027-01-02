@@ -993,26 +993,77 @@ internal fun MessengerAntiRecall.roundedCornersHook(): XC_MethodHook = object : 
     }
 }
 
+internal fun MessengerAntiRecall.findRowItemMsgField(rowItem: Any, sa7: Any): java.lang.reflect.Field? {
+    rowItemMsgFieldCache[rowItem.javaClass]?.let { return it }
+    var cls: Class<*>? = rowItem.javaClass
+    while (cls != null && cls != Any::class.java) {
+        for (f in cls.declaredFields) {
+            if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+            val v = runCatching {
+                f.isAccessible = true
+                f.get(rowItem)
+            }.getOrNull()
+            if (v === sa7) {
+                rowItemMsgFieldCache[rowItem.javaClass] = f
+                return f
+            }
+        }
+        cls = cls.superclass
+    }
+    return null
+}
+
 internal fun MessengerAntiRecall.orchestratorHook(): XC_MethodHook = object : XC_MethodHook() {
     override fun beforeHookedMethod(param: MethodHookParam) {
         val stack = borderRenderStack.get() ?: return
-        if (!isBorderEnabled()) {
+        val borderOn = isBorderEnabled()
+        val editsOn = HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL) && HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_EDITS)
+        if (!borderOn && !editsOn) {
             stack.addLast(BorderRenderFrame(sa7 = null, keys = emptySet(), recalled = false))
             return
         }
-        val sa7 = runCatching { rowGetMessageMethod?.invoke(param.args.getOrNull(2)) }.getOrNull()
-        stack.addLast(
-            BorderRenderFrame(
-                sa7 = sa7,
-                keys = extractSa7Keys(sa7),
-                recalled = isRecalledMsg(sa7),
-                isEmoji = isEmojiMessage(sa7, null),
-            )
+        val rowItem = param.args.getOrNull(2)
+        val sa7 = runCatching { rowGetMessageMethod?.invoke(rowItem) }.getOrNull()
+        val sa7Keys = extractSa7Keys(sa7)
+        val recalled = isRecalledMsg(sa7)
+        val frame = BorderRenderFrame(
+            sa7 = sa7,
+            keys = sa7Keys,
+            recalled = recalled,
+            isEmoji = if (borderOn) isEmojiMessage(sa7, null) else false,
         )
+        // Render edit history purely at Litho draw time; restore the clean TextMessage in afterHookedMethod
+        // so editing/replying/copying always sees Messenger's original unmodified message.
+        if (editsOn && rowItem != null && sa7 != null && !recalled &&
+            textModel?.msgCls?.isInstance(sa7) == true && !isEmojiOnlyText(sa7) && sa7Keys.isNotEmpty()
+        ) {
+            val hist = sa7Keys.firstNotNullOfOrNull { editHistoryByKey[it] }
+            if (hist != null && hist.size >= 2) {
+                val msgField = findRowItemMsgField(rowItem, sa7)
+                if (msgField != null) {
+                    val displayMsg = withEditHistory(sa7, hist)
+                    if (displayMsg !== sa7) {
+                        runCatching {
+                            msgField.set(rowItem, displayMsg)
+                            frame.editRestoreRow = rowItem
+                            frame.editRestoreField = msgField
+                            frame.editRestoreOrigMsg = sa7
+                        }
+                    }
+                }
+            }
+        }
+        stack.addLast(frame)
     }
 
     override fun afterHookedMethod(param: MethodHookParam) {
-        borderRenderStack.get()?.pollLast()
+        val frame = borderRenderStack.get()?.pollLast() ?: return
+        val row = frame.editRestoreRow
+        val fld = frame.editRestoreField
+        val orig = frame.editRestoreOrigMsg
+        if (row != null && fld != null && orig != null) {
+            runCatching { fld.set(row, orig) }
+        }
     }
 }
 

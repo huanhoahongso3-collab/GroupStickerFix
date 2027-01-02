@@ -37,6 +37,9 @@ internal class BorderRenderFrame(
     val recalled: Boolean,
     var isEmoji: Boolean = false,
     var borderApplied: Boolean = false,
+    var editRestoreRow: Any? = null,
+    var editRestoreField: Field? = null,
+    var editRestoreOrigMsg: Any? = null,
 )
 
 internal class EmojiBorderDrawer {
@@ -263,6 +266,9 @@ object MessengerAntiRecall {
     internal val recalledKeys = ConcurrentHashMap.newKeySet<String>()
     internal val editHistoryByKey = ConcurrentHashMap<String, List<String>>()
     internal val editHistoryLoadedKeys = ConcurrentHashMap.newKeySet<String>()
+    @Volatile internal var cachedSessionObj: Any? = null
+    @Volatile internal var selfUserIds: Set<Long> = emptySet()
+    internal val rowItemMsgFieldCache = ConcurrentHashMap<Class<*>, Field>()
     internal val recalledMsgQueue = ReferenceQueue<Any>()
     internal val recalledMsgInstances = ConcurrentHashMap<WeakIdentityKey, Boolean>()
     internal val inBaseMsgEqualsHook = object : ThreadLocal<Boolean>() {
@@ -518,7 +524,53 @@ object MessengerAntiRecall {
 
         // 6) Resolve and hook native Litho border overlay around recalled messages & media
         installBorderHooks(lp, modulePath, cl)
+
+        // 7) Safety-net: never let [Original] / [Chưa chỉnh sửa] suffix leak into an EditText composer
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                android.widget.TextView::class.java,
+                "setText",
+                CharSequence::class.java,
+                android.widget.TextView.BufferType::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (param.thisObject !is android.widget.EditText) return
+                        if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_EDITS)) return
+                        val s = (param.args.getOrNull(0) as? CharSequence)?.toString() ?: return
+                        if (s.contains("\n\n[Original]\n") || s.contains("\n\n[Chưa chỉnh sửa]\n")) {
+                            param.args[0] = stripEditHistoryFormat(s)
+                        }
+                    }
+                },
+            )
+        }
     }
+
+    internal fun updateSelfUserIdsFromSession(session: Any?) {
+        if (session == null || session === cachedSessionObj) return
+        val ids = HashSet<Long>()
+        var cls: Class<*>? = session.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (f in cls.declaredFields) {
+                if (Modifier.isStatic(f.modifiers) || f.type != String::class.java) continue
+                val s = runCatching {
+                    f.isAccessible = true
+                    f.get(session) as? String
+                }.getOrNull()?.trim() ?: continue
+                if (s.length in 5..20 && s.all { it.isDigit() }) {
+                    s.toLongOrNull()?.takeIf { it > 0L }?.let(ids::add)
+                }
+            }
+            cls = cls.superclass
+        }
+        cachedSessionObj = session
+        if (ids.isNotEmpty()) {
+            selfUserIds = ids
+        }
+    }
+
+    internal fun shouldSkipOwn(senderId: Long): Boolean =
+        HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_SKIP_OWN) && senderId > 0L && senderId in selfUserIds
 
     internal fun ensureAppContextHook() {
         resolveAppContext()
@@ -673,6 +725,10 @@ object MessengerAntiRecall {
             val msgList = param.thisObject ?: return
             inHook.set(true)
             try {
+                if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_SKIP_OWN)) {
+                    val senderId = runCatching { senderIdMethod?.invoke(msgList, row) as? Long }.getOrNull() ?: 0L
+                    if (shouldSkipOwn(senderId)) return
+                }
                 val keys = extractRowKeys(msgList, row, msg = null)
                 recalledKeys.addAll(keys)
 
@@ -715,6 +771,14 @@ object MessengerAntiRecall {
                 val hasPoison = hasPoisonMetadata(msg)
                 val rawUnsent = runCatching { isUnsentIfaceMethod?.invoke(msgList, row) as? Boolean }.getOrNull() == true
                 val senderId = runCatching { senderIdMethod?.invoke(msgList, row) as? Long }.getOrNull() ?: 0L
+                if (selfUserIds.isEmpty()) {
+                    lastFbUserSession?.let(::updateSelfUserIdsFromSession)
+                    if (selfUserIds.isEmpty()) {
+                        param.args?.firstOrNull { it != null && it.javaClass.name.contains("FbUserSession") }
+                            ?.let(::updateSelfUserIdsFromSession)
+                    }
+                }
+                if (shouldSkipOwn(senderId)) return
                 val rawDeleted1 = senderId != 0L &&
                     runCatching { deletedBool1Method?.invoke(msgList, row) as? Boolean }.getOrNull() == true
                 val rawDeleted2 = senderId != 0L &&
@@ -730,14 +794,13 @@ object MessengerAntiRecall {
                         recalledKeys.removeAll(keys.toSet())
                     }
                     if (!hasRealRecallSignal) {
-                        var editHist: List<String>? = null
                         if (HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL_EDITS) &&
                             textModel?.msgCls?.isInstance(msg) == true &&
                             !isEmojiOnlyText(msg)
                         ) {
                             val rawText = runCatching { (textMsgCharField?.get(msg) as? CharSequence)?.toString() }.getOrNull()
                             if (!rawText.isNullOrEmpty()) {
-                                editHist = recordAndResolveEditHistory(resolveAppContext(), keys, rawText)
+                                recordAndResolveEditHistory(resolveAppContext(), keys, rawText)
                             }
                         }
                         cacheLive(keys, msg)
@@ -754,9 +817,6 @@ object MessengerAntiRecall {
                         logAttachSignatureIfNeeded(msg, msgList, row, keys, cType, cSubType)
                         resolveAppContext()?.let { ctx ->
                             archiveMessageAsync(ctx, msg, keys, msgList, row)
-                        }
-                        if (editHist != null && editHist.size >= 2) {
-                            param.result = withEditHistory(msg, editHist)
                         }
                     } else {
                         resolveAppContext()?.let { ctx ->

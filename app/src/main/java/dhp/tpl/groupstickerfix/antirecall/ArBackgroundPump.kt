@@ -154,7 +154,10 @@ internal fun MessengerAntiRecall.installNotificationHooks(
                         object : XC_MethodHook() {
                             override fun beforeHookedMethod(param: MethodHookParam) {
                                 if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
-                                param.args.getOrNull(0)?.let { lastFbUserSession = it }
+                                param.args.getOrNull(0)?.let {
+                                    lastFbUserSession = it
+                                    updateSelfUserIdsFromSession(it)
+                                }
                                 val tk = param.args.getOrNull(1)
                                 val tid = extractThreadIdFromThreadKey(tk)
                                 if (tid != null && tk != null) lastThreadKeyById[tid] = tk
@@ -175,7 +178,10 @@ internal fun MessengerAntiRecall.installNotificationHooks(
                         object : XC_MethodHook() {
                             override fun beforeHookedMethod(param: MethodHookParam) {
                                 if (!HookPrefs.enabled(Prefs.MESSENGER_ANTI_RECALL)) return
-                                param.args.getOrNull(0)?.let { lastFbUserSession = it }
+                                param.args.getOrNull(0)?.let {
+                                    lastFbUserSession = it
+                                    updateSelfUserIdsFromSession(it)
+                                }
                                 val notif = param.args.getOrNull(1)
                                 captureFromNewMessageNotification(notif)
                                 val tid = extractThreadIdFromNotification(notif)
@@ -362,6 +368,7 @@ internal fun MessengerAntiRecall.installThreadSourcePumpHooks(
                             threadSourceTemplateOpen = null
                         }
                         lastFbUserSession = args[0]
+                        updateSelfUserIdsFromSession(args[0])
                         val wasNull = threadSourceTemplateArgs == null
                         val cloned = args.clone()
                         threadSourceTemplateArgs = cloned
@@ -799,6 +806,8 @@ internal fun MessengerAntiRecall.archiveFromObserverCallback(args: Array<out Any
         for (row in rows) {
             runCatching {
                 if (isRowRecalledOrDeleted(row)) return@runCatching
+                val sId = runCatching { senderIdMethod?.invoke(msgList, row) as? Long }.getOrNull() ?: 0L
+                if (shouldSkipOwn(sId)) return@runCatching
                 val rowKeys = extractRowKeys(msgList, row, msg = null)
                 if (rowKeys.isNotEmpty() && rowKeys.any { vaultKeyTypes.containsKey(hashKey(it)) }) return@runCatching
                 callArgs[7] = row
@@ -816,6 +825,8 @@ internal fun MessengerAntiRecall.archiveFromObserverCallback(args: Array<out Any
             for (row in rows) {
                 try {
                     if (isRowRecalledOrDeleted(row)) continue
+                    val sId = runCatching { senderIdMethod?.invoke(msgList, row) as? Long }.getOrNull() ?: 0L
+                    if (shouldSkipOwn(sId)) continue
                     if (extractColdStartStickerFromRow(ctx, msgList, row)) {
                         coldPhotos++
                         continue
@@ -838,6 +849,8 @@ internal fun MessengerAntiRecall.archiveFromObserverCallback(args: Array<out Any
     for (row in rows) {
         runCatching {
             if (isRowRecalledOrDeleted(row)) return@runCatching
+            val sId = runCatching { senderIdMethod?.invoke(msgList, row) as? Long }.getOrNull() ?: 0L
+            if (shouldSkipOwn(sId)) return@runCatching
             val text = (textMethod?.invoke(msgList, row) as? String)?.takeIf { it.isNotEmpty() } ?: return@runCatching
             if (isPlaceholderTombstoneText(text)) return@runCatching
             val keys = extractRowKeys(msgList, row, msg = null)

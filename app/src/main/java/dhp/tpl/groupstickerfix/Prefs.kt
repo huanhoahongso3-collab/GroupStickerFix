@@ -37,6 +37,7 @@ object Prefs {
     const val MESSENGER_ANTI_RECALL_BG_PUMP = "messenger_anti_recall_bg_pump"
     const val MESSENGER_ANTI_RECALL_NOTIFY = "messenger_anti_recall_notify"
     const val MESSENGER_ANTI_RECALL_EDITS = "messenger_anti_recall_edits"
+    const val MESSENGER_ANTI_RECALL_SKIP_OWN = "messenger_anti_recall_skip_own"
     const val INSTAGRAM_INSTANTS_DOWNLOAD = "instagram_instants_download"
     const val INSTAGRAM_INSTANTS_UPLOAD = "instagram_instants_upload"
     const val INSTAGRAM_INSTANTS_VAULT = "instagram_instants_vault"
@@ -87,6 +88,7 @@ object Prefs {
         Tweak(MESSENGER_ANTI_RECALL_BG_PUMP, PKG_MESSENGER),
         Tweak(MESSENGER_ANTI_RECALL_NOTIFY, PKG_MESSENGER),
         Tweak(MESSENGER_ANTI_RECALL_EDITS, PKG_MESSENGER),
+        Tweak(MESSENGER_ANTI_RECALL_SKIP_OWN, PKG_MESSENGER),
         Tweak(INSTAGRAM_INSTANTS_DOWNLOAD, PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_UPLOAD, PKG_INSTAGRAM),
         Tweak(INSTAGRAM_INSTANTS_VAULT, PKG_INSTAGRAM),
@@ -101,7 +103,8 @@ object Prefs {
         key != MESSENGER_INSTANTS_VIDEO_UPLOAD &&
             key != MESSENGER_ANTI_RECALL &&
             key != MESSENGER_ANTI_RECALL_BORDER &&
-            key != MESSENGER_ANTI_RECALL_NOTIFY
+            key != MESSENGER_ANTI_RECALL_NOTIFY &&
+            key != MESSENGER_ANTI_RECALL_SKIP_OWN
 
     fun defaultUpdateChannel(installedVer: String?): String =
         if (!installedVer.isNullOrBlank() && installedVer.contains("-")) UPDATE_CHANNEL_BETA else UPDATE_CHANNEL_RELEASE
